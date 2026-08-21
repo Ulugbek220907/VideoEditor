@@ -1,0 +1,23 @@
+<div style="max-width: 500px; margin: 0 auto; padding-top: 20px;">
+    <h2>Your Profile</h2>
+    
+    <div id="profile-info" style="margin-top:20px; margin-bottom: 20px; display:flex; align-items:center; gap: 20px;">
+        <!-- Injected -->
+    </div>
+
+    <form id="profile-form" onsubmit="event.preventDefault(); window.ProfileView.save(this)">
+        <div class="form-group">
+            <label>Avatar URL</label>
+            <input type="url" name="avatar_url" id="prof-avatar">
+        </div>
+        <div class="form-group">
+            <label>Bio</label>
+            <textarea name="bio" id="prof-bio" rows="4"></textarea>
+        </div>
+        <div class="form-group">
+            <input type="checkbox" name="is_public" id="prof-public">
+            <label for="prof-public" style="display:inline;">Public Profile</label>
+        </div>
+        <button type="submit" class="btn">Save Profile</button>
+    </form>
+</div>
