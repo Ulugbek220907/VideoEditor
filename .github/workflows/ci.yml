@@ -2,7 +2,6 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
 
 jobs:
@@ -23,6 +22,8 @@ jobs:
   android:
     name: Android APK
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -50,3 +51,18 @@ jobs:
           name: video-editor-apk
           path: target/release/apk/video-editor.apk
           if-no-files-found: error
+
+      # Publish the APK as a downloadable release so it can be installed
+      # straight from a phone (open the release page, tap the .apk).
+      - name: Publish APK release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.ref_name }}
+          name: Latest APK (${{ github.ref_name }})
+          prerelease: true
+          make_latest: false
+          body: |
+            Built from ${{ github.sha }}. Download `video-editor.apk` below and open it on your phone to install.
+          files: target/release/apk/video-editor.apk
+          fail_on_unmatched_files: true
