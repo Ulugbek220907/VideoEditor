@@ -90,10 +90,7 @@ impl Home {
                 });
 
                 ui.add_space(8.0);
-                let create = egui::Button::new(egui::RichText::new("Create").size(17.0).strong().color(egui::Color32::BLACK))
-                    .fill(ACCENT)
-                    .min_size(Vec2::new(ui.available_width(), 50.0));
-                if ui.add_enabled(shared.backend.is_ok(), create).clicked() {
+                if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_button(ui, "Create")).inner.clicked() {
                     let name = format!("Video {}", self.saved.len() + 1);
                     let project = Project::new(name, Settings::new(self.resolution, self.orientation));
                     let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());

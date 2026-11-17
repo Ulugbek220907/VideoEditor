@@ -81,6 +81,8 @@ pub struct Editor {
     preview_error: Option<String>,
     pub(crate) thumbs: Thumbs,
     browser: Option<Browser>,
+    /// Where the next picked clip goes, so several picks keep their order.
+    insert_at: Option<usize>,
     export: ExportState,
     compositor: Compositor,
     /// Brief message and the time it disappears.
@@ -111,6 +113,7 @@ impl Editor {
             preview_error: None,
             thumbs: Thumbs::new(backend.clone(), ctx.clone()),
             browser: None,
+            insert_at: None,
             export: ExportState::Idle,
             compositor: Compositor::new(),
             toast: None,
@@ -252,9 +255,8 @@ impl Editor {
                     self.say(ctx, "This file has no picture");
                     return false;
                 }
-                // New clips go after the one under the playhead.
-                let index = self.project.clip_at(self.time).map(|i| i + 1);
-                self.project.add_clip(path, kind, &info, index);
+                self.project.add_clip(path, kind, &info, self.insert_at);
+                self.insert_at = self.insert_at.map(|i| i + 1);
             }
             Pick::Audio => {
                 if !info.has_audio || info.duration <= 0.0 {
@@ -440,6 +442,8 @@ impl Editor {
                     Selection::None => {
                         if tool_button(ui, Icon::Plus, "Media", false).clicked() {
                             self.playing = false;
+                            // New clips go after the one under the playhead.
+                            self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
                             self.browser = Some(Browser::new(Pick::Media, shared));
                         }
                         if tool_button(ui, Icon::Text, "Text", false).clicked() {
@@ -684,7 +688,7 @@ impl Editor {
         let (w, h) = self.project.settings.size();
         let mut next: Option<ExportState> = None;
         let mut start = false;
-        egui::Modal::new(egui::Id::unique("export")).show(ctx, |ui| {
+        egui::Modal::new(egui::Id::unique("export")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
             ui.set_width(300.0f32.min(ctx.content_rect().width() - 64.0));
             match &self.export {
                 ExportState::Idle => {}

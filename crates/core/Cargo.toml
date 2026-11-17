@@ -3,7 +3,6 @@ name = "editor-core"
 description = "Platform independent video editing engine: project model, compositor, audio mixer, export driver"
 version.workspace = true
 edition.workspace = true
-license.workspace = true
 
 [dependencies]
 serde.workspace = true

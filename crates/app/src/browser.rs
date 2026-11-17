@@ -110,7 +110,7 @@ impl Browser {
         egui::ScrollArea::horizontal().id_salt("roots").show(ui, |ui| {
             ui.horizontal(|ui| {
                 for (name, path) in &shared.dirs.roots {
-                    if widgets::chip(ui, self.dir.starts_with(path) && path.parent().is_some_and(|_| self.dir == *path), name).clicked() {
+                    if widgets::chip(ui, self.dir == *path, name).clicked() {
                         go = Some(path.clone());
                     }
                 }

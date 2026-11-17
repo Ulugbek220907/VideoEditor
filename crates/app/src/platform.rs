@@ -73,7 +73,7 @@ pub fn safe_margin() -> egui::Margin {
 }
 
 #[cfg(target_os = "android")]
-pub use eframe::winit::platform::android::activity::AndroidApp;
+pub use winit::platform::android::activity::AndroidApp;
 
 #[cfg(target_os = "android")]
 static ANDROID_DATA: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();

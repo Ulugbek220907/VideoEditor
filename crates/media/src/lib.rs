@@ -10,6 +10,7 @@ use std::sync::Arc;
 pub mod android;
 #[cfg(not(target_os = "android"))]
 pub mod ffmpeg;
+pub mod yuv;
 
 /// The media backend for the platform the app is running on.
 pub fn default_backend() -> Result<Arc<dyn MediaBackend>, String> {

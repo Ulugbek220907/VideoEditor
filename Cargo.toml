@@ -5,7 +5,6 @@ members = ["crates/core", "crates/media", "crates/app"]
 [workspace.package]
 version = "0.1.0"
 edition = "2021"
-license = "MIT"
 
 [workspace.dependencies]
 editor-core = { path = "crates/core" }

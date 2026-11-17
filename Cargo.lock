@@ -572,6 +572,7 @@ dependencies = [
  "env_logger",
  "jni 0.21.1",
  "log",
+ "winit",
 ]
 
 [[package]]
@@ -590,9 +591,9 @@ name = "editor-media"
 version = "0.1.0"
 dependencies = [
  "editor-core",
- "libc",
  "log",
  "ndk-sys",
+ "rayon",
  "serde_json",
 ]
 

@@ -1,0 +1,106 @@
+# Video Editor
+
+A small, touch-first video editor written entirely in Rust. Android first; the
+same code also runs as a desktop window.
+
+It is deliberately much simpler than a full editor: one video track, text on
+top, music underneath.
+
+## What it does
+
+- **Project format** chosen up front and changeable later:
+  - orientation **9:16** or **16:9**
+  - resolution **1K** (1080p), **2K** (1440p) or **4K** (2160p)
+- **Clips**: add videos and photos, trim (drag the clip edges), split at the
+  playhead, reorder, delete, change speed (0.25x to 4x)
+- **Fit per clip** when the clip's shape differs from the project's:
+  fit (black bars), fill (crop) or blurred background
+- **Filters**: mono, sepia, warm, cool, vivid, faded
+- **Transitions** between clips: fade, dip to black, slide, wipe
+- **Text**: type, drag it on the preview, size, colour, background box, timing
+- **Audio**: clip volume / mute, background music with volume, fades, split
+- **Undo / redo**, projects saved automatically
+- **Export**: MP4, H.264 + AAC, 30 fps
+
+| Setting | 16:9 | 9:16 |
+| --- | --- | --- |
+| 1K | 1920 × 1080 | 1080 × 1920 |
+| 2K | 2560 × 1440 | 1440 × 2560 |
+| 4K | 3840 × 2160 | 2160 × 3840 |
+
+## Layout
+
+| Crate | Purpose |
+| --- | --- |
+| `crates/core` | The engine: project model and timeline edits, CPU compositor, audio mixer, export driver. No platform code. The preview and the export use the same compositor. |
+| `crates/media` | Decoding / encoding behind the engine's `MediaBackend` trait: the `ffmpeg` command line tool on desktop, MediaCodec / MediaExtractor / MediaMuxer (NDK) on Android. |
+| `crates/app` | The UI (egui / eframe). `android_main` for the APK, `run_desktop` for the desktop binary. |
+
+## Run on desktop
+
+Needs Rust and [FFmpeg](https://ffmpeg.org) (`ffmpeg` and `ffprobe` on `PATH`,
+or point `EDITOR_FFMPEG` / `EDITOR_FFPROBE` at them).
+
+```sh
+cargo run --release -p editor-app
+```
+
+Keyboard: Space plays / pauses, Delete removes the selection, Ctrl+Z /
+Ctrl+Shift+Z undo / redo, Ctrl+scroll zooms the timeline.
+
+The engine can also be used without the UI:
+
+```sh
+cargo run --release -p editor-media --example make_project -- \
+    demo.json --portrait --1k --export out.mp4 clip1.mp4 photo.jpg music.mp3
+```
+
+## Build the Android app
+
+Needs the Android SDK (platform 34, build-tools) and NDK, plus:
+
+```sh
+rustup target add aarch64-linux-android
+cargo install cargo-apk
+
+export ANDROID_HOME=/path/to/android-sdk
+export ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/<version>
+# release builds must be signed; any keystore works for testing
+export CARGO_APK_RELEASE_KEYSTORE=/path/to/your.keystore
+export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=...
+
+cd crates/app
+cargo apk build --release --lib      # -> target/release/apk/video-editor.apk
+cargo apk run --release --lib        # build, install and start on a connected phone
+```
+
+Requires Android 9 (API 28) or newer, arm64. Exports are saved to
+`Movies/VideoEditor`. CI builds the APK on every push (see the workflow's
+artifacts).
+
+The app name (`APP_NAME` in `crates/app/src/lib.rs`) and the Android package id
+(`com.example.videoeditor` in `crates/app/Cargo.toml`) are placeholders.
+
+## Tests
+
+```sh
+cargo test --workspace --release
+```
+
+The media tests generate clips with FFmpeg, edit them through the engine and
+export every resolution / orientation combination, then check the result.
+
+## Known limits
+
+- The preview is silent; sound is only in the exported file.
+- Speed changes shift the pitch of the clip's sound.
+- The Android media backend compiles and packages, but has not been run on a
+  device yet. Expect device-specific codec issues to shake out there first
+  (4K encoding in particular depends on the phone).
+- On Android media is picked with a built-in file browser, not the system
+  gallery picker.
+
+## Font
+
+Text overlays use DejaVu Sans Bold, bundled in `crates/core/assets` under its
+own licence (`DejaVu-LICENSE.txt`).

@@ -24,6 +24,7 @@ pub fn apply_theme(ctx: &egui::Context) {
         style.spacing.slider_width = 200.0;
         style.spacing.slider_rail_height = 6.0;
         let v = &mut style.visuals;
+        v.handle_shape = egui::style::HandleShape::Circle;
         v.panel_fill = BG;
         v.window_fill = PANEL;
         v.override_text_color = Some(TEXT);
@@ -49,6 +50,21 @@ pub fn fmt_time(t: f64) -> String {
 pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
     let (fill, color) = if selected { (ACCENT, Color32::BLACK) } else { (RAISED, TEXT) };
     ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).corner_radius(18).min_size(Vec2::new(56.0, 40.0)))
+}
+
+/// A full-width filled button with centred text.
+pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::click());
+    let fill = if !ui.is_enabled() {
+        RAISED
+    } else if resp.hovered() {
+        ACCENT.gamma_multiply(0.85)
+    } else {
+        ACCENT
+    };
+    ui.painter().rect_filled(rect, 12, fill);
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::BLACK);
+    resp
 }
 
 /// The filled call-to-action button.
