@@ -4,7 +4,7 @@
 //! so what you see while editing is what gets written.
 
 use crate::media::Frame;
-use crate::model::{Clip, Filter, Fit, Project, TextOverlay, TransitionKind};
+use crate::model::{Adjust, Clip, Filter, Fit, Project, TextOverlay, TransitionKind};
 use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -197,51 +197,114 @@ fn fill_rect(out: &mut Frame, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3]
     }
 }
 
-/// Colour filters are affine transforms: three rows of `[r, g, b, offset]`
-/// in 8.8 fixed point.
-type ColorMatrix = [[i32; 4]; 3];
+/// An affine colour transform: three rows of `[r, g, b, offset]`, with the
+/// offset in 0..255 units.
+type Affine = [[f32; 4]; 3];
 
-fn color_matrix(filter: Filter) -> Option<ColorMatrix> {
+const IDENTITY: Affine = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
+
+/// Saturation `s`, then contrast `c` around mid grey, then per channel gain,
+/// then a constant lift.
+fn affine(s: f32, c: f32, gain: [f32; 3], lift: f32) -> Affine {
     const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
-    // Saturation `s`, then contrast `c` around mid grey, then per channel
-    // gain, then a constant lift.
-    let build = |s: f32, c: f32, gain: [f32; 3], lift: f32| -> ColorMatrix {
-        let mut m = [[0i32; 4]; 3];
-        for (i, row) in m.iter_mut().enumerate() {
-            for j in 0..3 {
-                let v = LUMA[j] * (1.0 - s) + if i == j { s } else { 0.0 };
-                row[j] = (v * c * gain[i] * 256.0).round() as i32;
-            }
-            row[3] = ((128.0 * (1.0 - c) * gain[i] + lift) * 256.0).round() as i32;
+    let mut m = [[0f32; 4]; 3];
+    for (i, row) in m.iter_mut().enumerate() {
+        for j in 0..3 {
+            row[j] = (LUMA[j] * (1.0 - s) + if i == j { s } else { 0.0 }) * c * gain[i];
         }
-        m
-    };
-    Some(match filter {
-        Filter::None => return None,
-        Filter::Mono => build(0.0, 1.05, [1.0; 3], 0.0),
-        Filter::Sepia => {
-            let f = |v: f32| (v * 256.0).round() as i32;
-            [
-                [f(0.393), f(0.769), f(0.189), 0],
-                [f(0.349), f(0.686), f(0.168), 0],
-                [f(0.272), f(0.534), f(0.131), 0],
-            ]
-        }
-        Filter::Warm => build(1.05, 1.0, [1.10, 1.0, 0.86], 0.0),
-        Filter::Cool => build(1.0, 1.0, [0.88, 1.0, 1.12], 0.0),
-        Filter::Vivid => build(1.45, 1.1, [1.0; 3], 0.0),
-        Filter::Faded => build(0.7, 0.8, [1.0; 3], 14.0),
-    })
+        row[3] = 128.0 * (1.0 - c) * gain[i] + lift;
+    }
+    m
 }
 
-#[inline]
-fn apply_matrix(m: &ColorMatrix, p: [u32; 3]) -> [u8; 3] {
-    let mut out = [0u8; 3];
-    for i in 0..3 {
-        let v = m[i][0] * p[0] as i32 + m[i][1] * p[1] as i32 + m[i][2] * p[2] as i32 + m[i][3];
-        out[i] = (v >> 8).clamp(0, 255) as u8;
+fn filter_affine(filter: Filter) -> Affine {
+    match filter {
+        Filter::None => IDENTITY,
+        Filter::Mono => affine(0.0, 1.05, [1.0; 3], 0.0),
+        Filter::Sepia => [[0.393, 0.769, 0.189, 0.0], [0.349, 0.686, 0.168, 0.0], [0.272, 0.534, 0.131, 0.0]],
+        Filter::Warm => affine(1.05, 1.0, [1.10, 1.0, 0.86], 0.0),
+        Filter::Cool => affine(1.0, 1.0, [0.88, 1.0, 1.12], 0.0),
+        Filter::Vivid => affine(1.45, 1.1, [1.0; 3], 0.0),
+        Filter::Faded => affine(0.7, 0.8, [1.0; 3], 14.0),
     }
-    out
+}
+
+/// The colour treatment of a clip: its filter and grading folded into one
+/// matrix (8.8 fixed point), plus a tone curve for highlights / shadows.
+struct Grade {
+    matrix: Option<[[i32; 4]; 3]>,
+    curve: Option<Box<[u8; 256]>>,
+}
+
+impl Grade {
+    fn new(filter: Filter, a: &Adjust) -> Self {
+        let f = filter_affine(filter);
+        let gain = [1.0 + 0.18 * a.warmth + 0.06 * a.tint, 1.0 - 0.12 * a.tint, 1.0 - 0.18 * a.warmth + 0.06 * a.tint];
+        let g = affine(1.0 + a.saturation, 1.0 + 0.5 * a.contrast, gain, a.brightness * 64.0);
+        // Grading is applied after the filter: m = g * f.
+        let mut m = [[0f32; 4]; 3];
+        for i in 0..3 {
+            for j in 0..4 {
+                m[i][j] = (0..3).map(|k| g[i][k] * f[k][j]).sum::<f32>() + if j == 3 { g[i][3] } else { 0.0 };
+            }
+        }
+        let matrix = (m != IDENTITY).then(|| {
+            m.map(|row| [0, 1, 2, 3].map(|j| (row[j] * 256.0).round() as i32))
+        });
+        let curve = (a.highlights != 0.0 || a.shadows != 0.0).then(|| {
+            let mut lut = Box::new([0u8; 256]);
+            for (i, o) in lut.iter_mut().enumerate() {
+                let v = i as f32 / 255.0;
+                // Bumps centred on the dark and the bright third of the range.
+                let v = v + a.shadows * 1.2 * v * (1.0 - v) * (1.0 - v) + a.highlights * 1.2 * v * v * (1.0 - v);
+                *o = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+            }
+            lut
+        });
+        Grade { matrix, curve }
+    }
+
+    #[inline]
+    fn apply(&self, p: [u32; 3]) -> [u8; 3] {
+        let mut out = [p[0] as u8, p[1] as u8, p[2] as u8];
+        if let Some(m) = &self.matrix {
+            for i in 0..3 {
+                let v = m[i][0] * p[0] as i32 + m[i][1] * p[1] as i32 + m[i][2] * p[2] as i32 + m[i][3];
+                out[i] = (v >> 8).clamp(0, 255) as u8;
+            }
+        }
+        if let Some(lut) = &self.curve {
+            out = out.map(|v| lut[v as usize]);
+        }
+        out
+    }
+}
+
+/// Where a clip's picture lands in a frame: centre, scale (frame pixels per
+/// source pixel) and rotation.
+struct Placement {
+    cx: f32,
+    cy: f32,
+    scale: f32,
+    cos: f32,
+    sin: f32,
+}
+
+fn placement(clip: &Clip, src_w: f32, src_h: f32, w: f32, h: f32) -> Placement {
+    let (fit, fill) = ((w / src_w).min(h / src_h), (w / src_w).max(h / src_h));
+    let base = if clip.fit == Fit::Fill { fill } else { fit };
+    let t = &clip.xform;
+    let (sin, cos) = t.rotation.to_radians().sin_cos();
+    Placement { cx: w * (0.5 + t.x), cy: h * (0.5 + t.y), scale: base * t.scale.max(0.01), cos, sin }
+}
+
+/// Corners of a clip's picture (top-left, top-right, bottom-right,
+/// bottom-left of the source) in a frame of the given size.
+pub fn clip_quad(clip: &Clip, width: f32, height: f32) -> [[f32; 2]; 4] {
+    let (sw, sh) = (clip.src_width.max(1) as f32, clip.src_height.max(1) as f32);
+    let p = placement(clip, sw, sh, width, height);
+    let (hw, hh) = (sw * p.scale / 2.0, sh * p.scale / 2.0);
+    [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [p.cx + x * p.cos - y * p.sin, p.cy + x * p.sin + y * p.cos])
 }
 
 /// Precomputed bilinear taps for one axis: `(index0, index1, weight1 0..=256)`
@@ -348,6 +411,9 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
         clear(dst);
         return;
     };
+    if !clip.xform.is_identity() {
+        return draw_clip_transformed(src, clip, dst);
+    }
     let (w, h) = (dst.width, dst.height);
     let fit = (w as f64 / src.width as f64).min(h as f64 / src.height as f64);
     let fill = (w as f64 / src.width as f64).max(h as f64 / src.height as f64);
@@ -362,7 +428,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
         (axis(w, b.width, s), axis(h, b.height, s))
     });
 
-    let matrix = color_matrix(clip.filter);
+    let grade = Grade::new(clip.filter, &clip.adjust);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let in_y = ys.range.contains(&y);
@@ -377,7 +443,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
                             continue;
                         }
                         let p = sample(&bg.data, bstride, bx.taps[x - bx.range.start], ty);
-                        let p = matrix.as_ref().map_or([p[0] as u8, p[1] as u8, p[2] as u8], |m| apply_matrix(m, p));
+                        let p = grade.apply(p);
                         px.copy_from_slice(&[p[0], p[1], p[2], 255]);
                     }
                 }
@@ -395,9 +461,49 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
             let out = &mut row[xs.range.start * 4..xs.range.end * 4];
             for (px, tx) in out.chunks_exact_mut(4).zip(&xs.taps) {
                 let p = sample(&src.data, stride, *tx, ty);
-                let p = matrix.as_ref().map_or([p[0] as u8, p[1] as u8, p[2] as u8], |m| apply_matrix(m, p));
+                let p = grade.apply(p);
                 px.copy_from_slice(&[p[0], p[1], p[2], 255]);
             }
+        }
+    });
+}
+
+/// The general path for a moved, scaled, rotated or mirrored clip: every
+/// output pixel is mapped back into the source picture.
+fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
+    let (w, h) = (dst.width, dst.height);
+    let (sw, sh) = (src.width as f32, src.height as f32);
+    let p = placement(clip, sw, sh, w as f32, h as f32);
+    let inv = 1.0 / p.scale;
+    let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
+    let (max_x, max_y) = (sw - 1.0, sh - 1.0);
+
+    let bg = (clip.fit == Fit::Blur).then(|| blurred(src));
+    let bg_axes = bg.as_ref().map(|b| {
+        let s = (w as f64 / b.width as f64).max(h as f64 / b.height as f64);
+        (axis(w, b.width, s), axis(h, b.height, s))
+    });
+    let grade = Grade::new(clip.filter, &clip.adjust);
+    let stride = src.width as usize * 4;
+    dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
+        let dy = y as f32 + 0.5 - p.cy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let dx = x as f32 + 0.5 - p.cx;
+            let sx = (dx * p.cos + dy * p.sin) * inv * mirror + sw / 2.0 - 0.5;
+            let sy = (dy * p.cos - dx * p.sin) * inv + sh / 2.0 - 0.5;
+            let rgb = if sx > -0.5 && sx < max_x + 0.5 && sy > -0.5 && sy < max_y + 0.5 {
+                let (sx, sy) = (sx.clamp(0.0, max_x), sy.clamp(0.0, max_y));
+                let (x0, y0) = (sx.floor(), sy.floor());
+                let tx = (x0 as u32, (x0 + 1.0).min(max_x) as u32, ((sx - x0) * 256.0) as u32);
+                let ty = (y0 as u32, (y0 + 1.0).min(max_y) as u32, ((sy - y0) * 256.0) as u32);
+                grade.apply(sample(&src.data, stride, tx, ty))
+            } else if let (Some(bg), Some((bx, by))) = (&bg, &bg_axes) {
+                let t = sample(&bg.data, bg.width as usize * 4, bx.taps[x - bx.range.start], by.taps[y - by.range.start]);
+                grade.apply(t)
+            } else {
+                [0, 0, 0]
+            };
+            px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     });
 }
@@ -546,6 +652,56 @@ mod tests {
 
         let b = Compositor::new().text_bounds(&p.texts[0], 160, 90);
         assert!(b[0] < 80.0 && b[2] > 80.0 && b[1] < 45.0 && b[3] > 45.0);
+    }
+
+    #[test]
+    fn transform_moves_scales_rotates() {
+        let mut p = project(Orientation::Landscape);
+        // Half size: red in the middle, black outside.
+        p.clips[0].xform.scale = 0.5;
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [255, 0, 0, 255]);
+        assert_eq!(f.pixel(20, 45), [0, 0, 0, 255]);
+        assert_eq!(f.pixel(80, 10), [0, 0, 0, 255]);
+        // Moved a quarter frame right: the left part is now empty.
+        p.clips[0].xform.x = 0.25;
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(75, 45), [0, 0, 0, 255]);
+        assert_eq!(f.pixel(120, 45), [255, 0, 0, 255]);
+        // Rotated a quarter turn: the 80x45 picture becomes 45 wide, 80 tall.
+        p.clips[0].xform = Transform { rotation: 90.0, scale: 0.5, ..Default::default() };
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 10), [255, 0, 0, 255]);
+        assert_eq!(f.pixel(45, 45), [0, 0, 0, 255]);
+        let q = clip_quad(&p.clips[0], 160.0, 90.0);
+        let xs = q.map(|c| c[0]);
+        let width = xs.iter().cloned().fold(f32::MIN, f32::max) - xs.iter().cloned().fold(f32::MAX, f32::min);
+        assert!((width - 45.0).abs() < 0.5, "{q:?}");
+        // The blurred background still fills the frame behind a small clip.
+        p.clips[0].fit = Fit::Blur;
+        let bar = render(&p, 1.0, 160, 90).pixel(5, 45);
+        assert!(bar[0] > 100 && bar[0] < 200, "{bar:?}");
+    }
+
+    #[test]
+    fn colour_grading() {
+        let mut p = project(Orientation::Landscape);
+        let base = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert_eq!(base, [255, 0, 0, 255]);
+        p.clips[0].adjust.saturation = -1.0;
+        let g = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!(g[0] == g[1] && g[1] == g[2], "{g:?}");
+        p.clips[0].adjust = Adjust { brightness: -0.5, ..Default::default() };
+        assert!(render(&p, 1.0, 160, 90).pixel(80, 45)[0] < 235);
+        p.clips[0].adjust = Adjust { warmth: -1.0, ..Default::default() };
+        assert!(render(&p, 1.0, 160, 90).pixel(80, 45)[0] < 235);
+        // Shadows lift dark tones, highlights leave them almost alone.
+        let dark = Grade::new(Filter::None, &Adjust { shadows: 1.0, ..Default::default() }).apply([60, 60, 60]);
+        assert!(dark[0] > 80, "{dark:?}");
+        let same = Grade::new(Filter::None, &Adjust { highlights: 1.0, ..Default::default() }).apply([20, 20, 20]);
+        assert!(same[0] < 24, "{same:?}");
+        let id = Grade::new(Filter::None, &Adjust::default());
+        assert!(id.matrix.is_none() && id.curve.is_none());
     }
 
     #[test]

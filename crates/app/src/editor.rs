@@ -6,15 +6,43 @@ use crate::thumbs::Thumbs;
 use crate::timeline::Drag;
 use crate::widgets::{self, chip, fmt_time, icon_button, primary_button, tool_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
 use crate::Shared;
-use editor_core::compose::Compositor;
+use editor_core::compose::{clip_quad, Compositor};
 use editor_core::export::{export, CANCELLED};
 use editor_core::media::{is_image, is_video};
-use editor_core::{ClipKind, Filter, Fit, MediaBackend, Orientation, Project, Resolution, TransitionKind};
+use editor_core::{Adjust, ClipKind, Filter, Fit, MediaBackend, Orientation, Project, Resolution, Transform, TransitionKind};
 use egui::{Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+
+/// What a drag on the preview is moving.
+#[derive(Clone, Copy, PartialEq)]
+enum PreviewDrag {
+    None,
+    Text(u64),
+    Clip(u64),
+}
+
+/// Pulls a hand-placed picture onto the obvious positions: centred, upright,
+/// original size.
+fn snap(raw: Transform) -> Transform {
+    let mut t = raw;
+    if t.x.abs() < 0.015 {
+        t.x = 0.0;
+    }
+    if t.y.abs() < 0.015 {
+        t.y = 0.0;
+    }
+    if (t.scale - 1.0).abs() < 0.03 {
+        t.scale = 1.0;
+    }
+    let quarter = (t.rotation / 90.0).round() * 90.0;
+    if (t.rotation - quarter).abs() < 3.0 {
+        t.rotation = quarter;
+    }
+    t
+}
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Selection {
@@ -28,6 +56,8 @@ pub enum Selection {
 #[derive(Clone, Copy, PartialEq)]
 enum Sheet {
     None,
+    Transform,
+    Adjust,
     Speed,
     Volume,
     Fit,
@@ -75,7 +105,10 @@ pub struct Editor {
     /// Timeline scale in points per second.
     pub(crate) zoom: f32,
     pub(crate) drag: Drag,
-    preview_drag: Option<u64>,
+    preview_drag: PreviewDrag,
+    /// The picture's placement before snapping, while a gesture is going on.
+    raw_xform: Option<Transform>,
+    want_back: bool,
     player: Player,
     preview: Option<egui::TextureHandle>,
     preview_error: Option<String>,
@@ -107,7 +140,9 @@ impl Editor {
             sheet: Sheet::None,
             zoom: 60.0,
             drag: Drag::None,
-            preview_drag: None,
+            preview_drag: PreviewDrag::None,
+            raw_xform: None,
+            want_back: false,
             player: Player::new(backend.clone(), ctx.clone()),
             preview: None,
             preview_error: None,
@@ -202,6 +237,23 @@ impl Editor {
                 None => self.preview = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR)),
             }
             self.preview_error = r.error;
+        }
+
+        // The system back button (Escape on desktop) closes the innermost
+        // open thing first.
+        let back = ctx.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack) | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
+        });
+        if back && matches!(self.export, ExportState::Idle) {
+            if self.browser.take().is_some() {
+            } else if self.sheet != Sheet::None {
+                self.sheet = Sheet::None;
+            } else if self.selection != Selection::None {
+                self.selection = Selection::None;
+            } else {
+                self.save();
+                self.want_back = true;
+            }
         }
 
         if !ctx.text_edit_focused() {
@@ -303,7 +355,7 @@ impl Editor {
 
         self.export_ui(&ctx, shared);
         self.toast_ui(&ctx);
-        back
+        back || std::mem::take(&mut self.want_back)
     }
 
     fn top_bar(&mut self, ui: &mut Ui, back: &mut bool) {
@@ -379,12 +431,13 @@ impl Editor {
             painter.galley(rect.left_bottom() + Vec2::new(8.0, -galley.size().y - 8.0), galley, widgets::DANGER);
         }
 
-        // Text overlays can be tapped and dragged right on the picture.
+        // Text overlays and the selected clip can be handled right on the
+        // picture: drag to move, pinch to resize, twist to rotate.
+        let time = self.time;
         let bounds = |text: &editor_core::TextOverlay| {
             let b = self.compositor.text_bounds(text, rect.width().round() as u32, rect.height().round() as u32);
             Rect::from_min_max(rect.min + Vec2::new(b[0], b[1]), rect.min + Vec2::new(b[2], b[3])).expand(6.0)
         };
-        let time = self.time;
         let text_at = |pos: egui::Pos2| {
             self.project
                 .texts
@@ -393,38 +446,102 @@ impl Editor {
                 .find(|t| time >= t.start && time < t.start + t.duration && bounds(t).contains(pos))
                 .map(|t| t.id)
         };
-        let outline = match self.selection {
+        let text_outline = match self.selection {
             Selection::Text(id) => {
                 self.project.texts.iter().find(|t| t.id == id && time >= t.start && time < t.start + t.duration).map(&bounds)
             }
             _ => None,
         };
-        let pressed = ui.input(|i| i.pointer.press_origin()).and_then(&text_at);
-        let tapped = resp.interact_pointer_pos().and_then(&text_at);
-        if let Some(r) = outline {
+        let pressed_text = ui.input(|i| i.pointer.press_origin()).and_then(&text_at);
+        let tapped_text = resp.interact_pointer_pos().and_then(&text_at);
+        let clip_here = self.project.clip_at(time).map(|i| self.project.clips[i].id);
+        // The selected clip, if it is the one on screen.
+        let shown_clip = match self.selection {
+            Selection::Clip(id) if clip_here == Some(id) => Some(id),
+            _ => None,
+        };
+
+        if let Some(r) = text_outline {
             painter.rect_stroke(r, 4, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
         }
+        if let Some(clip) = shown_clip.and_then(|id| self.project.clip(id)) {
+            let quad = clip_quad(clip, rect.width(), rect.height()).map(|c| rect.min + Vec2::new(c[0], c[1]));
+            // The frame is drawn unclipped so it stays visible (and
+            // grabbable by eye) when the picture is larger than the screen.
+            let frame = ui.painter().with_clip_rect(avail.expand(8.0));
+            frame.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(2.0, ACCENT)));
+            for corner in quad {
+                frame.circle_filled(corner, 5.0, Color32::WHITE);
+                frame.circle_stroke(corner, 5.0, Stroke::new(1.5, ACCENT));
+            }
+            // Guides show while the picture sits on a centre line.
+            if self.raw_xform.is_some() {
+                let guide = Stroke::new(1.0, Color32::from_rgb(250, 204, 21));
+                if clip.xform.x == 0.0 {
+                    painter.line_segment([rect.center_top(), rect.center_bottom()], guide);
+                }
+                if clip.xform.y == 0.0 {
+                    painter.line_segment([rect.left_center(), rect.right_center()], guide);
+                }
+            }
+        }
+
         if resp.drag_started() {
-            self.preview_drag = pressed;
-            if let Some(id) = pressed {
+            self.preview_drag = match (pressed_text, shown_clip) {
+                (Some(id), _) => PreviewDrag::Text(id),
+                (None, Some(id)) => PreviewDrag::Clip(id),
+                _ => PreviewDrag::None,
+            };
+            if let PreviewDrag::Text(id) = self.preview_drag {
                 self.select(Selection::Text(id));
             }
         }
-        if let (true, Some(id)) = (resp.dragged(), self.preview_drag) {
-            let d = resp.drag_delta() / rect.size();
-            if let Some(t) = self.project.text_mut(id) {
-                t.x = (t.x + d.x).clamp(0.0, 1.0);
-                t.y = (t.y + d.y).clamp(0.0, 1.0);
+        let over = resp.hovered() || resp.dragged();
+        let zoom = if over { ui.input(|i| i.zoom_delta()) } else { 1.0 };
+        let twist = if over { ui.input(|i| i.multi_touch()).map_or(0.0, |m| m.rotation_delta.to_degrees()) } else { 0.0 };
+        let moved = if resp.dragged() { resp.drag_delta() / rect.size() } else { Vec2::ZERO };
+
+        match (self.selection, self.preview_drag) {
+            (Selection::Text(id), drag) => {
+                if let Some(t) = self.project.text_mut(id) {
+                    if drag == PreviewDrag::Text(id) {
+                        t.x = (t.x + moved.x).clamp(0.0, 1.0);
+                        t.y = (t.y + moved.y).clamp(0.0, 1.0);
+                    }
+                    t.size = (t.size * zoom).clamp(0.02, 0.4);
+                }
             }
+            (Selection::Clip(id), drag) if shown_clip == Some(id) => {
+                let dragging = drag == PreviewDrag::Clip(id);
+                if dragging || zoom != 1.0 || twist != 0.0 {
+                    if let Some(c) = self.project.clip_mut(id) {
+                        let raw = self.raw_xform.get_or_insert(c.xform);
+                        if dragging {
+                            raw.x = (raw.x + moved.x).clamp(-1.5, 1.5);
+                            raw.y = (raw.y + moved.y).clamp(-1.5, 1.5);
+                        }
+                        raw.scale = (raw.scale * zoom).clamp(0.1, 10.0);
+                        raw.rotation = (raw.rotation + twist + 180.0).rem_euclid(360.0) - 180.0;
+                        c.xform = Transform { mirror: c.xform.mirror, ..snap(*raw) };
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !ui.input(|i| i.pointer.any_down()) {
+            self.raw_xform = None;
         }
         if resp.drag_stopped() {
-            self.preview_drag = None;
+            self.preview_drag = PreviewDrag::None;
         }
         if resp.clicked() {
-            match tapped {
-                Some(id) => self.select(Selection::Text(id)),
-                None => self.toggle_play(),
-            }
+            // Tap a text or the picture to select it; tap again to let go.
+            let target = match (tapped_text, clip_here) {
+                (Some(id), _) => Selection::Text(id),
+                (None, Some(id)) => Selection::Clip(id),
+                _ => Selection::None,
+            };
+            self.select(if target == self.selection { Selection::None } else { target });
         }
     }
 
@@ -465,6 +582,8 @@ impl Editor {
                         if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
                             self.say(&ctx, "Move the playhead inside a clip to split it");
                         }
+                        sheet_button(ui, &mut self.sheet, Icon::Transform, "Position", Sheet::Transform);
+                        sheet_button(ui, &mut self.sheet, Icon::Adjust, "Adjust", Sheet::Adjust);
                         ui.add_enabled_ui(is_video, |ui| {
                             sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed);
                             sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume);
@@ -474,6 +593,9 @@ impl Editor {
                         ui.add_enabled_ui(index > 0, |ui| {
                             sheet_button(ui, &mut self.sheet, Icon::Transition, "Transition", Sheet::Transition);
                         });
+                        if tool_button(ui, Icon::Copy, "Copy", false).clicked() {
+                            self.project.duplicate_clip(id);
+                        }
                         if ui.add_enabled_ui(index > 0, |ui| tool_button(ui, Icon::Left, "Earlier", false)).inner.clicked() {
                             self.project.move_clip(id, index - 1);
                         }
@@ -513,7 +635,7 @@ impl Editor {
     }
 
     fn sheet_ui(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().slider_width = (ui.available_width() - 150.0).clamp(120.0, 420.0);
+        ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(110.0, 420.0);
         let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
         let p = &mut self.project;
         match (self.sheet, self.selection) {
@@ -536,6 +658,60 @@ impl Editor {
                     let (w, h) = p.settings.size();
                     ui.colored_label(DIM, format!("{w} × {h}"));
                 });
+            }
+            (Sheet::Transform, Selection::Clip(id)) => {
+                if let Some(c) = p.clip_mut(id) {
+                    ui.colored_label(DIM, "Drag the picture to move it, pinch to resize, twist to rotate");
+                    ui.horizontal(|ui| {
+                        ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Size").color(DIM)));
+                        ui.add(egui::Slider::new(&mut c.xform.scale, 0.1..=5.0).logarithmic(true).custom_formatter(percent));
+                    });
+                    ui.horizontal(|ui| {
+                        ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Rotate").color(DIM)));
+                        ui.add(egui::Slider::new(&mut c.xform.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
+                    });
+                    ui.horizontal(|ui| {
+                        if chip(ui, c.xform.mirror, "Mirror").clicked() {
+                            c.xform.mirror = !c.xform.mirror;
+                        }
+                        if chip(ui, false, "Rotate 90°").clicked() {
+                            let r = ((c.xform.rotation / 90.0).round() * 90.0 + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
+                            c.xform.rotation = r;
+                        }
+                        if ui.add_enabled_ui(!c.xform.is_identity(), |ui| chip(ui, false, "Reset")).inner.clicked() {
+                            c.xform = Transform::default();
+                        }
+                    });
+                }
+            }
+            (Sheet::Adjust, Selection::Clip(id)) => {
+                if let Some(c) = p.clip_mut(id) {
+                    let a = &mut c.adjust;
+                    let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}", v * 100.0);
+                    egui::ScrollArea::vertical().max_height(150.0).id_salt("adjust").show(ui, |ui| {
+                        for (label, value) in [
+                            ("Brightness", &mut a.brightness),
+                            ("Contrast", &mut a.contrast),
+                            ("Saturation", &mut a.saturation),
+                            ("Warmth", &mut a.warmth),
+                            ("Tint", &mut a.tint),
+                            ("Highlights", &mut a.highlights),
+                            ("Shadows", &mut a.shadows),
+                        ] {
+                            ui.horizontal(|ui| {
+                                ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
+                                let r = ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(signed));
+                                // Double tap puts a slider back to neutral.
+                                if r.double_clicked() {
+                                    *value = 0.0;
+                                }
+                            });
+                        }
+                    });
+                    if ui.add_enabled_ui(!a.is_identity(), |ui| chip(ui, false, "Reset all")).inner.clicked() {
+                        *a = Adjust::default();
+                    }
+                }
             }
             (Sheet::Speed, Selection::Clip(id)) => {
                 let mut speed = p.clip(id).map_or(1.0, |c| c.speed);

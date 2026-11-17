@@ -12,9 +12,14 @@ top, music underneath.
   - orientation **9:16** or **16:9**
   - resolution **1K** (1080p), **2K** (1440p) or **4K** (2160p)
 - **Clips**: add videos and photos, trim (drag the clip edges), split at the
-  playhead, reorder, delete, change speed (0.25x to 4x)
+  playhead, reorder, copy, delete, change speed (0.25x to 4x)
 - **Fit per clip** when the clip's shape differs from the project's:
   fit (black bars), fill (crop) or blurred background
+- **Position by hand**: tap the picture, then drag to move, pinch to resize,
+  twist to rotate (snaps to centre, upright and original size); mirror and
+  reset; pinch a selected text to resize it
+- **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
+  highlights, shadows
 - **Filters**: mono, sepia, warm, cool, vivid, faded
 - **Transitions** between clips: fade, dip to black, slide, wipe
 - **Text**: type, drag it on the preview, size, colour, background box, timing

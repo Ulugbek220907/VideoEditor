@@ -199,6 +199,54 @@ impl Default for Transition {
     }
 }
 
+/// Where the picture sits in the frame, on top of its [`Fit`] mode.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Transform {
+    /// Offset of the picture's centre from the frame centre, as a fraction
+    /// of frame width / height.
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+    /// Clockwise, in degrees.
+    pub rotation: f32,
+    pub mirror: bool,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Transform { x: 0.0, y: 0.0, scale: 1.0, rotation: 0.0, mirror: false }
+    }
+}
+
+impl Transform {
+    pub fn is_identity(&self) -> bool {
+        *self == Transform::default()
+    }
+}
+
+/// Colour grading. Every value runs from -1 to 1, 0 leaves the picture
+/// unchanged.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Adjust {
+    pub brightness: f32,
+    pub contrast: f32,
+    pub saturation: f32,
+    /// Negative is cooler (blue), positive warmer (orange).
+    pub warmth: f32,
+    /// Negative is greener, positive more magenta.
+    pub tint: f32,
+    pub highlights: f32,
+    pub shadows: f32,
+}
+
+impl Adjust {
+    pub fn is_identity(&self) -> bool {
+        *self == Adjust::default()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Clip {
     pub id: u64,
@@ -218,6 +266,10 @@ pub struct Clip {
     pub filter: Filter,
     pub volume: f32,
     pub transition: Transition,
+    #[serde(default)]
+    pub xform: Transform,
+    #[serde(default)]
+    pub adjust: Adjust,
 }
 
 impl Clip {
@@ -413,10 +465,23 @@ impl Project {
             filter: Filter::None,
             volume: 1.0,
             transition: Transition::default(),
+            xform: Transform::default(),
+            adjust: Adjust::default(),
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.clips.insert(index, clip);
         id
+    }
+
+    /// Inserts a copy of a clip right after it and returns the copy's id.
+    pub fn duplicate_clip(&mut self, id: u64) -> Option<u64> {
+        let index = self.clip_index(id)?;
+        let mut copy = self.clips[index].clone();
+        copy.id = self.new_id();
+        copy.transition = Transition::default();
+        let new_id = copy.id;
+        self.clips.insert(index + 1, copy);
+        Some(new_id)
     }
 
     pub fn remove_clip(&mut self, id: u64) -> bool {
@@ -629,6 +694,22 @@ mod tests {
         p.add_audio("m.mp3".into(), 30.0, 0.0);
         let q = Project::from_json(&p.to_json()).unwrap();
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn old_project_files_still_load() {
+        // A clip saved before transform / colour grading existed.
+        let mut p = project();
+        let id = p.clips[0].id;
+        let dup = p.duplicate_clip(id).unwrap();
+        assert_eq!(p.clips[1].id, dup);
+        let mut json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+        for c in json["clips"].as_array_mut().unwrap() {
+            c.as_object_mut().unwrap().remove("xform");
+            c.as_object_mut().unwrap().remove("adjust");
+        }
+        let q = Project::from_json(&json.to_string()).unwrap();
+        assert!(q.clips[0].xform.is_identity() && q.clips[0].adjust.is_identity());
     }
 
     #[test]

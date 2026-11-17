@@ -199,7 +199,7 @@ impl Editor {
 
         // --- video clips ---
         if self.project.clips.is_empty() {
-            painter.text(egui::pos2(cx + 10.0, video_y + VIDEO_H / 2.0), Align2::LEFT_CENTER, "Tap Media to add videos or photos", FontId::proportional(13.0), DIM);
+            painter.text(egui::pos2(cx + 10.0, video_y + VIDEO_H / 2.0), Align2::LEFT_CENTER, "Tap Media to add", FontId::proportional(13.0), DIM);
         }
         for ((clip, (id, r)), span) in self.project.clips.iter().zip(&clips).zip(&spans) {
             if r.right() < rect.left() || r.left() > rect.right() {

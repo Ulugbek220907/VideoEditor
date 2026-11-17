@@ -49,23 +49,29 @@ impl EditorApp {
 
 impl eframe::App for EditorApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        let frame = egui::Frame::new().fill(widgets::BG).inner_margin(platform::safe_margin());
-        egui::CentralPanel::default().frame(frame).show(ui, |ui| match &mut self.screen {
-            Screen::Home(home) => {
-                if let Some(path) = home.ui(ui, &self.shared) {
-                    if let Ok(backend) = &self.shared.backend {
-                        match editor::Editor::open(&path, backend.clone(), ui.ctx()) {
-                            Ok(e) => self.screen = Screen::Editor(Box::new(e)),
-                            Err(e) => home.error = Some(e),
+        // Keep clear of the status bar, navigation bar and keyboard.
+        let full = ui.max_rect();
+        ui.painter().rect_filled(full, 0, widgets::BG);
+        let (top, bottom) = platform::safe_insets(ui.ctx());
+        let safe = egui::Rect::from_min_max(full.min + egui::vec2(0.0, top), full.max - egui::vec2(0.0, bottom));
+        ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| match &mut self.screen {
+                Screen::Home(home) => {
+                    if let Some(path) = home.ui(ui, &self.shared) {
+                        if let Ok(backend) = &self.shared.backend {
+                            match editor::Editor::open(&path, backend.clone(), ui.ctx()) {
+                                Ok(e) => self.screen = Screen::Editor(Box::new(e)),
+                                Err(e) => home.error = Some(e),
+                            }
                         }
                     }
                 }
-            }
-            Screen::Editor(editor) => {
-                if editor.ui(ui, &self.shared) {
-                    self.screen = Screen::Home(home::Home::new(&self.shared));
+                Screen::Editor(editor) => {
+                    if editor.ui(ui, &self.shared) {
+                        self.screen = Screen::Home(home::Home::new(&self.shared));
+                    }
                 }
-            }
+            });
         });
     }
 }

@@ -113,6 +113,9 @@ pub enum Icon {
     Redo,
     Play,
     Pause,
+    Transform,
+    Adjust,
+    Copy,
 }
 
 impl Icon {
@@ -199,6 +202,24 @@ impl Icon {
                 line((4.0 * d, -2.0), (8.0 * d, 2.0));
                 line((8.0 * d, 2.0), (4.0 * d, 6.0));
                 line((4.0 * d, 6.0), (-2.0 * d, 6.0));
+            }
+            Icon::Transform => {
+                // A frame with corner handles.
+                rect(-7.0, -7.0, 7.0, 7.0);
+                for (x, y) in [(-7.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)] {
+                    p.circle_filled(v(x, y), 3.0, color);
+                }
+            }
+            Icon::Adjust => {
+                // Three sliders.
+                for (y, knob) in [(-7.0, 3.0), (0.0, -4.0), (7.0, 1.0)] {
+                    line((-9.0, y), (9.0, y));
+                    p.circle_filled(v(knob, y), 3.0, color);
+                }
+            }
+            Icon::Copy => {
+                rect(-8.0, -8.0, 3.0, 3.0);
+                rect(-3.0, -3.0, 8.0, 8.0);
             }
             Icon::Play => {
                 p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));
