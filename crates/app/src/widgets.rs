@@ -1,0 +1,207 @@
+//! Theme and small shared widgets.
+
+use egui::{Color32, CornerRadius, FontId, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+
+pub const BG: Color32 = Color32::from_rgb(16, 17, 20);
+pub const PANEL: Color32 = Color32::from_rgb(27, 29, 34);
+pub const RAISED: Color32 = Color32::from_rgb(42, 45, 52);
+pub const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
+pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
+pub const DIM: Color32 = Color32::from_rgb(150, 155, 165);
+pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+
+pub fn apply_theme(ctx: &egui::Context) {
+    ctx.set_visuals(egui::Visuals::dark());
+    ctx.all_styles_mut(|style| {
+        use egui::TextStyle::*;
+        style.text_styles.insert(Body, FontId::proportional(15.0));
+        style.text_styles.insert(Button, FontId::proportional(15.0));
+        style.text_styles.insert(Heading, FontId::proportional(24.0));
+        style.text_styles.insert(Small, FontId::proportional(12.0));
+        style.spacing.item_spacing = Vec2::new(8.0, 8.0);
+        style.spacing.button_padding = Vec2::new(14.0, 10.0);
+        style.spacing.interact_size = Vec2::new(44.0, 40.0);
+        style.spacing.slider_width = 200.0;
+        style.spacing.slider_rail_height = 6.0;
+        let v = &mut style.visuals;
+        v.panel_fill = BG;
+        v.window_fill = PANEL;
+        v.override_text_color = Some(TEXT);
+        v.selection.bg_fill = ACCENT.gamma_multiply(0.6);
+        v.widgets.inactive.weak_bg_fill = RAISED;
+        v.widgets.inactive.bg_fill = RAISED;
+        v.widgets.hovered.weak_bg_fill = RAISED.gamma_multiply(1.2);
+        v.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.5);
+        for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
+            w.corner_radius = CornerRadius::same(10);
+            w.bg_stroke = Stroke::NONE;
+        }
+    });
+}
+
+/// `m:ss.d`
+pub fn fmt_time(t: f64) -> String {
+    let t = t.max(0.0);
+    format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+}
+
+/// A pill that is highlighted when selected.
+pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let (fill, color) = if selected { (ACCENT, Color32::BLACK) } else { (RAISED, TEXT) };
+    ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).corner_radius(18).min_size(Vec2::new(56.0, 40.0)))
+}
+
+/// The filled call-to-action button.
+pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
+    ui.add(egui::Button::new(RichText::new(text).color(Color32::BLACK).strong()).fill(ACCENT).min_size(Vec2::new(72.0, 40.0)))
+}
+
+/// Square toolbar button: a drawn icon above a caption.
+pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(62.0, 58.0), Sense::click());
+    let color = if !ui.is_enabled() {
+        DIM.gamma_multiply(0.5)
+    } else if active {
+        ACCENT
+    } else {
+        TEXT
+    };
+    if resp.hovered() || active {
+        ui.painter().rect_filled(rect, 10, RAISED);
+    }
+    let c = rect.center_top() + Vec2::new(0.0, 22.0);
+    icon.paint(ui.painter(), c, color);
+    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, FontId::proportional(11.5), color);
+    resp
+}
+
+/// Icons are drawn with lines so they look the same on every device,
+/// whatever fonts it has.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Icon {
+    Plus,
+    Text,
+    Music,
+    Split,
+    Trash,
+    Speed,
+    Volume,
+    Fit,
+    Filter,
+    Transition,
+    Left,
+    Right,
+    Fade,
+    Back,
+    Undo,
+    Redo,
+    Play,
+    Pause,
+}
+
+impl Icon {
+    pub fn paint(self, p: &egui::Painter, c: egui::Pos2, color: Color32) {
+        let s = Stroke::new(2.0, color);
+        let v = |x: f32, y: f32| c + Vec2::new(x, y);
+        let line = |a: (f32, f32), b: (f32, f32)| {
+            p.line_segment([v(a.0, a.1), v(b.0, b.1)], s);
+        };
+        let rect = |x0: f32, y0: f32, x1: f32, y1: f32| {
+            p.rect_stroke(egui::Rect::from_min_max(v(x0, y0), v(x1, y1)), 2, s, StrokeKind::Middle);
+        };
+        match self {
+            Icon::Plus => {
+                line((-8.0, 0.0), (8.0, 0.0));
+                line((0.0, -8.0), (0.0, 8.0));
+            }
+            Icon::Text => {
+                line((-7.0, -8.0), (7.0, -8.0));
+                line((0.0, -8.0), (0.0, 8.0));
+                line((-3.0, 8.0), (3.0, 8.0));
+            }
+            Icon::Music => {
+                p.circle_filled(v(-5.0, 6.0), 3.5, color);
+                line((-1.5, 6.0), (-1.5, -8.0));
+                line((-1.5, -8.0), (7.0, -5.0));
+            }
+            Icon::Split => {
+                line((0.0, -10.0), (0.0, 10.0));
+                rect(-10.0, -5.0, -3.0, 5.0);
+                rect(3.0, -5.0, 10.0, 5.0);
+            }
+            Icon::Trash => {
+                line((-8.0, -6.0), (8.0, -6.0));
+                line((-3.0, -9.0), (3.0, -9.0));
+                rect(-6.0, -6.0, 6.0, 9.0);
+            }
+            Icon::Speed => {
+                p.circle_stroke(c, 9.0, s);
+                line((0.0, 0.0), (5.0, -5.0));
+            }
+            Icon::Volume => {
+                rect(-9.0, -3.0, -4.0, 3.0);
+                line((-4.0, -3.0), (2.0, -8.0));
+                line((2.0, -8.0), (2.0, 8.0));
+                line((2.0, 8.0), (-4.0, 3.0));
+                line((6.0, -4.0), (6.0, 4.0));
+            }
+            Icon::Fit => {
+                rect(-9.0, -9.0, 9.0, 9.0);
+                rect(-9.0, -4.0, 9.0, 4.0);
+            }
+            Icon::Filter => {
+                p.circle_stroke(v(-4.0, -3.0), 6.0, s);
+                p.circle_stroke(v(4.0, -3.0), 6.0, s);
+                p.circle_stroke(v(0.0, 4.0), 6.0, s);
+            }
+            Icon::Transition => {
+                rect(-10.0, -7.0, -1.0, 7.0);
+                line((1.0, -7.0), (10.0, -7.0));
+                line((10.0, -7.0), (10.0, 7.0));
+                line((10.0, 7.0), (1.0, 7.0));
+                line((1.0, 7.0), (1.0, -7.0));
+                line((-10.0, 7.0), (-1.0, -7.0));
+            }
+            Icon::Left | Icon::Back => {
+                line((4.0, -8.0), (-4.0, 0.0));
+                line((-4.0, 0.0), (4.0, 8.0));
+            }
+            Icon::Right => {
+                line((-4.0, -8.0), (4.0, 0.0));
+                line((4.0, 0.0), (-4.0, 8.0));
+            }
+            Icon::Fade => {
+                line((-9.0, 7.0), (0.0, -7.0));
+                line((0.0, -7.0), (9.0, 7.0));
+                line((-9.0, 7.0), (9.0, 7.0));
+            }
+            Icon::Undo | Icon::Redo => {
+                let d = if self == Icon::Undo { 1.0 } else { -1.0 };
+                line((-8.0 * d, -2.0), (-3.0 * d, -7.0));
+                line((-8.0 * d, -2.0), (-3.0 * d, 3.0));
+                line((-8.0 * d, -2.0), (4.0 * d, -2.0));
+                line((4.0 * d, -2.0), (8.0 * d, 2.0));
+                line((8.0 * d, 2.0), (4.0 * d, 6.0));
+                line((4.0 * d, 6.0), (-2.0 * d, 6.0));
+            }
+            Icon::Play => {
+                p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));
+            }
+            Icon::Pause => {
+                p.rect_filled(egui::Rect::from_min_max(v(-7.0, -9.0), v(-2.0, 9.0)), 1, color);
+                p.rect_filled(egui::Rect::from_min_max(v(2.0, -9.0), v(7.0, 9.0)), 1, color);
+            }
+        }
+    }
+}
+
+/// A round icon-only button.
+pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let color = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.5) };
+    if resp.hovered() {
+        ui.painter().circle_filled(rect.center(), size / 2.0, RAISED);
+    }
+    icon.paint(ui.painter(), rect.center(), color);
+    resp
+}
