@@ -15,6 +15,14 @@ use std::sync::Arc;
 
 pub const APP_NAME: &str = "Video Editor";
 
+static LOGO_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
+
+/// The app logo as RGBA pixels: `(width, height, pixels)`.
+pub fn logo_rgba() -> (u32, u32, Vec<u8>) {
+    let img = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).expect("bundled logo is valid").into_rgba8();
+    (img.width(), img.height(), img.into_raw())
+}
+
 /// Things every screen needs.
 pub struct Shared {
     pub backend: Result<Arc<dyn MediaBackend>, String>,
@@ -83,7 +91,11 @@ pub fn run_desktop() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
             .with_inner_size([430.0, 880.0])
-            .with_min_inner_size([340.0, 560.0]),
+            .with_min_inner_size([340.0, 560.0])
+            .with_icon({
+                let (width, height, rgba) = logo_rgba();
+                egui::IconData { rgba, width, height }
+            }),
         ..Default::default()
     };
     eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(EditorApp::new(cc)))))

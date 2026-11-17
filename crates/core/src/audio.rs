@@ -96,6 +96,24 @@ impl Mixer {
                 failed: false,
             });
         }
+        for o in &project.overlays {
+            let c = &o.clip;
+            if c.kind != ClipKind::Video || !c.has_audio || c.volume <= 0.0 {
+                continue;
+            }
+            voices.push(Voice {
+                path: c.path.clone(),
+                src_start: c.start,
+                speed: c.speed,
+                begin: frames(o.start),
+                end: frames(o.start + c.duration()).min(total),
+                gain: c.volume,
+                fade_in: 0,
+                fade_out: 0,
+                reader: None,
+                failed: false,
+            });
+        }
         for a in &project.audio {
             if a.volume <= 0.0 || a.duration() <= 0.0 {
                 continue;
@@ -113,6 +131,7 @@ impl Mixer {
                 failed: false,
             });
         }
+        voices.retain(|v| v.begin < v.end);
         Mixer { voices, pos: frames(start), total, error: None }
     }
 

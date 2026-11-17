@@ -247,6 +247,19 @@ impl Adjust {
     }
 }
 
+/// Makes one colour of the picture transparent (green screen, or a plain
+/// background behind a logo).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct ChromaKey {
+    pub color: [u8; 3],
+    /// How far from `color` a pixel may be and still vanish, 0..1.
+    pub tolerance: f32,
+}
+
+fn one() -> f32 {
+    1.0
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Clip {
     pub id: u64,
@@ -270,6 +283,20 @@ pub struct Clip {
     pub xform: Transform,
     #[serde(default)]
     pub adjust: Adjust,
+    /// Used by overlays: 0 is invisible, 1 solid.
+    #[serde(default = "one")]
+    pub opacity: f32,
+    /// Used by overlays: background removal.
+    #[serde(default)]
+    pub key: Option<ChromaKey>,
+}
+
+/// A picture or video layered on top of the main track.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Overlay {
+    pub clip: Clip,
+    /// Timeline position in seconds.
+    pub start: f64,
 }
 
 impl Clip {
@@ -352,6 +379,9 @@ pub struct Project {
     pub clips: Vec<Clip>,
     pub texts: Vec<TextOverlay>,
     pub audio: Vec<AudioClip>,
+    /// Layers above the main track, bottom to top.
+    #[serde(default)]
+    pub overlays: Vec<Overlay>,
     next_id: u64,
 }
 
@@ -363,6 +393,7 @@ impl Project {
             clips: Vec::new(),
             texts: Vec::new(),
             audio: Vec::new(),
+            overlays: Vec::new(),
             next_id: 1,
         }
     }
@@ -417,7 +448,8 @@ impl Project {
         }
         let texts = self.texts.iter().map(|t| t.start + t.duration);
         let audio = self.audio.iter().map(|a| a.start + a.duration());
-        texts.chain(audio).fold(0.0, f64::max)
+        let overlays = self.overlays.iter().map(|o| o.start + o.clip.duration());
+        texts.chain(audio).chain(overlays).fold(0.0, f64::max)
     }
 
     pub fn total_frames(&self) -> u64 {
@@ -467,6 +499,8 @@ impl Project {
             transition: Transition::default(),
             xform: Transform::default(),
             adjust: Adjust::default(),
+            opacity: 1.0,
+            key: None,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.clips.insert(index, clip);
@@ -524,7 +558,7 @@ impl Project {
 
     /// Sets a clip's in / out points (source seconds), clamped to the media.
     pub fn trim_clip(&mut self, id: u64, start: f64, end: f64) {
-        if let Some(c) = self.clip_mut(id) {
+        if let Some(c) = self.any_clip_mut(id) {
             let min_len = MIN_CLIP * c.speed;
             let max_end = c.max_end().max(min_len);
             let start = start.clamp(0.0, max_end - min_len);
@@ -534,8 +568,48 @@ impl Project {
         }
     }
 
+    /// A main track clip or an overlay's clip.
+    pub fn any_clip(&self, id: u64) -> Option<&Clip> {
+        self.clip(id).or_else(|| self.overlays.iter().map(|o| &o.clip).find(|c| c.id == id))
+    }
+
+    pub fn any_clip_mut(&mut self, id: u64) -> Option<&mut Clip> {
+        self.clips.iter_mut().chain(self.overlays.iter_mut().map(|o| &mut o.clip)).find(|c| c.id == id)
+    }
+
+    /// Adds a layer on top of everything, starting at timeline time `start`.
+    pub fn add_overlay(&mut self, path: PathBuf, kind: ClipKind, info: &MediaInfo, start: f64) -> u64 {
+        // Build the clip the usual way, then lift it off the main track.
+        let id = self.add_clip(path, kind, info, None);
+        let mut clip = self.clips.pop().expect("clip was just added");
+        clip.xform.scale = 0.5;
+        self.overlays.push(Overlay { clip, start });
+        id
+    }
+
+    pub fn overlay_mut(&mut self, id: u64) -> Option<&mut Overlay> {
+        self.overlays.iter_mut().find(|o| o.clip.id == id)
+    }
+
+    pub fn remove_overlay(&mut self, id: u64) -> bool {
+        let before = self.overlays.len();
+        self.overlays.retain(|o| o.clip.id != id);
+        self.overlays.len() != before
+    }
+
+    /// Moves an overlay one step towards the front (`true`) or the back.
+    pub fn raise_overlay(&mut self, id: u64, front: bool) -> bool {
+        let Some(i) = self.overlays.iter().position(|o| o.clip.id == id) else { return false };
+        let j = if front { i + 1 } else { i.wrapping_sub(1) };
+        if j >= self.overlays.len() {
+            return false;
+        }
+        self.overlays.swap(i, j);
+        true
+    }
+
     pub fn set_speed(&mut self, id: u64, speed: f64) {
-        if let Some(c) = self.clip_mut(id) {
+        if let Some(c) = self.any_clip_mut(id) {
             if c.kind == ClipKind::Video {
                 c.speed = speed.clamp(0.25, 4.0);
                 if c.duration() < MIN_CLIP {
@@ -710,6 +784,22 @@ mod tests {
         }
         let q = Project::from_json(&json.to_string()).unwrap();
         assert!(q.clips[0].xform.is_identity() && q.clips[0].adjust.is_identity());
+    }
+
+    #[test]
+    fn overlays() {
+        let mut p = project();
+        let a = p.add_overlay("logo.png".into(), ClipKind::Image, &info(0.0), 1.0);
+        let b = p.add_overlay("pip.mp4".into(), ClipKind::Video, &info(5.0), 2.0);
+        assert_eq!((p.clips.len(), p.overlays.len()), (2, 2));
+        assert_eq!(p.any_clip(a).unwrap().xform.scale, 0.5);
+        p.set_speed(b, 2.0);
+        assert_eq!(p.any_clip(b).unwrap().duration(), 2.5);
+        assert!(p.raise_overlay(a, true) && !p.raise_overlay(a, true));
+        assert_eq!(p.overlays[1].clip.id, a);
+        assert!(p.remove_overlay(b) && p.overlay_mut(b).is_none());
+        let q = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(p, q);
     }
 
     #[test]

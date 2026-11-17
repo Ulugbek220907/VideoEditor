@@ -18,6 +18,16 @@ top, music underneath.
 - **Position by hand**: tap the picture, then drag to move, pinch to resize,
   twist to rotate (snaps to centre, upright and original size); mirror and
   reset; pinch a selected text to resize it
+- **Overlays**: stack any number of photos, logos and videos above the main
+  track, each with its own timing, position, opacity, filters and grading;
+  move layers forward / backward
+- **Background removal** (colour key) for overlays: green, blue, white,
+  black or a colour picked from the picture, with adjustable strength.
+  Transparent PNG logos keep their transparency.
+- **Grid and coordinates**: thirds grid with percentages, live X / Y in
+  output pixels, size and angle while positioning; items snap to the grid
+  lines, and a 3 × 3 alignment pad puts a text or layer in any corner, edge or
+  the centre with one tap
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
   highlights, shadows
 - **Filters**: mono, sepia, warm, cool, vivid, faded
@@ -104,6 +114,9 @@ export every resolution / orientation combination, then check the result.
   (4K encoding in particular depends on the phone).
 - On Android media is picked with a built-in file browser, not the system
   gallery picker.
+- Background removal is colour based (green screen, plain backgrounds). It
+  does not cut a person out of an arbitrary scene; that needs a
+  segmentation model and is a possible next step.
 
 ## Font
 

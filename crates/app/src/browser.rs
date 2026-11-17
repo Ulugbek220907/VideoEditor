@@ -13,6 +13,8 @@ pub enum Pick {
     Media,
     /// Music (or a video, for its sound).
     Audio,
+    /// A picture or video layered on top of the main track.
+    Overlay,
 }
 
 struct Entry {
@@ -46,7 +48,7 @@ impl Browser {
 
     fn wanted(&self, path: &Path) -> bool {
         match self.pick {
-            Pick::Media => is_video(path) || is_image(path),
+            Pick::Media | Pick::Overlay => is_video(path) || is_image(path),
             Pick::Audio => is_audio(path) || is_video(path),
         }
     }
@@ -97,7 +99,11 @@ impl Browser {
             if widgets::icon_button(ui, Icon::Back, 40.0).clicked() {
                 event = BrowserEvent::Close;
             }
-            let title = if self.pick == Pick::Media { "Add videos & photos" } else { "Add audio" };
+            let title = match self.pick {
+                Pick::Media => "Add videos & photos",
+                Pick::Audio => "Add audio",
+                Pick::Overlay => "Add an overlay",
+            };
             ui.heading(title);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let label = if self.added > 0 { format!("Done ({})", self.added) } else { "Done".to_owned() };

@@ -570,6 +570,7 @@ dependencies = [
  "eframe",
  "egui",
  "env_logger",
+ "image",
  "jni 0.21.1",
  "log",
  "winit",

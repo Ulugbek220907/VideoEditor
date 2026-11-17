@@ -116,6 +116,12 @@ pub enum Icon {
     Transform,
     Adjust,
     Copy,
+    Layers,
+    Opacity,
+    Cutout,
+    Front,
+    Backward,
+    Grid,
 }
 
 impl Icon {
@@ -221,6 +227,40 @@ impl Icon {
                 rect(-8.0, -8.0, 3.0, 3.0);
                 rect(-3.0, -3.0, 8.0, 8.0);
             }
+            Icon::Layers => {
+                rect(-9.0, -3.0, 4.0, 9.0);
+                rect(-4.0, -9.0, 9.0, 3.0);
+            }
+            Icon::Opacity => {
+                p.circle_stroke(c, 9.0, s);
+                p.add(egui::Shape::convex_polygon(vec![v(0.0, -9.0), v(6.4, -6.4), v(9.0, 0.0), v(6.4, 6.4), v(0.0, 9.0)], color, Stroke::NONE));
+            }
+            Icon::Cutout => {
+                // A figure inside a dashed frame.
+                for i in 0..3 {
+                    let o = -9.0 + i as f32 * 7.0;
+                    line((o, -9.0), (o + 4.0, -9.0));
+                    line((o, 9.0), (o + 4.0, 9.0));
+                    line((-9.0, o), (-9.0, o + 4.0));
+                    line((9.0, o), (9.0, o + 4.0));
+                }
+                p.circle_filled(v(0.0, -2.5), 3.0, color);
+                line((-4.5, 6.0), (0.0, 2.0));
+                line((0.0, 2.0), (4.5, 6.0));
+            }
+            Icon::Front | Icon::Backward => {
+                let d = if self == Icon::Front { -1.0 } else { 1.0 };
+                line((0.0, -8.0 * d), (0.0, 8.0 * d));
+                line((0.0, 8.0 * d), (-6.0, 2.0 * d));
+                line((0.0, 8.0 * d), (6.0, 2.0 * d));
+            }
+            Icon::Grid => {
+                rect(-9.0, -9.0, 9.0, 9.0);
+                line((-3.0, -9.0), (-3.0, 9.0));
+                line((3.0, -9.0), (3.0, 9.0));
+                line((-9.0, -3.0), (9.0, -3.0));
+                line((-9.0, 3.0), (9.0, 3.0));
+            }
             Icon::Play => {
                 p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));
             }
@@ -230,6 +270,34 @@ impl Icon {
             }
         }
     }
+}
+
+/// A 3 x 3 pad of alignment targets (corners, edges, centre). Returns the
+/// tapped one as `(column, row)`, each -1, 0 or 1.
+pub fn align_pad(ui: &mut Ui) -> Option<(i8, i8)> {
+    let cell = 26.0;
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(cell * 3.0 + 4.0), Sense::hover());
+    ui.painter().rect_filled(rect, 8, RAISED);
+    let mut picked = None;
+    for row in -1i8..=1 {
+        for col in -1i8..=1 {
+            let c = rect.center() + Vec2::new(col as f32 * cell, row as f32 * cell);
+            let r = egui::Rect::from_center_size(c, Vec2::splat(cell));
+            let resp = ui.interact(r, ui.scope_id().with(("align", col, row)), Sense::click());
+            let color = if resp.hovered() { ACCENT } else { DIM };
+            if col == 0 && row == 0 {
+                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, color));
+            } else {
+                // A small bracket pointing into its corner / edge.
+                let d = Vec2::new(col as f32, row as f32) * 5.0;
+                ui.painter().circle_filled(c + d * 0.4, 4.0, color);
+            }
+            if resp.clicked() {
+                picked = Some((col, row));
+            }
+        }
+    }
+    picked
 }
 
 /// A round icon-only button.

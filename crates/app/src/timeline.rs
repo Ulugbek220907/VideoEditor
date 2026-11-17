@@ -15,6 +15,9 @@ pub enum Drag {
     TextMove(u64),
     TextStart(u64),
     TextEnd(u64),
+    OverlayMove(u64),
+    OverlayStart(u64),
+    OverlayEnd(u64),
     AudioMove(u64),
     AudioStart(u64),
     AudioEnd(u64),
@@ -24,12 +27,13 @@ const RULER_H: f32 = 20.0;
 const VIDEO_H: f32 = 58.0;
 const SMALL_H: f32 = 28.0;
 const GAP: f32 = 6.0;
-pub const HEIGHT: f32 = RULER_H + VIDEO_H + SMALL_H * 2.0 + GAP * 3.0 + 4.0;
+pub const HEIGHT: f32 = RULER_H + VIDEO_H + SMALL_H * 3.0 + GAP * 4.0 + 4.0;
 /// How far outside an item's edge a finger still grabs its trim handle.
 const HANDLE_REACH: f32 = 24.0;
 
 const TEXT_COLOR: Color32 = Color32::from_rgb(232, 121, 249);
 const AUDIO_COLOR: Color32 = Color32::from_rgb(96, 165, 250);
+const OVERLAY_COLOR: Color32 = Color32::from_rgb(251, 146, 60);
 
 impl Editor {
     pub(crate) fn timeline_ui(&mut self, ui: &mut Ui) {
@@ -49,7 +53,8 @@ impl Editor {
         let cx = rect.center().x;
         let x_of = |t: f64| cx + ((t - time) as f32) * zoom;
         let video_y = rect.top() + RULER_H + GAP;
-        let text_y = video_y + VIDEO_H + GAP;
+        let overlay_y = video_y + VIDEO_H + GAP;
+        let text_y = overlay_y + SMALL_H + GAP;
         let audio_y = text_y + SMALL_H + GAP;
         let row = |y: f32, h: f32, t0: f64, t1: f64| Rect::from_min_max(egui::pos2(x_of(t0), y), egui::pos2(x_of(t1), y + h));
 
@@ -59,6 +64,12 @@ impl Editor {
         // Item rectangles for hit testing and painting.
         let clips: Vec<(u64, Rect)> =
             self.project.clips.iter().zip(&spans).map(|(c, s)| (c.id, row(video_y, VIDEO_H, s.start, s.end))).collect();
+        let overlays: Vec<(u64, Rect)> = self
+            .project
+            .overlays
+            .iter()
+            .map(|o| (o.clip.id, row(overlay_y, SMALL_H, o.start, o.start + o.clip.duration())))
+            .collect();
         let texts: Vec<(u64, Rect)> =
             self.project.texts.iter().map(|t| (t.id, row(text_y, SMALL_H, t.start, t.start + t.duration))).collect();
         let audios: Vec<(u64, Rect)> =
@@ -92,6 +103,12 @@ impl Editor {
                     Some(0) => Drag::TextStart(id),
                     Some(1) => Drag::TextMove(id),
                     Some(2) => Drag::TextEnd(id),
+                    _ => Drag::Scrub,
+                },
+                Selection::Overlay(id) => match find(&overlays, id).and_then(part) {
+                    Some(0) => Drag::OverlayStart(id),
+                    Some(1) => Drag::OverlayMove(id),
+                    Some(2) => Drag::OverlayEnd(id),
                     _ => Drag::Scrub,
                 },
                 Selection::Audio(id) => match find(&audios, id).and_then(part) {
@@ -145,6 +162,27 @@ impl Editor {
                         t.duration = (t.duration + dt).max(MIN_CLIP);
                     }
                 }
+                Drag::OverlayMove(id) => {
+                    if let Some(o) = p.overlay_mut(id) {
+                        o.start = (o.start + dt).max(0.0);
+                    }
+                }
+                Drag::OverlayStart(id) => {
+                    if let Some(c) = p.any_clip(id) {
+                        let (start, end, speed, before) = (c.start, c.end, c.speed, c.duration());
+                        p.trim_clip(id, start + dt * speed, end);
+                        let change = before - p.any_clip(id).map_or(before, |c| c.duration());
+                        if let Some(o) = p.overlay_mut(id) {
+                            o.start = (o.start + change).max(0.0);
+                        }
+                    }
+                }
+                Drag::OverlayEnd(id) => {
+                    if let Some(c) = p.any_clip(id) {
+                        let (start, end, speed) = (c.start, c.end, c.speed);
+                        p.trim_clip(id, start, end + dt * speed);
+                    }
+                }
                 Drag::AudioMove(id) => {
                     if let Some(a) = p.audio_mut(id) {
                         a.start = (a.start + dt).max(0.0);
@@ -172,6 +210,8 @@ impl Editor {
                 let hit = |list: &[(u64, Rect)]| list.iter().rev().find(|(_, r)| r.contains(pos)).map(|(id, _)| *id);
                 let new = if let Some(id) = hit(&texts) {
                     Selection::Text(id)
+                } else if let Some(id) = hit(&overlays) {
+                    Selection::Overlay(id)
                 } else if let Some(id) = hit(&audios) {
                     Selection::Audio(id)
                 } else if let Some(id) = hit(&clips) {
@@ -242,6 +282,10 @@ impl Editor {
         for (t, (id, r)) in self.project.texts.iter().zip(&texts) {
             let label = t.text.replace('\n', " ");
             paint_item(&painter, rect, *r, TEXT_COLOR, &label, self.selection == Selection::Text(*id));
+        }
+        for (o, (id, r)) in self.project.overlays.iter().zip(&overlays) {
+            let name = o.clip.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            paint_item(&painter, rect, *r, OVERLAY_COLOR, &name, self.selection == Selection::Overlay(*id));
         }
         for (a, (id, r)) in self.project.audio.iter().zip(&audios) {
             let name = a.path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();

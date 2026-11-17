@@ -21,6 +21,7 @@ struct Media {
     portrait: PathBuf,
     music: PathBuf,
     image: PathBuf,
+    logo: PathBuf,
 }
 
 fn media(name: &str) -> Media {
@@ -31,6 +32,7 @@ fn media(name: &str) -> Media {
         portrait: dir.join("portrait.mp4"),
         music: dir.join("music.wav"),
         image: dir.join("still.png"),
+        logo: dir.join("logo.png"),
         dir,
     };
     let av = ["-f", "lavfi", "-i", "sine=frequency=440:duration=3", "-c:v", "libx264", "-pix_fmt", "yuv420p", "-shortest"];
@@ -40,6 +42,8 @@ fn media(name: &str) -> Media {
     ffmpeg(&["-display_rotation", "90", "-i", dir_tmp(&m.dir).to_str().unwrap(), "-c", "copy"], &m.portrait);
     ffmpeg(&["-f", "lavfi", "-i", "sine=frequency=220:duration=10"], &m.music);
     ffmpeg(&["-f", "lavfi", "-i", "color=c=blue:size=400x400", "-frames:v", "1"], &m.image);
+    // Pure green with a white square in the middle.
+    ffmpeg(&["-f", "lavfi", "-i", "color=c=0x00ff00:size=200x200", "-vf", "drawbox=x=50:y=50:w=100:h=100:color=white:t=fill", "-frames:v", "1"], &m.logo);
     m
 }
 
@@ -117,6 +121,14 @@ fn edited_project(m: &Media, backend: &FfmpegBackend, resolution: Resolution, or
     p.clip_mut(c).unwrap().transition = Transition { kind: TransitionKind::Slide, duration: 0.4 };
     let t = p.add_text("Hello\nworld", 0.2);
     p.text_mut(t).unwrap().background = true;
+    p.text_mut(t).unwrap().y = 0.85;
+    // A logo layer on a green background, keyed out, plus a video layer.
+    let logo = p.add_overlay(m.logo.clone(), ClipKind::Image, &backend.probe(&m.logo).unwrap(), 0.0);
+    p.overlay_mut(logo).unwrap().clip.end = 2.6;
+    p.any_clip_mut(logo).unwrap().key = Some(ChromaKey { color: [0, 255, 0], tolerance: 0.25 });
+    let pip = p.add_overlay(m.landscape.clone(), ClipKind::Video, &backend.probe(&m.landscape).unwrap(), 0.5);
+    p.trim_clip(pip, 0.0, 1.0);
+    p.any_clip_mut(pip).unwrap().xform = Transform { x: 0.3, y: 0.3, scale: 0.2, ..Default::default() };
     let music = p.add_audio(m.music.clone(), 10.0, 0.0);
     p.audio_mut(music).unwrap().fade_out = 0.5;
     // 1.0 + 1.5 - 0.5 + 1.0 - 0.4
@@ -159,10 +171,16 @@ fn exports_every_resolution_and_orientation() {
         assert!(text.contains("h264,yuv420p,30/1"), "{text}");
         assert!(text.contains("aac"), "{text}");
 
-        // The last second is the blue image filling the frame.
+        // The last second is the blue image filling the frame, with the
+        // logo's white square in the middle and no green around it.
         let f = shared.open_video(&out, 2.3, 1.0, 8000, 8000).unwrap().next_frame().unwrap();
         let px = f.pixel(size.0 / 2, size.1 / 8);
         assert!(px[2] > 200 && px[0] < 40, "{px:?}");
+        let mid = f.pixel(size.0 / 2, size.1 / 2);
+        assert!(mid.iter().take(3).all(|c| *c > 220), "logo centre {mid:?}");
+        let short = size.0.min(size.1);
+        let edge = f.pixel(size.0 / 2, size.1 / 2 - short * 3 / 16);
+        assert!(edge[1] < 100 && edge[2] > 180, "keyed edge {edge:?}");
     }
     std::fs::remove_dir_all(&m.dir).unwrap();
 }

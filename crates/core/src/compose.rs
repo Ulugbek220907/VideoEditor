@@ -70,6 +70,15 @@ impl Compositor {
                 }
             }
         }
+        for overlay in &project.overlays {
+            let clip = &overlay.clip;
+            if t >= overlay.start && t < overlay.start + clip.duration() {
+                let src_time = (clip.start + (t - overlay.start) * clip.speed).clamp(clip.start, clip.end);
+                if let Some(frame) = provider.frame(clip, src_time) {
+                    draw_overlay(&frame, clip, out);
+                }
+            }
+        }
         for text in &project.texts {
             if t >= text.start && t < text.start + text.duration {
                 self.draw_text(text, out);
@@ -508,6 +517,66 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
     });
 }
 
+/// How visible a pixel is after background removal, 0..=256.
+#[inline]
+fn key_alpha(key: &crate::model::ChromaKey, p: [u32; 3]) -> u32 {
+    let d: f32 = (0..3).map(|i| (p[i] as f32 - key.color[i] as f32).powi(2)).sum::<f32>().sqrt() / 441.7;
+    // A short ramp past the tolerance keeps edges from looking cut out.
+    (((d - key.tolerance) / 0.08).clamp(0.0, 1.0) * 256.0) as u32
+}
+
+/// Blends an overlay's picture over what is already in `dst`.
+fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame) {
+    if src.width == 0 || src.height == 0 {
+        return;
+    }
+    let (w, h) = (dst.width, dst.height);
+    let (sw, sh) = (src.width as f32, src.height as f32);
+    let p = placement(clip, sw, sh, w as f32, h as f32);
+    let inv = 1.0 / p.scale;
+    let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
+    let (max_x, max_y) = (sw - 1.0, sh - 1.0);
+    let opacity = (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32;
+    let grade = Grade::new(clip.filter, &clip.adjust);
+    let stride = src.width as usize * 4;
+    // Only the rows the picture can reach need any work.
+    let reach = (sw.hypot(sh) * p.scale / 2.0).ceil();
+    let (y0, y1) = ((p.cy - reach).floor().max(0.0) as usize, ((p.cy + reach).ceil().max(0.0) as usize).min(h as usize));
+    let (x0, x1) = ((p.cx - reach).floor().max(0.0) as usize, ((p.cx + reach).ceil().max(0.0) as usize).min(w as usize));
+    if y0 >= y1 || x0 >= x1 {
+        return;
+    }
+    dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().skip(y0).take(y1 - y0).for_each(|(y, row)| {
+        let dy = y as f32 + 0.5 - p.cy;
+        for (x, px) in row.chunks_exact_mut(4).enumerate().skip(x0).take(x1 - x0) {
+            let dx = x as f32 + 0.5 - p.cx;
+            let sx = (dx * p.cos + dy * p.sin) * inv * mirror + sw / 2.0 - 0.5;
+            let sy = (dy * p.cos - dx * p.sin) * inv + sh / 2.0 - 0.5;
+            if !(sx > -0.5 && sx < max_x + 0.5 && sy > -0.5 && sy < max_y + 0.5) {
+                continue;
+            }
+            let (sx, sy) = (sx.clamp(0.0, max_x), sy.clamp(0.0, max_y));
+            let (fx, fy) = (sx.floor(), sy.floor());
+            let tx = (fx as u32, (fx + 1.0).min(max_x) as u32, ((sx - fx) * 256.0) as u32);
+            let ty = (fy as u32, (fy + 1.0).min(max_y) as u32, ((sy - fy) * 256.0) as u32);
+            let raw = sample(&src.data, stride, tx, ty);
+            // Transparent parts of PNG logos stay transparent.
+            let i = fy as usize * stride + fx as usize * 4 + 3;
+            let mut a = opacity * src.data[i] as u32 / 255;
+            if let Some(key) = &clip.key {
+                a = a * key_alpha(key, raw) >> 8;
+            }
+            if a == 0 {
+                continue;
+            }
+            let c = grade.apply(raw);
+            for k in 0..3 {
+                px[k] = ((px[k] as u32 * (256 - a) + c[k] as u32 * a) >> 8) as u8;
+            }
+        }
+    });
+}
+
 /// Combines the outgoing picture `a` and incoming picture `b` at transition
 /// progress `p` (0 = all `a`, 1 = all `b`).
 fn blend(kind: TransitionKind, p: f32, a: &Frame, b: &Frame, out: &mut Frame) {
@@ -681,6 +750,35 @@ mod tests {
         p.clips[0].fit = Fit::Blur;
         let bar = render(&p, 1.0, 160, 90).pixel(5, 45);
         assert!(bar[0] > 100 && bar[0] < 200, "{bar:?}");
+    }
+
+    #[test]
+    fn overlays_stack_with_opacity_and_background_removal() {
+        let mut p = project(Orientation::Landscape);
+        let info = MediaInfo { duration: 4.0, width: 160, height: 90, has_video: true, has_audio: false };
+        // A blue layer ("b") at half size over the red main clip, from 1 s.
+        let id = p.add_overlay("b".into(), ClipKind::Video, &info, 1.0);
+        assert_eq!(render(&p, 0.5, 160, 90).pixel(80, 45), [255, 0, 0, 255]);
+        let f = render(&p, 2.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [0, 0, 255, 255]);
+        assert_eq!(f.pixel(10, 10), [255, 0, 0, 255]);
+        // Half transparent: a mix of both.
+        p.any_clip_mut(id).unwrap().opacity = 0.5;
+        let m = render(&p, 2.0, 160, 90).pixel(80, 45);
+        assert!((m[0] as i32 - 127).abs() <= 2 && (m[2] as i32 - 127).abs() <= 2, "{m:?}");
+        // Removing blue makes the layer vanish; removing green leaves it.
+        let c = p.any_clip_mut(id).unwrap();
+        c.opacity = 1.0;
+        c.key = Some(ChromaKey { color: [0, 0, 255], tolerance: 0.2 });
+        assert_eq!(render(&p, 2.0, 160, 90).pixel(80, 45), [255, 0, 0, 255]);
+        p.any_clip_mut(id).unwrap().key = Some(ChromaKey { color: [0, 255, 0], tolerance: 0.2 });
+        assert_eq!(render(&p, 2.0, 160, 90).pixel(80, 45), [0, 0, 255, 255]);
+        // A second layer on top wins where they overlap.
+        let top = p.add_overlay("a".into(), ClipKind::Video, &info, 1.0);
+        p.any_clip_mut(top).unwrap().xform.scale = 0.25;
+        let f = render(&p, 2.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [255, 0, 0, 255]);
+        assert_eq!(f.pixel(50, 45), [0, 0, 255, 255]);
     }
 
     #[test]

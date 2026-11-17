@@ -19,6 +19,7 @@ pub struct Home {
     saved: Vec<Saved>,
     confirm_delete: Option<PathBuf>,
     pub error: Option<String>,
+    logo: Option<egui::TextureHandle>,
 }
 
 impl Home {
@@ -29,6 +30,7 @@ impl Home {
             saved: Vec::new(),
             confirm_delete: None,
             error: shared.backend.as_ref().err().cloned(),
+            logo: None,
         };
         home.reload(shared);
         home
@@ -59,7 +61,17 @@ impl Home {
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             egui::Frame::new().inner_margin(16).show(ui, |ui| {
                 ui.set_max_width(520.0f32.min(ui.available_width()));
-                ui.add_space(8.0);
+                ui.add_space(4.0);
+                let logo = self.logo.get_or_insert_with(|| {
+                    let (w, h, rgba) = crate::logo_rgba();
+                    let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                    ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
+                });
+                ui.horizontal(|ui| {
+                    ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
+                    ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).strong());
+                });
+                ui.add_space(10.0);
                 ui.heading("New video");
                 if let Some(e) = &self.error {
                     ui.colored_label(widgets::DANGER, e);
