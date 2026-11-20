@@ -24,6 +24,10 @@ const WORKERS: usize = 2;
 const MAX_QUEUE: usize = 48;
 /// Texture memory the pictures may use before the least recently used go.
 const BUDGET: usize = 48 << 20;
+/// A picture that could not be made is tried again after this long (a
+/// phone's decoders may just have been busy), at most `RETRIES` times.
+const RETRY_AFTER: std::time::Duration = std::time::Duration::from_secs(2);
+const RETRIES: u8 = 2;
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
 struct Key {
@@ -35,7 +39,7 @@ struct Key {
 enum Slot {
     Loading,
     Ready { tex: TextureHandle, used: u64, bytes: usize },
-    Failed,
+    Failed { at: std::time::Instant, tries: u8 },
 }
 
 struct Done {
@@ -90,6 +94,12 @@ impl Thumbs {
                 *used = self.clock;
                 true
             }
+            Some(Slot::Failed { at, tries }) if *tries <= RETRIES && at.elapsed() >= RETRY_AFTER => {
+                let tries = *tries;
+                self.request(key.clone());
+                self.slots.insert(key.clone(), Slot::Failed { at: std::time::Instant::now(), tries: tries + 1 });
+                false
+            }
             Some(_) => false,
             None => {
                 self.request(key.clone());
@@ -108,10 +118,10 @@ impl Thumbs {
         self.durations.get(path).copied()
     }
 
-    /// Whether `path` could not be read at all.
+    /// Whether no picture could be made of `path` (after retrying).
     pub fn failed(&self, path: &Path, time: f64, size: u16) -> bool {
         let key = Key { path: path.to_owned(), ms: (time * 1000.0).round() as i64, size };
-        matches!(self.slots.get(&key), Some(Slot::Failed))
+        matches!(self.slots.get(&key), Some(Slot::Failed { tries, .. }) if *tries > RETRIES)
     }
 
     /// Drops waiting requests, e.g. when the media picker closes.
@@ -145,9 +155,11 @@ impl Thumbs {
             if let Some(d) = done.duration {
                 self.durations.insert(done.key.path.clone(), d);
             }
-            if matches!(self.slots.get(&done.key), Some(Slot::Ready { .. })) {
-                continue;
-            }
+            let tries = match self.slots.get(&done.key) {
+                Some(Slot::Ready { .. }) => continue,
+                Some(Slot::Failed { tries, .. }) => *tries,
+                _ => 0,
+            };
             let slot = match done.frame {
                 Some(f) => {
                     let image = egui::ColorImage::from_rgba_unmultiplied([f.width as usize, f.height as usize], &f.data);
@@ -159,7 +171,7 @@ impl Thumbs {
                     self.bytes += f.data.len();
                     Slot::Ready { tex, used: self.clock, bytes: f.data.len() }
                 }
-                None => Slot::Failed,
+                None => Slot::Failed { at: std::time::Instant::now(), tries: tries.max(1) },
             };
             self.slots.insert(done.key, slot);
         }

@@ -573,6 +573,7 @@ dependencies = [
  "image",
  "jni 0.21.1",
  "log",
+ "rayon",
  "serde",
  "serde_json",
  "winit",

@@ -28,6 +28,10 @@ impl Player {
         let (tx, requests) = channel::<Request>();
         let (results, rx) = channel();
         std::thread::spawn(move || {
+            // Leave cores free for the interface, so scrolling the timeline
+            // stays smooth while the preview keeps up with it.
+            let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+            let pool = rayon::ThreadPoolBuilder::new().num_threads((cores / 2).max(1)).thread_name(|i| format!("preview-{i}")).build();
             let mut compositor = Compositor::new();
             let mut frames: Option<((u32, u32), ClipFrames)> = None;
             while let Ok(mut request) = requests.recv() {
@@ -43,7 +47,10 @@ impl Player {
                 }
                 let provider = &mut frames.as_mut().unwrap().1;
                 let mut frame = Frame::new(size.0, size.1);
-                compositor.render(&project, t, provider, &mut frame);
+                match &pool {
+                    Ok(pool) => pool.install(|| compositor.render(&project, t, provider, &mut frame)),
+                    Err(_) => compositor.render(&project, t, provider, &mut frame),
+                }
                 provider.end_frame();
                 let error = provider.error.take();
                 if results.send(Rendered { frame, error }).is_err() {
