@@ -343,6 +343,14 @@ impl Browser {
                 if self.scan.is_some() {
                     ui.spinner();
                     ui.colored_label(DIM, if self.audio() { "Looking for music…" } else { "Looking for videos and photos…" });
+                } else if self.source == Source::Recent {
+                    ui.colored_label(DIM, if self.audio() { "No music found." } else { "No videos or photos found." });
+                    ui.add_space(4.0);
+                    ui.label(
+                        egui::RichText::new("If you have some, allow this app to access them in your phone's settings, or open a folder above.")
+                            .color(DIM)
+                            .small(),
+                    );
                 } else {
                     ui.colored_label(DIM, "Nothing to add here. Try another folder above.");
                 }
