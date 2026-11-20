@@ -170,27 +170,31 @@ struct Decoder {
     codec: Codec,
     input_done: bool,
     output_done: bool,
+    /// Time of the first sample after the seek (the key frame it landed on).
+    first_us: i64,
 }
 
 // The NDK media objects may be used from any one thread at a time.
 unsafe impl Send for Decoder {}
 
 impl Decoder {
-    /// Opens the first `prefix` track of `path`, positioned at the key frame
-    /// at or before `start_us`. Returns the decoder and the track's format.
-    fn open(path: &Path, prefix: &str, start_us: i64, tweak: impl FnOnce(&Format)) -> Result<(Self, Format)> {
+    /// Opens the first `prefix` track of `path`, positioned at a key frame
+    /// near `start_us` (`seek` says which one). Returns the decoder and the
+    /// track's format.
+    fn open(path: &Path, prefix: &str, start_us: i64, seek: ffi::SeekMode, tweak: impl FnOnce(&Format)) -> Result<(Self, Format)> {
         let ex = Extractor::open(path)?;
         let (index, format, mime) =
             ex.track(prefix).ok_or_else(|| format!("{} has no {} track", path.display(), prefix.trim_end_matches('/')))?;
-        unsafe {
+        let first_us = unsafe {
             ffi::AMediaExtractor_selectTrack(ex.ptr, index);
-            ffi::AMediaExtractor_seekTo(ex.ptr, start_us.max(0), ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
-        }
+            ffi::AMediaExtractor_seekTo(ex.ptr, start_us.max(0), seek);
+            ffi::AMediaExtractor_getSampleTime(ex.ptr)
+        };
         tweak(&format);
         let raw = unsafe { ffi::AMediaCodec_createDecoderByType(mime.as_ptr()) };
         let what = format!("decoder for {}", mime.to_string_lossy());
         let codec = Codec::start(raw, &format, false, &what)?;
-        Ok((Decoder { ex, codec, input_done: false, output_done: false }, format))
+        Ok((Decoder { ex, codec, input_done: false, output_done: false, first_us }, format))
     }
 
     /// Advances the decoder until it has something to report.
@@ -669,6 +673,46 @@ impl AndroidBackend {
         }
         Ok(info)
     }
+
+    /// A video reader starting at `start_us`, or with `from_key_frame` at
+    /// whichever key frame the seek landed on.
+    #[allow(clippy::too_many_arguments)]
+    fn video_reader(
+        &self,
+        path: &Path,
+        start_us: i64,
+        seek: ffi::SeekMode,
+        step_us: f64,
+        max_w: u32,
+        max_h: u32,
+        from_key_frame: bool,
+    ) -> Result<AndroidVideo> {
+        let info = self.probe(path)?;
+        if !info.has_video {
+            return Err(format!("{} has no video", path.display()));
+        }
+        // Ask for a standard YUV layout rather than a vendor specific one.
+        let (dec, format) = Decoder::open(path, "video/", start_us, seek, |f| f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE))?;
+        let start_us = if from_key_frame && dec.first_us >= 0 { dec.first_us } else { start_us };
+        let width = format.i32(c"width").unwrap_or(0).max(1) as usize;
+        let height = format.i32(c"height").unwrap_or(0).max(1) as usize;
+        let rotation = format.i32(c"rotation-degrees").unwrap_or(0).rem_euclid(360) as u32;
+        let scale = (max_w as f64 / info.width as f64).min(max_h as f64 / info.height as f64).min(1.0);
+        Ok(AndroidVideo {
+            dec,
+            layout: YuvLayout { width, height, stride: width, slice_height: height, semi_planar: true, crop_left: 0, crop_top: 0 },
+            rotation,
+            out_w: ((info.width as f64 * scale).round() as u32).max(2),
+            out_h: ((info.height as f64 * scale).round() as u32).max(2),
+            start_us: start_us as f64,
+            step_us,
+            index: 0,
+            held: None,
+            ahead: None,
+            spare: Vec::new(),
+            ended: false,
+        })
+    }
 }
 
 impl MediaBackend for AndroidBackend {
@@ -682,36 +726,21 @@ impl MediaBackend for AndroidBackend {
     }
 
     fn open_video(&self, path: &Path, start: f64, step: f64, max_w: u32, max_h: u32) -> Result<Box<dyn VideoReader>> {
-        let info = self.probe(path)?;
-        if !info.has_video {
-            return Err(format!("{} has no video", path.display()));
-        }
         let start_us = (start.max(0.0) * 1e6) as i64;
-        // Ask for a standard YUV layout rather than a vendor specific one.
-        let (dec, format) = Decoder::open(path, "video/", start_us, |f| f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE))?;
-        let width = format.i32(c"width").unwrap_or(0).max(1) as usize;
-        let height = format.i32(c"height").unwrap_or(0).max(1) as usize;
-        let rotation = format.i32(c"rotation-degrees").unwrap_or(0).rem_euclid(360) as u32;
-        let scale = (max_w as f64 / info.width as f64).min(max_h as f64 / info.height as f64).min(1.0);
-        Ok(Box::new(AndroidVideo {
-            dec,
-            layout: YuvLayout { width, height, stride: width, slice_height: height, semi_planar: true, crop_left: 0, crop_top: 0 },
-            rotation,
-            out_w: ((info.width as f64 * scale).round() as u32).max(2),
-            out_h: ((info.height as f64 * scale).round() as u32).max(2),
-            start_us: start_us as f64,
-            step_us: step * 1e6,
-            index: 0,
-            held: None,
-            ahead: None,
-            spare: Vec::new(),
-            ended: false,
-        }))
+        let seek = ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC;
+        Ok(Box::new(self.video_reader(path, start_us, seek, step * 1e6, max_w, max_h, false)?))
+    }
+
+    fn thumbnail(&self, path: &Path, time: f64, max_w: u32, max_h: u32) -> Result<Frame> {
+        // The key frame closest to `time`: one frame to decode, not dozens.
+        let seek = ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC;
+        let mut reader = self.video_reader(path, (time.max(0.0) * 1e6) as i64, seek, 1e6, max_w, max_h, true)?;
+        reader.next_frame().ok_or_else(|| format!("{}: no picture", path.display()))
     }
 
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>> {
         let start_us = (start.max(0.0) * 1e6) as i64;
-        let (dec, format) = Decoder::open(path, "audio/", start_us, |_| {})?;
+        let (dec, format) = Decoder::open(path, "audio/", start_us, ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC, |_| {})?;
         Ok(Box::new(AndroidAudio {
             dec,
             rate: format.i32(c"sample-rate").filter(|r| *r > 0).unwrap_or(44_100) as f64,

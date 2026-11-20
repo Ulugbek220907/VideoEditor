@@ -6,6 +6,7 @@ mod editor;
 mod home;
 mod platform;
 mod player;
+mod prefs;
 mod thumbs;
 mod timeline;
 mod widgets;
@@ -46,7 +47,7 @@ impl EditorApp {
         let mut screen = Screen::Home(home::Home::new(&shared));
         // `EDITOR_OPEN=<project.json>` jumps straight into a project.
         if let (Some(path), Ok(backend)) = (std::env::var_os("EDITOR_OPEN"), &shared.backend) {
-            match editor::Editor::open(path.as_ref(), backend.clone(), &cc.egui_ctx) {
+            match editor::Editor::open(path.as_ref(), backend.clone(), &cc.egui_ctx, shared.dirs.prefs_file()) {
                 Ok(e) => screen = Screen::Editor(Box::new(e)),
                 Err(e) => log::error!("EDITOR_OPEN: {e}"),
             }
@@ -67,7 +68,7 @@ impl eframe::App for EditorApp {
                 Screen::Home(home) => {
                     if let Some(path) = home.ui(ui, &self.shared) {
                         if let Ok(backend) = &self.shared.backend {
-                            match editor::Editor::open(&path, backend.clone(), ui.ctx()) {
+                            match editor::Editor::open(&path, backend.clone(), ui.ctx(), self.shared.dirs.prefs_file()) {
                                 Ok(e) => self.screen = Screen::Editor(Box::new(e)),
                                 Err(e) => home.error = Some(e),
                             }

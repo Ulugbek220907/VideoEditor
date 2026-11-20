@@ -83,8 +83,10 @@ fn run(
     let total = project.total_frames();
     for n in 0..total {
         check()?;
-        compositor.render(project, n as f64 / fps as f64, &mut frames, &mut out);
+        let t = n as f64 / fps as f64;
+        compositor.render(project, t, &mut frames, &mut out);
         frames.end_frame();
+        frames.prefetch_upcoming(project, t, 1.0);
         if let Some(e) = frames.error.take() {
             return Err(e);
         }

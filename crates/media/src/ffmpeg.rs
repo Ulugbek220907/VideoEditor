@@ -97,6 +97,34 @@ impl MediaBackend for FfmpegBackend {
         Ok(Box::new(PipeAudio { child, stdout, bytes: Vec::new() }))
     }
 
+    fn thumbnail(&self, path: &Path, time: f64, max_w: u32, max_h: u32) -> Result<Frame> {
+        let info = self.probe(path)?;
+        if !info.has_video {
+            return Err(format!("{} has no video", path.display()));
+        }
+        let scale = (max_w as f64 / info.width as f64).min(max_h as f64 / info.height as f64).min(1.0);
+        let width = ((info.width as f64 * scale).round() as u32).max(2);
+        let height = ((info.height as f64 * scale).round() as u32).max(2);
+        // Without accurate seeking ffmpeg starts at the key frame before
+        // `time`, so only one frame needs decoding.
+        let out = command(&self.ffmpeg)
+            .args(["-v", "error", "-noaccurate_seek", "-ss", &format!("{:.3}", time.max(0.0)), "-i"])
+            .arg(path)
+            .args(["-frames:v", "1", "-an", "-sn", "-dn", "-vf", &format!("scale={width}:{height}")])
+            .args(["-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
+            .stdout(Stdio::piped())
+            .output()
+            .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+        let len = width as usize * height as usize * 4;
+        if out.stdout.len() >= len {
+            let mut data = out.stdout;
+            data.truncate(len);
+            return Ok(Frame { width, height, data });
+        }
+        // Past the last key frame, for example: decode the exact frame.
+        self.open_video(path, time, 1.0, max_w, max_h)?.next_frame().ok_or_else(|| format!("{}: no picture", path.display()))
+    }
+
     fn create_encoder(&self, p: &EncodeParams) -> Result<Box<dyn VideoEncoder>> {
         let mut c = command(&self.ffmpeg);
         c.args(["-y", "-v", "error", "-f", "rawvideo", "-pix_fmt", "rgba"])

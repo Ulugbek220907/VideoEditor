@@ -316,6 +316,34 @@ pub fn clip_quad(clip: &Clip, width: f32, height: f32) -> [[f32; 2]; 4] {
     [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [p.cx + x * p.cos - y * p.sin, p.cy + x * p.sin + y * p.cos])
 }
 
+/// Whether a clip's picture covers the whole frame, leaving no empty
+/// (black) edges.
+pub fn covers_frame(clip: &Clip, width: f32, height: f32) -> bool {
+    let q = clip_quad(clip, width, height);
+    // The picture is convex: every frame corner must be on the inner side of
+    // all four of its edges (with half a pixel of slack).
+    let side = |a: [f32; 2], b: [f32; 2], p: [f32; 2]| {
+        let (ex, ey) = (b[0] - a[0], b[1] - a[1]);
+        (ex * (p[1] - a[1]) - ey * (p[0] - a[0])) / ex.hypot(ey).max(1e-6)
+    };
+    [[0.0, 0.0], [width, 0.0], [width, height], [0.0, height]].iter().all(|p| {
+        let d: Vec<f32> = (0..4).map(|i| side(q[i], q[(i + 1) % 4], *p)).collect();
+        d.iter().all(|v| *v >= -0.5) || d.iter().all(|v| *v <= 0.5)
+    })
+}
+
+/// The size ([`crate::model::Transform::scale`]) at which a clip, centred and
+/// turned as it is, just covers the frame.
+pub fn cover_scale(clip: &Clip, width: f32, height: f32) -> f32 {
+    let (sw, sh) = (clip.src_width.max(1) as f32, clip.src_height.max(1) as f32);
+    let unit = Clip { xform: crate::model::Transform { scale: 1.0, ..clip.xform }, ..clip.clone() };
+    let p = placement(&unit, sw, sh, width, height);
+    let (pw, ph) = (sw * p.scale, sh * p.scale);
+    let (c, s) = (p.cos.abs(), p.sin.abs());
+    // The frame, turned into the picture's axes, must fit inside it.
+    ((width * c + height * s) / pw).max((width * s + height * c) / ph)
+}
+
 /// Precomputed bilinear taps for one axis: `(index0, index1, weight1 0..=256)`
 /// for every destination coordinate in `range`.
 struct Axis {
@@ -800,6 +828,33 @@ mod tests {
         assert!(same[0] < 24, "{same:?}");
         let id = Grade::new(Filter::None, &Adjust::default());
         assert!(id.matrix.is_none() && id.curve.is_none());
+    }
+
+    #[test]
+    fn coverage_and_cover_scale() {
+        // A 16:9 clip in a 16:9 frame covers it until it is moved or shrunk.
+        let mut p = project(Orientation::Landscape);
+        let clip = &mut p.clips[0];
+        assert!(covers_frame(clip, 1920.0, 1080.0));
+        clip.xform.x = 0.1;
+        assert!(!covers_frame(clip, 1920.0, 1080.0));
+        clip.xform = Transform { scale: 0.9, ..Default::default() };
+        assert!(!covers_frame(clip, 1920.0, 1080.0));
+        assert!((cover_scale(clip, 1920.0, 1080.0) - 1.0).abs() < 1e-4);
+        // Turned a little, it must grow to cover the corners again.
+        clip.xform = Transform { rotation: 10.0, ..Default::default() };
+        assert!(!covers_frame(clip, 1920.0, 1080.0));
+        let s = cover_scale(clip, 1920.0, 1080.0);
+        assert!(s > 1.1, "{s}");
+        clip.xform.scale = s;
+        assert!(covers_frame(clip, 1920.0, 1080.0));
+        clip.xform.scale = s * 0.98;
+        assert!(!covers_frame(clip, 1920.0, 1080.0));
+        // A landscape clip fitted into a portrait frame needs about 3.2x.
+        let q = project(Orientation::Portrait);
+        assert!(!covers_frame(&q.clips[0], 1080.0, 1920.0));
+        let s = cover_scale(&q.clips[0], 1080.0, 1920.0);
+        assert!((s - 1920.0 / 607.5).abs() < 0.01, "{s}");
     }
 
     #[test]

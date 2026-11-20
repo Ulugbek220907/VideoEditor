@@ -16,6 +16,8 @@ path = "src/main.rs"
 editor-core.workspace = true
 editor-media.workspace = true
 log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
 

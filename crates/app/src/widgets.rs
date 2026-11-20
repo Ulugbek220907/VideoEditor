@@ -1,6 +1,6 @@
 //! Theme and small shared widgets.
 
-use egui::{Color32, CornerRadius, FontId, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{pos2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 pub const BG: Color32 = Color32::from_rgb(16, 17, 20);
 pub const PANEL: Color32 = Color32::from_rgb(27, 29, 34);
@@ -44,6 +44,26 @@ pub fn apply_theme(ctx: &egui::Context) {
 pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+}
+
+/// Texture coordinates that centre-crop a `tex` sized picture to the shape
+/// of `target`.
+pub fn crop_uv(tex: [usize; 2], target: Vec2) -> Rect {
+    let image = tex[0] as f32 / tex[1].max(1) as f32;
+    let wanted = target.x / target.y.max(1.0);
+    if image > wanted {
+        let m = (1.0 - wanted / image) / 2.0;
+        Rect::from_min_max(pos2(m, 0.0), pos2(1.0 - m, 1.0))
+    } else {
+        let m = (1.0 - image / wanted) / 2.0;
+        Rect::from_min_max(pos2(0.0, m), pos2(1.0, 1.0 - m))
+    }
+}
+
+/// Draws a texture centre-cropped into `rect` with rounded corners.
+pub fn rounded_image(painter: &egui::Painter, tex: &egui::TextureHandle, rect: egui::Rect, radius: u8) {
+    let uv = crop_uv(tex.size(), rect.size());
+    painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
 }
 
 /// A pill that is highlighted when selected.
@@ -122,6 +142,12 @@ pub enum Icon {
     Front,
     Backward,
     Grid,
+    Magnet,
+    Check,
+    Close,
+    Open,
+    Folder,
+    Warning,
 }
 
 impl Icon {
@@ -260,6 +286,37 @@ impl Icon {
                 line((3.0, -9.0), (3.0, 9.0));
                 line((-9.0, -3.0), (9.0, -3.0));
                 line((-9.0, 3.0), (9.0, 3.0));
+            }
+            Icon::Magnet => {
+                // A horseshoe magnet, poles up.
+                let points: Vec<egui::Pos2> =
+                    (0..=12).map(|k| std::f32::consts::PI * k as f32 / 12.0).map(|a| v(-6.0 * a.cos(), 1.0 + 6.0 * a.sin())).collect();
+                p.add(egui::Shape::line(points, s));
+                line((-6.0, 1.0), (-6.0, -8.0));
+                line((6.0, 1.0), (6.0, -8.0));
+                p.rect_filled(egui::Rect::from_min_max(v(-8.0, -9.5), v(-4.0, -5.5)), 1, color);
+                p.rect_filled(egui::Rect::from_min_max(v(4.0, -9.5), v(8.0, -5.5)), 1, color);
+            }
+            Icon::Check => {
+                p.add(egui::Shape::line(vec![v(-6.0, 0.5), v(-2.0, 4.5), v(6.5, -4.5)], Stroke::new(2.4, color)));
+            }
+            Icon::Close => {
+                line((-6.0, -6.0), (6.0, 6.0));
+                line((6.0, -6.0), (-6.0, 6.0));
+            }
+            Icon::Open => {
+                // A play triangle inside a frame.
+                rect(-9.0, -7.0, 9.0, 7.0);
+                p.add(egui::Shape::convex_polygon(vec![v(-3.0, -4.0), v(4.0, 0.0), v(-3.0, 4.0)], color, Stroke::NONE));
+            }
+            Icon::Folder => {
+                p.rect_filled(egui::Rect::from_min_max(v(-11.0, -6.0), v(11.0, 9.0)), 3, color);
+                p.rect_filled(egui::Rect::from_min_max(v(-11.0, -9.0), v(-2.0, -4.0)), 2, color);
+            }
+            Icon::Warning => {
+                p.add(egui::Shape::convex_polygon(vec![v(0.0, -8.0), v(8.0, 7.0), v(-8.0, 7.0)], color, Stroke::NONE));
+                p.line_segment([v(0.0, -3.0), v(0.0, 2.0)], Stroke::new(2.0, Color32::BLACK));
+                p.circle_filled(v(0.0, 4.5), 1.1, Color32::BLACK);
             }
             Icon::Play => {
                 p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));

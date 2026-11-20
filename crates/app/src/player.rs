@@ -10,19 +10,22 @@ use std::sync::Arc;
 /// Short side of the preview picture in pixels.
 const PREVIEW_SHORT: u32 = 480;
 
+/// A project snapshot, the time to show and whether playback is running.
+type Request = (Arc<Project>, f64, bool);
+
 pub struct Rendered {
     pub frame: Frame,
     pub error: Option<String>,
 }
 
 pub struct Player {
-    tx: Sender<(Arc<Project>, f64)>,
+    tx: Sender<Request>,
     rx: Receiver<Rendered>,
 }
 
 impl Player {
     pub fn new(backend: Arc<dyn MediaBackend>, ctx: egui::Context) -> Self {
-        let (tx, requests) = channel::<(Arc<Project>, f64)>();
+        let (tx, requests) = channel::<Request>();
         let (results, rx) = channel();
         std::thread::spawn(move || {
             let mut compositor = Compositor::new();
@@ -32,7 +35,7 @@ impl Player {
                 while let Ok(newer) = requests.try_recv() {
                     request = newer;
                 }
-                let (project, t) = request;
+                let (project, t, playing) = request;
                 let size = project.settings.scaled_size(PREVIEW_SHORT);
                 if frames.as_ref().is_none_or(|(s, _)| *s != size) {
                     let long = size.0.max(size.1);
@@ -47,13 +50,18 @@ impl Player {
                     break;
                 }
                 ctx.request_repaint();
+                // Open the next clips' decoders before playback reaches them,
+                // so cuts and transitions play without a pause.
+                if playing {
+                    provider.prefetch_upcoming(&project, t, 1.5);
+                }
             }
         });
         Player { tx, rx }
     }
 
-    pub fn request(&self, project: Arc<Project>, t: f64) {
-        let _ = self.tx.send((project, t));
+    pub fn request(&self, project: Arc<Project>, t: f64, playing: bool) {
+        let _ = self.tx.send((project, t, playing));
     }
 
     /// The most recent finished frame, if a new one arrived.

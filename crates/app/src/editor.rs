@@ -1,14 +1,16 @@
 //! The editing screen: preview, transport, timeline, tools and export.
 
 use crate::browser::{Browser, BrowserEvent, Pick};
+use crate::platform::{self, Saved};
 use crate::player::Player;
+use crate::prefs::{Prefs, SaveTo};
 use crate::thumbs::Thumbs;
-use crate::timeline::Drag;
+use crate::timeline::{Action, TimelineState, Track};
 use crate::widgets::{self, chip, fmt_time, icon_button, primary_button, tool_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
 use crate::Shared;
-use editor_core::compose::{clip_quad, Compositor};
+use editor_core::compose::{clip_quad, cover_scale, covers_frame, Compositor};
 use editor_core::export::{export, CANCELLED};
-use editor_core::media::{is_image, is_video};
+use editor_core::media::{is_audio, is_image, is_video};
 use editor_core::{Adjust, Clip, ClipKind, Filter, Fit, MediaBackend, Orientation, Project, Resolution, Transform, TransitionKind};
 use egui::{Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::path::{Path, PathBuf};
@@ -39,12 +41,17 @@ fn offset_lines(grid: bool) -> &'static [f32] {
     }
 }
 
-/// Pulls a hand-placed picture onto the obvious positions: grid lines,
-/// upright, original size.
-fn snap(raw: Transform, grid: bool) -> Transform {
+/// How close (as a fraction of the frame) a picture must come to a line to
+/// snap onto it.
+const SNAP_REACH: f32 = 0.02;
+
+/// Pulls a hand-placed picture onto the obvious positions: upright, original
+/// size, grid lines, and edges flush with the frame's edges (so no black
+/// line is left along them). `half` gives the picture's half width and
+/// height, as fractions of the frame, for a placement. Also returns which
+/// frame edges (left, right, top, bottom) the picture was snapped to.
+fn snap(raw: Transform, grid: bool, half: impl Fn(&Transform) -> (f32, f32)) -> (Transform, [bool; 4]) {
     let mut t = raw;
-    t.x = snap_to(t.x, offset_lines(grid));
-    t.y = snap_to(t.y, offset_lines(grid));
     if (t.scale - 1.0).abs() < 0.03 {
         t.scale = 1.0;
     }
@@ -52,7 +59,86 @@ fn snap(raw: Transform, grid: bool) -> Transform {
     if (t.rotation - quarter).abs() < 3.0 {
         t.rotation = quarter;
     }
-    t
+    let mut edges = [false; 4];
+    // Edges are only straight against the frame when the picture is upright
+    // or on its side.
+    let (hw, hh) = if t.rotation % 90.0 == 0.0 { half(&t) } else { (f32::NAN, f32::NAN) };
+    let mut axis = |v: f32, h: f32, first_edge: usize| -> f32 {
+        let mut targets: Vec<(f32, Option<usize>)> = offset_lines(grid).iter().map(|l| (*l, None)).collect();
+        if h.is_finite() {
+            targets.push((h - 0.5, Some(first_edge)));
+            targets.push((0.5 - h, Some(first_edge + 1)));
+        }
+        let best = targets.into_iter().filter(|(l, _)| (v - l).abs() < SNAP_REACH).min_by(|a, b| (v - a.0).abs().total_cmp(&(v - b.0).abs()));
+        match best {
+            Some((line, edge)) => {
+                if let Some(e) = edge {
+                    edges[e] = true;
+                }
+                line
+            }
+            None => v,
+        }
+    };
+    t.x = axis(t.x, hw, 0);
+    t.y = axis(t.y, hh, 2);
+    (t, edges)
+}
+
+/// The part of the segment `a`..`b` (as parameters 0..1) inside the convex
+/// quadrilateral `q`, if any.
+fn inside_part(a: egui::Pos2, b: egui::Pos2, q: &[egui::Pos2; 4]) -> Option<(f32, f32)> {
+    let d = b - a;
+    let area: f32 = (0..4).map(|i| q[i].x * q[(i + 1) % 4].y - q[(i + 1) % 4].x * q[i].y).sum();
+    let sign = if area >= 0.0 { 1.0 } else { -1.0 };
+    let (mut t0, mut t1) = (0.0f32, 1.0f32);
+    for i in 0..4 {
+        let (p, e) = (q[i], q[(i + 1) % 4] - q[i]);
+        let c0 = (e.x * (a.y - p.y) - e.y * (a.x - p.x)) * sign;
+        let c1 = (e.x * d.y - e.y * d.x) * sign;
+        if c1.abs() < 1e-9 {
+            if c0 < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = -c0 / c1;
+        if c1 > 0.0 {
+            t0 = t0.max(t);
+        } else {
+            t1 = t1.min(t);
+        }
+        if t0 >= t1 {
+            return None;
+        }
+    }
+    Some((t0, t1))
+}
+
+/// Diagonal stripes over the parts of `frame` that the picture `q` leaves
+/// empty.
+fn hatch_outside(painter: &egui::Painter, frame: Rect, q: &[egui::Pos2; 4], stroke: Stroke) {
+    let h = frame.height();
+    let mut x = frame.left() - h;
+    while x < frame.right() {
+        let (a, b) = (egui::pos2(x, frame.bottom()), egui::pos2(x + h, frame.top()));
+        // The stretch of this line inside the frame.
+        let (lo, hi) = (((frame.left() - x) / h).max(0.0), ((frame.right() - x) / h).min(1.0));
+        let at = |t: f32| a + (b - a) * t;
+        let draw = |from: f32, to: f32| {
+            if to > from {
+                painter.line_segment([at(from), at(to)], stroke);
+            }
+        };
+        match inside_part(a, b, q) {
+            Some((u0, u1)) => {
+                draw(lo, u0.min(hi));
+                draw(u1.max(lo), hi);
+            }
+            None => draw(lo, hi),
+        }
+        x += 10.0;
+    }
 }
 
 /// Whether `p` lies inside the convex quadrilateral `q`.
@@ -93,9 +179,12 @@ enum Sheet {
 enum ExportState {
     Idle,
     Confirm,
-    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<PathBuf, String>> },
-    Finished(Result<PathBuf, String>),
+    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<Saved, String>> },
+    Finished(Result<Saved, String>),
 }
+
+/// Around the preview frame; lighter than black so the frame's edges show.
+const BACKDROP: Color32 = Color32::from_rgb(33, 35, 41);
 
 /// Gap kept between an aligned item and the frame edge, as a fraction of
 /// the frame.
@@ -129,7 +218,11 @@ pub struct Editor {
     sheet: Sheet,
     /// Timeline scale in points per second.
     pub(crate) zoom: f32,
-    pub(crate) drag: Drag,
+    pub(crate) tl: TimelineState,
+    pub(crate) prefs: Prefs,
+    prefs_path: PathBuf,
+    /// A hint to show once as a toast.
+    pub(crate) tip: Option<String>,
     preview_drag: PreviewDrag,
     /// The picture's placement before snapping, while a gesture is going on.
     raw_xform: Option<Transform>,
@@ -151,10 +244,13 @@ pub struct Editor {
     /// The next tap on the preview picks the colour to remove.
     picking_key: bool,
     preview_pixels: Option<editor_core::Frame>,
+    /// Which frame edges the picture snapped to in the current gesture:
+    /// left, right, top, bottom.
+    edge_snap: [bool; 4],
 }
 
 impl Editor {
-    pub fn open(path: &Path, backend: Arc<dyn MediaBackend>, ctx: &egui::Context) -> Result<Self, String> {
+    pub fn open(path: &Path, backend: Arc<dyn MediaBackend>, ctx: &egui::Context, prefs_path: PathBuf) -> Result<Self, String> {
         let json = std::fs::read_to_string(path).map_err(|e| format!("Could not open the project: {e}"))?;
         let project = Project::from_json(&json).map_err(|e| format!("The project file is damaged: {e}"))?;
         Ok(Editor {
@@ -170,7 +266,10 @@ impl Editor {
             selection: Selection::None,
             sheet: Sheet::None,
             zoom: 60.0,
-            drag: Drag::None,
+            tl: TimelineState::default(),
+            prefs: Prefs::load(&prefs_path),
+            prefs_path,
+            tip: None,
             preview_drag: PreviewDrag::None,
             raw_xform: None,
             want_back: false,
@@ -187,8 +286,13 @@ impl Editor {
             raw_text: None,
             picking_key: false,
             preview_pixels: None,
+            edge_snap: [false; 4],
             backend,
         })
+    }
+
+    pub(crate) fn save_prefs(&self) {
+        self.prefs.save(&self.prefs_path);
     }
 
     pub(crate) fn select(&mut self, selection: Selection) {
@@ -199,7 +303,7 @@ impl Editor {
         }
     }
 
-    fn say(&mut self, ctx: &egui::Context, message: impl Into<String>) {
+    pub(crate) fn say(&mut self, ctx: &egui::Context, message: impl Into<String>) {
         self.toast = Some((message.into(), ctx.input(|i| i.time) + 3.5));
     }
 
@@ -264,7 +368,7 @@ impl Editor {
         }
         let stale = self.requested.as_ref().is_none_or(|(p, t)| !Arc::ptr_eq(p, &self.snapshot) || (*t - self.time).abs() > 1e-4);
         if stale {
-            self.player.request(self.snapshot.clone(), self.time);
+            self.player.request(self.snapshot.clone(), self.time, self.playing);
             self.requested = Some((self.snapshot.clone(), self.time));
         }
         if let Some(r) = self.player.poll() {
@@ -282,8 +386,12 @@ impl Editor {
         let back = ctx.input_mut(|i| {
             i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack) | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)
         });
+        if let Some(tip) = self.tip.take() {
+            self.toast = Some((tip, ctx.input(|i| i.time) + 5.0));
+        }
         if back && matches!(self.export, ExportState::Idle) {
             if self.browser.take().is_some() {
+                self.thumbs.cancel_pending();
             } else if self.sheet != Sheet::None {
                 self.sheet = Sheet::None;
             } else if self.selection != Selection::None {
@@ -331,43 +439,61 @@ impl Editor {
         self.fix_selection();
     }
 
-    fn add_media(&mut self, ctx: &egui::Context, path: PathBuf, pick: Pick) -> bool {
-        let info = match self.backend.probe(&path) {
-            Ok(info) => info,
-            Err(e) => {
-                self.say(ctx, e);
-                return false;
-            }
-        };
-        match pick {
-            Pick::Media => {
-                let kind = if is_image(&path) { ClipKind::Image } else { ClipKind::Video };
-                if !info.has_video || (kind == ClipKind::Video && (!is_video(&path) || info.duration <= 0.0)) {
-                    self.say(ctx, "This file has no picture");
-                    return false;
+    /// Adds what was picked, in the order it was picked: clips go after the
+    /// clip under the playhead, overlays start at the playhead, and sounds
+    /// are laid one after another from the playhead.
+    fn add_picked(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pick: Pick) {
+        let total = paths.len();
+        let mut added = 0;
+        let mut problem = None;
+        let mut audio_at = self.time;
+        for path in paths {
+            let info = match self.backend.probe(&path) {
+                Ok(info) => info,
+                Err(e) => {
+                    problem = Some(e);
+                    continue;
                 }
-                self.project.add_clip(path, kind, &info, self.insert_at);
-                self.insert_at = self.insert_at.map(|i| i + 1);
-            }
-            Pick::Overlay => {
-                let kind = if is_image(&path) { ClipKind::Image } else { ClipKind::Video };
-                if !info.has_video || (kind == ClipKind::Video && (!is_video(&path) || info.duration <= 0.0)) {
-                    self.say(ctx, "This file has no picture");
-                    return false;
+            };
+            let kind = if is_image(&path) { ClipKind::Image } else { ClipKind::Video };
+            let has_picture = info.has_video && (kind == ClipKind::Image || (is_video(&path) && info.duration > 0.0));
+            match pick {
+                Pick::Media | Pick::Overlay if !has_picture => {
+                    problem = Some(format!("{} has no picture", file_label(&path)));
+                    continue;
                 }
-                let id = self.project.add_overlay(path, kind, &info, self.time);
-                self.selection = Selection::Overlay(id);
-                self.sheet = Sheet::None;
-            }
-            Pick::Audio => {
-                if !info.has_audio || info.duration <= 0.0 {
-                    self.say(ctx, "This file has no sound");
-                    return false;
+                Pick::Media => {
+                    self.project.add_clip(path, kind, &info, self.insert_at);
+                    self.insert_at = self.insert_at.map(|i| i + 1);
                 }
-                self.project.add_audio(path, info.duration, self.time);
+                Pick::Overlay => {
+                    let id = self.project.add_overlay(path, kind, &info, self.time);
+                    self.selection = Selection::Overlay(id);
+                    self.sheet = Sheet::None;
+                }
+                Pick::Audio => {
+                    if !info.has_audio || info.duration <= 0.0 || !(is_audio(&path) || is_video(&path)) {
+                        problem = Some(format!("{} has no sound", file_label(&path)));
+                        continue;
+                    }
+                    self.project.add_audio(path, info.duration, audio_at);
+                    audio_at += info.duration;
+                }
             }
+            added += 1;
         }
-        true
+        let what = match pick {
+            Pick::Media => "clip",
+            Pick::Overlay => "overlay",
+            Pick::Audio => "sound",
+        };
+        let message = match (added, problem) {
+            (0, Some(e)) => e,
+            (n, Some(e)) => format!("Added {n} of {total}. {e}"),
+            (1, None) => format!("Added 1 {what}"),
+            (n, None) => format!("Added {n} {what}s"),
+        };
+        self.say(ctx, message);
     }
 
     /// Draws the screen. Returns true when the user leaves the editor.
@@ -376,14 +502,12 @@ impl Editor {
         self.tick(&ctx);
 
         if let Some(mut browser) = self.browser.take() {
-            let event = egui::Frame::new().inner_margin(12).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
+            let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
             match event {
-                BrowserEvent::Close => {}
-                BrowserEvent::Picked(path) => {
-                    if self.add_media(&ctx, path, browser.pick) {
-                        browser.added += 1;
-                    }
-                    self.browser = Some(browser);
+                BrowserEvent::Close => self.thumbs.cancel_pending(),
+                BrowserEvent::Add(paths) => {
+                    self.thumbs.cancel_pending();
+                    self.add_picked(&ctx, paths, browser.pick);
                 }
                 BrowserEvent::None => self.browser = Some(browser),
             }
@@ -398,7 +522,17 @@ impl Editor {
         if self.sheet != Sheet::None {
             Panel::bottom("sheet").frame(bar(PANEL, 14, 12)).show_separator_line(false).show(ui, |ui| self.sheet_ui(ui));
         }
-        Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui));
+        let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
+        match action {
+            Some(Action::Add(Track::Overlay)) => self.open_browser(Pick::Overlay, shared),
+            Some(Action::Add(Track::Audio)) => self.open_browser(Pick::Audio, shared),
+            Some(Action::Add(Track::Text)) => self.add_text(),
+            Some(Action::Transition(id)) => {
+                self.select(Selection::Clip(id));
+                self.sheet = Sheet::Transition;
+            }
+            None => {}
+        }
         Panel::bottom("transport").frame(bar(BG, 12, 4)).show_separator_line(false).show(ui, |ui| self.transport(ui));
         egui::CentralPanel::default().frame(bar(BG, 12, 4)).show(ui, |ui| self.preview_ui(ui));
 
@@ -448,28 +582,43 @@ impl Editor {
             self.toggle_play();
         }
 
-        // Positioning grid on / off.
-        let grid = Rect::from_center_size(rect.right_center() - Vec2::new(20.0 + 2.0 * 44.0 + 4.0, 0.0), Vec2::splat(36.0));
-        let grid_resp = ui.interact(grid, ui.scope_id().with("grid"), Sense::click());
-        if self.grid || grid_resp.hovered() {
-            ui.painter().circle_filled(grid.center(), 18.0, widgets::RAISED);
+        // Round buttons from the right: zoom (when there is room), the
+        // positioning grid and the timeline magnet.
+        let slot = |k: usize| Rect::from_center_size(rect.right_center() - Vec2::new(18.0 + k as f32 * 40.0, 0.0), Vec2::splat(36.0));
+        let room = rect.right() - play.right() - 6.0;
+        let mut k = 0;
+        if room >= 4.0 * 40.0 {
+            for (text, factor) in [("+", 1.4), ("−", 1.0 / 1.4)] {
+                if ui.put(slot(k), egui::Button::new(egui::RichText::new(text).size(18.0)).corner_radius(18)).clicked() {
+                    self.zoom = (self.zoom * factor).clamp(8.0, 600.0);
+                }
+                k += 1;
+            }
         }
-        Icon::Grid.paint(ui.painter(), grid.center(), if self.grid { ACCENT } else { DIM });
-        if grid_resp.clicked() {
+        let toggle = |ui: &mut Ui, r: Rect, icon: Icon, on: bool, name: &str| {
+            let resp = ui.interact(r, ui.scope_id().with(name), Sense::click());
+            if on || resp.hovered() {
+                ui.painter().circle_filled(r.center(), 18.0, widgets::RAISED);
+            }
+            icon.paint(ui.painter(), r.center(), if on { ACCENT } else { DIM });
+            resp.clicked()
+        };
+        if toggle(ui, slot(k), Icon::Grid, self.grid, "grid") {
             self.grid = !self.grid;
         }
-
-        // Timeline zoom, for devices where pinching is awkward.
-        for (i, (text, factor)) in [("+", 1.4), ("−", 1.0 / 1.4)].into_iter().enumerate() {
-            let r = Rect::from_center_size(rect.right_center() - Vec2::new(20.0 + i as f32 * 44.0, 0.0), Vec2::splat(36.0));
-            if ui.put(r, egui::Button::new(egui::RichText::new(text).size(18.0)).corner_radius(18)).clicked() {
-                self.zoom = (self.zoom * factor).clamp(8.0, 600.0);
-            }
+        if toggle(ui, slot(k + 1), Icon::Magnet, self.prefs.snap, "magnet") {
+            self.prefs.snap = !self.prefs.snap;
+            self.save_prefs();
+            let ctx = ui.ctx().clone();
+            self.say(&ctx, if self.prefs.snap { "Snapping on: items lock to the playhead and to each other" } else { "Snapping off: items go exactly where you drop them" });
         }
     }
 
     fn preview_ui(&mut self, ui: &mut Ui) {
-        let avail = ui.available_rect_before_wrap();
+        let full = ui.available_rect_before_wrap();
+        // A grey backdrop, so the frame's black edges stand out from it.
+        ui.painter().rect_filled(full.expand2(Vec2::new(12.0, 4.0)), 0, BACKDROP);
+        let avail = full.shrink(6.0);
         let aspect = self.project.settings.aspect();
         let size = if avail.width() / avail.height().max(1.0) > aspect {
             Vec2::new(avail.height() * aspect, avail.height())
@@ -564,6 +713,8 @@ impl Editor {
         let twist = if over { ui.input(|i| i.multi_touch()).map_or(0.0, |m| m.rotation_delta.to_degrees()) } else { 0.0 };
         let moved = if resp.dragged() { resp.drag_delta() / rect.size() } else { Vec2::ZERO };
 
+        let (out_w, out_h) = self.project.settings.size();
+        let (fw, fh) = (out_w as f32, out_h as f32);
         let mut gesture = false;
         match (self.selection, self.preview_drag) {
             (Selection::Text(id), drag) => {
@@ -592,15 +743,25 @@ impl Editor {
                         }
                         raw.scale = (raw.scale * zoom).clamp(0.05, 10.0);
                         raw.rotation = (raw.rotation + twist + 180.0).rem_euclid(360.0) - 180.0;
-                        c.xform = Transform { mirror: c.xform.mirror, ..snap(*raw, grid) };
+                        let shape = c.clone();
+                        let half = |t: &Transform| {
+                            let q = clip_quad(&Clip { xform: Transform { x: 0.0, y: 0.0, ..*t }, ..shape.clone() }, fw, fh);
+                            let span = |k: usize, size: f32| q.iter().map(|p| p[k]).fold(f32::MIN, f32::max) / size - 0.5;
+                            (span(0, fw), span(1, fh))
+                        };
+                        let (snapped, edges) = snap(*raw, grid, half);
+                        c.xform = Transform { mirror: c.xform.mirror, ..snapped };
+                        self.edge_snap = edges;
                     }
                 }
             }
             _ => {}
         }
+        if !gesture {
+            self.edge_snap = [false; 4];
+        }
 
         // Outline of the selection, snap guides and its coordinates.
-        let (out_w, out_h) = self.project.settings.size();
         let guide = Stroke::new(1.0, Color32::from_rgb(250, 204, 21));
         let guides = |cx: f32, cy: f32| {
             // `cx`, `cy`: the item's centre as a fraction of the frame.
@@ -624,14 +785,50 @@ impl Editor {
                 if gesture {
                     guides(t.x, t.y);
                 }
-                readout = Some(format!("X {:.0}  Y {:.0}", t.x * out_w as f32, t.y * out_h as f32));
+                readout = Some(format!("X {:.0}  Y {:.0}", t.x * fw, t.y * fh));
             }
         }
+        // The frame itself: a clear border, lit up on the sides the picture
+        // was snapped flush to.
+        let border = ui.painter().with_clip_rect(full);
+        border.rect_stroke(rect, 0, Stroke::new(1.0, Color32::from_white_alpha(90)), StrokeKind::Outside);
+        let sides = [
+            [rect.left_top(), rect.left_bottom()],
+            [rect.right_top(), rect.right_bottom()],
+            [rect.left_top(), rect.right_top()],
+            [rect.left_bottom(), rect.right_bottom()],
+        ];
+        for (side, on) in sides.iter().zip(self.edge_snap) {
+            if on {
+                border.line_segment(*side, Stroke::new(2.5, guide.color));
+            }
+        }
+        let mut fill_frame = None;
         if let Some(clip) = shown_clip.and_then(|id| self.project.any_clip(id)) {
             let quad = to_screen(clip_quad(clip, rect.width(), rect.height()));
+            // The part of the picture outside the frame, faintly, so its
+            // full size is visible.
+            for strip in [
+                Rect::from_min_max(full.min, egui::pos2(rect.left(), full.bottom())),
+                Rect::from_min_max(egui::pos2(rect.right(), full.top()), full.max),
+                Rect::from_min_max(egui::pos2(rect.left(), full.top()), egui::pos2(rect.right(), rect.top())),
+                Rect::from_min_max(egui::pos2(rect.left(), rect.bottom()), egui::pos2(rect.right(), full.bottom())),
+            ] {
+                ui.painter().with_clip_rect(strip).add(egui::Shape::convex_polygon(quad.to_vec(), Color32::from_white_alpha(18), Stroke::NONE));
+            }
+            // Main track clips that used to fill the frame but no longer do
+            // leave black edges in the video: point them out.
+            let main = matches!(self.selection, Selection::Clip(_));
+            let at_rest = Clip { xform: Transform::default(), ..clip.clone() };
+            if main && clip.fit != Fit::Blur && !covers_frame(clip, fw, fh) && covers_frame(&at_rest, fw, fh) {
+                if gesture {
+                    hatch_outside(&painter, rect, &quad, Stroke::new(1.5, Color32::from_rgba_unmultiplied(250, 204, 21, 150)));
+                }
+                fill_frame = Some(clip.id);
+            }
             // Drawn past the picture's edge so the frame stays visible when
             // the clip is larger than the screen.
-            let frame = ui.painter().with_clip_rect(avail.expand(8.0));
+            let frame = ui.painter().with_clip_rect(full.expand(8.0));
             frame.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(2.0, ACCENT)));
             for corner in quad {
                 frame.circle_filled(corner, 5.0, Color32::WHITE);
@@ -641,13 +838,7 @@ impl Editor {
             if gesture {
                 guides(0.5 + t.x, 0.5 + t.y);
             }
-            readout = Some(format!(
-                "X {:.0}  Y {:.0}  ·  {:.0}%  ·  {:.0}°",
-                (0.5 + t.x) * out_w as f32,
-                (0.5 + t.y) * out_h as f32,
-                t.scale * 100.0,
-                t.rotation
-            ));
+            readout = Some(format!("X {:.0}  Y {:.0}  ·  {:.0}%  ·  {:.0}°", (0.5 + t.x) * fw, (0.5 + t.y) * fh, t.scale * 100.0, t.rotation));
         }
         if let Some(text) = readout.filter(|_| grid || gesture) {
             let galley = painter.layout_no_wrap(text, FontId::monospace(11.0), Color32::WHITE);
@@ -657,6 +848,37 @@ impl Editor {
         }
         if self.picking_key {
             painter.text(rect.center_bottom() - Vec2::new(0.0, 10.0), Align2::CENTER_BOTTOM, "Tap the colour to remove", FontId::proportional(13.0), Color32::WHITE);
+        }
+        // A warning with a one tap fix while the picture leaves black edges.
+        if let (Some(id), false) = (fill_frame, gesture) {
+            let chip_rect = Rect::from_center_size(rect.center_bottom() - Vec2::new(0.0, 26.0), Vec2::new(184.0f32.min(rect.width() - 8.0), 34.0));
+            let chip_resp = ui.interact(chip_rect, ui.scope_id().with("fill-frame"), Sense::click());
+            let p = ui.painter().with_clip_rect(rect);
+            p.rect_filled(chip_rect, 17, Color32::from_black_alpha(200));
+            p.rect_stroke(chip_rect, 17, Stroke::new(1.0, Color32::from_rgb(250, 204, 21)), StrokeKind::Inside);
+            Icon::Warning.paint(&p, chip_rect.left_center() + Vec2::new(20.0, 0.0), Color32::from_rgb(250, 204, 21));
+            p.text(chip_rect.left_center() + Vec2::new(34.0, 0.0), Align2::LEFT_CENTER, "Black edges", FontId::proportional(13.0), Color32::WHITE);
+            let fill = Rect::from_min_max(chip_rect.right_top() + Vec2::new(-58.0, 4.0), chip_rect.right_bottom() - Vec2::new(4.0, 4.0));
+            p.rect_filled(fill, 13, if chip_resp.hovered() { ACCENT.gamma_multiply(0.85) } else { ACCENT });
+            p.text(fill.center(), Align2::CENTER_CENTER, "Fill", FontId::proportional(13.0), Color32::BLACK);
+            if chip_resp.clicked() {
+                if let Some(c) = self.project.any_clip_mut(id) {
+                    // Centred, turned as it is, just big enough to cover.
+                    let scale = cover_scale(c, fw, fh);
+                    c.xform = Transform { x: 0.0, y: 0.0, scale, ..c.xform };
+                }
+            }
+            if chip_resp.clicked() || chip_resp.hovered() {
+                // The chip, not the picture under it, took this tap.
+                if !ui.input(|i| i.pointer.any_down()) {
+                    self.raw_xform = None;
+                    self.raw_text = None;
+                }
+                if resp.drag_stopped() {
+                    self.preview_drag = PreviewDrag::None;
+                }
+                return;
+            }
         }
 
         if !ui.input(|i| i.pointer.any_down()) {
@@ -696,6 +918,19 @@ impl Editor {
         }
     }
 
+    fn open_browser(&mut self, pick: Pick, shared: &Shared) {
+        self.playing = false;
+        // New clips go after the one under the playhead.
+        self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
+        self.browser = Some(Browser::new(pick, shared));
+    }
+
+    fn add_text(&mut self) {
+        let id = self.project.add_text("Your text", self.time);
+        self.selection = Selection::Text(id);
+        self.sheet = Sheet::Text;
+    }
+
     fn toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
         let ctx = ui.ctx().clone();
         egui::ScrollArea::horizontal().id_salt("tools").show(ui, |ui| {
@@ -709,23 +944,16 @@ impl Editor {
                 match self.selection {
                     Selection::None => {
                         if tool_button(ui, Icon::Plus, "Media", false).clicked() {
-                            self.playing = false;
-                            // New clips go after the one under the playhead.
-                            self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
-                            self.browser = Some(Browser::new(Pick::Media, shared));
+                            self.open_browser(Pick::Media, shared);
                         }
                         if tool_button(ui, Icon::Layers, "Overlay", false).clicked() {
-                            self.playing = false;
-                            self.browser = Some(Browser::new(Pick::Overlay, shared));
+                            self.open_browser(Pick::Overlay, shared);
                         }
                         if tool_button(ui, Icon::Text, "Text", false).clicked() {
-                            let id = self.project.add_text("Your text", self.time);
-                            self.selection = Selection::Text(id);
-                            self.sheet = Sheet::Text;
+                            self.add_text();
                         }
                         if tool_button(ui, Icon::Music, "Audio", false).clicked() {
-                            self.playing = false;
-                            self.browser = Some(Browser::new(Pick::Audio, shared));
+                            self.open_browser(Pick::Audio, shared);
                         }
                         if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
                             self.say(&ctx, "Move the playhead inside a clip to split it");
@@ -978,8 +1206,11 @@ impl Editor {
                 }
             }
             (Sheet::Transition, Selection::Clip(id)) => {
+                let index = p.clip_index(id).unwrap_or(0);
+                let overlap = p.layout().get(index).map_or(0.0, |s| s.overlap);
+                let mut apply_all = None;
                 if let Some(c) = p.any_clip_mut(id) {
-                    ui.colored_label(DIM, "From the previous clip into this one");
+                    ui.colored_label(DIM, format!("From clip {} into clip {}", index, index + 1));
                     egui::ScrollArea::horizontal().id_salt("transitions").show(ui, |ui| {
                         ui.horizontal(|ui| {
                             for k in TransitionKind::ALL {
@@ -989,10 +1220,24 @@ impl Editor {
                             }
                         });
                     });
-                    ui.add_enabled(
-                        c.transition.kind != TransitionKind::None,
-                        egui::Slider::new(&mut c.transition.duration, 0.1..=2.0).fixed_decimals(1).suffix(" s"),
-                    );
+                    ui.horizontal(|ui| {
+                        ui.add_enabled(
+                            c.transition.kind != TransitionKind::None,
+                            egui::Slider::new(&mut c.transition.duration, 0.1..=2.0).fixed_decimals(1).suffix(" s"),
+                        );
+                        if chip(ui, false, "Apply to all").clicked() {
+                            apply_all = Some(c.transition);
+                        }
+                    });
+                    // Both clips must stay at least twice as long as the overlap.
+                    if c.transition.kind != TransitionKind::None && overlap + 0.05 < c.transition.duration {
+                        ui.colored_label(DIM, format!("Shortened to {overlap:.1} s to fit these clips"));
+                    }
+                }
+                if let Some(t) = apply_all {
+                    for clip in p.clips.iter_mut().skip(1) {
+                        clip.transition = t;
+                    }
                 }
             }
             (Sheet::Text, Selection::Text(id)) => {
@@ -1091,22 +1336,23 @@ impl Editor {
     }
 
     fn start_export(&mut self, ctx: &egui::Context, shared: &Shared) {
-        let dir = shared.dirs.exports.clone();
-        if let Err(e) = std::fs::create_dir_all(&dir) {
-            self.export = ExportState::Finished(Err(format!("Can't write to {}: {e}", dir.display())));
-            return;
-        }
         let name: String = self.project.name.chars().map(|c| if c.is_alphanumeric() { c } else { '-' }).collect();
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
-        let output = dir.join(format!("{name}-{stamp}.mp4"));
+        let output = platform::export_file(&shared.dirs, &format!("{name}-{stamp}.mp4"));
+        if let Some(dir) = output.parent() {
+            if let Err(e) = std::fs::create_dir_all(dir) {
+                self.export = ExportState::Finished(Err(format!("Can't write to {}: {e}", dir.display())));
+                return;
+            }
+        }
         let progress = Arc::new(AtomicU32::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         let (tx, done) = std::sync::mpsc::channel();
-        let (project, backend, tmp) = (self.project.clone(), self.backend.clone(), shared.dirs.tmp.clone());
+        let (project, backend, tmp, save_to) = (self.project.clone(), self.backend.clone(), shared.dirs.tmp.clone(), self.prefs.save_to);
         let (progress2, cancel2, ctx) = (progress.clone(), cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
             let report = |p: f32| progress2.store(p.to_bits(), Ordering::Relaxed);
-            let result = export(&project, &backend, &output, &tmp, &report, &cancel2).map(|()| output);
+            let result = export(&project, &backend, &output, &tmp, &report, &cancel2).and_then(|()| platform::publish(&output, save_to));
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -1120,6 +1366,7 @@ impl Editor {
         let (w, h) = self.project.settings.size();
         let mut next: Option<ExportState> = None;
         let mut start = false;
+        let mut failed = None;
         egui::Modal::new(egui::Id::unique("export")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
             ui.set_width(300.0f32.min(ctx.content_rect().width() - 64.0));
             match &self.export {
@@ -1131,6 +1378,20 @@ impl Editor {
                     if self.project.settings.resolution == Resolution::K4 {
                         ui.colored_label(DIM, "4K takes a while and needs a lot of free storage.");
                     }
+                    ui.add_space(6.0);
+                    if platform::CAN_SHARE {
+                        ui.colored_label(DIM, "Save to");
+                        ui.horizontal_wrapped(|ui| {
+                            for (to, label) in [(SaveTo::CameraRoll, "Camera roll".to_owned()), (SaveTo::Album, format!("{} album", crate::APP_NAME))] {
+                                if chip(ui, self.prefs.save_to == to, &label).clicked() {
+                                    self.prefs.save_to = to;
+                                    self.save_prefs();
+                                }
+                            }
+                        });
+                    } else {
+                        ui.colored_label(DIM, format!("Saved to {}", shared.dirs.exports.display()));
+                    }
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         if ui.button("Cancel").clicked() {
@@ -1141,7 +1402,7 @@ impl Editor {
                 }
                 ExportState::Running { progress, cancel, done } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed));
-                    ui.heading("Exporting…");
+                    ui.heading(if p >= 1.0 { "Saving to gallery…" } else { "Exporting…" });
                     ui.add(egui::ProgressBar::new(p).show_percentage());
                     ui.colored_label(DIM, "Keep the app open until this finishes.");
                     ui.add_space(8.0);
@@ -1158,9 +1419,26 @@ impl Editor {
                 }
                 ExportState::Finished(result) => {
                     match result {
-                        Ok(path) => {
-                            ui.heading("Saved");
-                            ui.label(path.to_string_lossy());
+                        Ok(saved) => {
+                            ui.horizontal(|ui| {
+                                let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
+                                ui.painter().circle_filled(r.center(), 13.0, ACCENT);
+                                Icon::Check.paint(ui.painter(), r.center(), Color32::BLACK);
+                                ui.heading(if platform::CAN_SHARE { "Saved to your gallery" } else { "Saved" });
+                            });
+                            ui.colored_label(DIM, &saved.place);
+                            ui.add_space(8.0);
+                            ui.horizontal_wrapped(|ui| {
+                                if (saved.shareable || !platform::CAN_SHARE) && ui.button("Open").clicked() {
+                                    failed = platform::open(&saved.target).err();
+                                }
+                                if saved.shareable && ui.button("Share").clicked() {
+                                    failed = platform::share(&saved.target).err();
+                                }
+                                if !platform::CAN_SHARE && ui.button("Show folder").clicked() {
+                                    failed = platform::reveal(&saved.target).err();
+                                }
+                            });
                         }
                         Err(e) => {
                             ui.heading("Export failed");
@@ -1169,13 +1447,16 @@ impl Editor {
                     }
                     ui.add_space(8.0);
                     ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if primary_button(ui, "OK").clicked() {
+                        if primary_button(ui, "Done").clicked() {
                             next = Some(ExportState::Idle);
                         }
                     });
                 }
             }
         });
+        if let Some(e) = failed {
+            self.say(ctx, e);
+        }
         if start {
             self.start_export(ctx, shared);
         } else if let Some(state) = next {
@@ -1200,5 +1481,42 @@ impl Editor {
                 });
             });
         ctx.request_repaint_after(std::time::Duration::from_millis(250));
+    }
+}
+
+fn file_label(path: &Path) -> String {
+    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_snap_flush_to_the_frame_edges() {
+        let close = |a: f32, b: f32| (a - b).abs() < 1e-5;
+        // A picture 60% of the frame's size, dragged close to the left edge.
+        let half = |_: &Transform| (0.3, 0.3);
+        let (t, edges) = snap(Transform { x: -0.19, y: 0.07, ..Default::default() }, false, half);
+        assert!(close(t.x, -0.2) && close(t.y, 0.07), "{t:?}");
+        assert_eq!(edges, [true, false, false, false]);
+        // Near the bottom right corner it locks to both of those edges.
+        let (t, edges) = snap(Transform { x: 0.21, y: 0.19, ..Default::default() }, false, half);
+        assert!(close(t.x, 0.2) && close(t.y, 0.2), "{t:?}");
+        assert_eq!(edges, [false, true, false, true]);
+        // Turned at an angle its edges are not straight: no edge snapping.
+        let (t, edges) = snap(Transform { x: -0.19, rotation: 20.0, ..Default::default() }, false, half);
+        assert_eq!((t.x, edges), (-0.19, [false; 4]));
+        // Size and angle still snap to the obvious values.
+        let (t, _) = snap(Transform { scale: 1.02, rotation: 88.5, ..Default::default() }, false, half);
+        assert_eq!((t.scale, t.rotation), (1.0, 90.0));
+    }
+
+    #[test]
+    fn stripes_skip_the_picture() {
+        let q = [egui::pos2(0.0, 0.0), egui::pos2(10.0, 0.0), egui::pos2(10.0, 10.0), egui::pos2(0.0, 10.0)];
+        let (a, b) = inside_part(egui::pos2(-10.0, 5.0), egui::pos2(20.0, 5.0), &q).unwrap();
+        assert!((a - 1.0 / 3.0).abs() < 1e-5 && (b - 2.0 / 3.0).abs() < 1e-5, "{a} {b}");
+        assert!(inside_part(egui::pos2(-10.0, 20.0), egui::pos2(20.0, 20.0), &q).is_none());
     }
 }

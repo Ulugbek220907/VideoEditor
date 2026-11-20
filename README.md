@@ -11,13 +11,31 @@ top, music underneath.
 - **Project format** chosen up front and changeable later:
   - orientation **9:16** or **16:9**
   - resolution **1K** (1080p), **2K** (1440p) or **4K** (2160p)
+- **Media picker**: a gallery grid ("Recent" gathers videos and photos from
+  the usual folders, newest first; or browse folders), filter by videos /
+  photos, video lengths on the thumbnails. Tap to select several: each gets a
+  numbered tick in the order it will be added, and a place in a tray at the
+  bottom where it can be removed again; "Add (n)" adds them all.
 - **Clips**: add videos and photos, trim (drag the clip edges), split at the
-  playhead, reorder, copy, delete, change speed (0.25x to 4x)
+  playhead, copy, delete, change speed (0.25x to 4x)
+- **Drag and drop on the timeline**: press and hold any clip to pick it up and
+  drag it to a new place (clips shrink to tiles while you do, and the
+  timeline scrolls when you drag to an end); overlays, text and sounds can be
+  held and dragged to a new time. A flick keeps the timeline gliding.
+- **Magnet** (transport bar): moved and trimmed edges snap to the playhead,
+  the cuts between clips and the ends of other items, with a guide line.
+  Turn it off to place things exactly where you drop them.
+- **Lanes**: overlapping overlays, texts and sounds get rows of their own, so
+  nothing hides behind anything else; the rows scroll when there are many
 - **Fit per clip** when the clip's shape differs from the project's:
   fit (black bars), fill (crop) or blurred background
 - **Position by hand**: tap the picture, then drag to move, pinch to resize,
-  twist to rotate (snaps to centre, upright and original size); mirror and
-  reset; pinch a selected text to resize it
+  twist to rotate (snaps to centre, upright, original size and flush with the
+  frame's edges); mirror and reset; pinch a selected text to resize it
+- **Visible frame**: the frame has a clear border on a grey backdrop. When a
+  clip that filled the frame is moved or shrunk so black edges would show,
+  they are striped while you drag and a "Black edges · Fill" button puts the
+  picture back to cover the frame
 - **Overlays**: stack any number of photos, logos and videos above the main
   track, each with its own timing, position, opacity, filters and grading;
   move layers forward / backward
@@ -31,11 +49,14 @@ top, music underneath.
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
   highlights, shadows
 - **Filters**: mono, sepia, warm, cool, vivid, faded
-- **Transitions** between clips: fade, dip to black, slide, wipe
+- **Transitions** between clips: fade, dip to black, slide, wipe. Tap the
+  square on the cut between two clips; "Apply to all" sets every cut
 - **Text**: type, drag it on the preview, size, colour, background box, timing
 - **Audio**: clip volume / mute, background music with volume, fades, split
 - **Undo / redo**, projects saved automatically
-- **Export**: MP4, H.264 + AAC, 30 fps
+- **Export**: MP4, H.264 + AAC, 30 fps. On Android the video goes straight
+  into the phone's gallery (the camera roll, or an album of the app's own),
+  with Open and Share buttons when it is done
 
 | Setting | 16:9 | 9:16 |
 | --- | --- | --- |
@@ -89,9 +110,10 @@ cargo apk build --release --lib      # -> target/release/apk/video-editor.apk
 cargo apk run --release --lib        # build, install and start on a connected phone
 ```
 
-Requires Android 9 (API 28) or newer, arm64. Exports are saved to
-`Movies/VideoEditor`. CI builds the APK on every push (see the workflow's
-artifacts).
+Requires Android 9 (API 28) or newer, arm64. Exports are added to the
+gallery through MediaStore: `DCIM/Camera` (the camera roll) by default, or
+`Movies/Video Editor`, chosen in the export dialog. CI builds the APK on every
+push (see the workflow's artifacts).
 
 The app name (`APP_NAME` in `crates/app/src/lib.rs`) and the Android package id
 (`com.example.videoeditor` in `crates/app/Cargo.toml`) are placeholders.
@@ -112,8 +134,8 @@ export every resolution / orientation combination, then check the result.
 - The Android media backend compiles and packages, but has not been run on a
   device yet. Expect device-specific codec issues to shake out there first
   (4K encoding in particular depends on the phone).
-- On Android media is picked with a built-in file browser, not the system
-  gallery picker.
+- On Android media is picked with the app's own gallery-style picker (it
+  reads the shared folders directly), not the system photo picker.
 - Background removal is colour based (green screen, plain backgrounds). It
   does not cut a person out of an arbitrary scene; that needs a
   segmentation model and is a possible next step.
