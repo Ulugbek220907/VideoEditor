@@ -176,6 +176,29 @@ enum Sheet {
     Settings,
 }
 
+impl Sheet {
+    fn title(self) -> &'static str {
+        match self {
+            Sheet::None => "",
+            Sheet::Transform => "Position",
+            Sheet::Adjust => "Adjust",
+            Sheet::Speed => "Speed",
+            Sheet::Volume | Sheet::AudioVolume => "Volume",
+            Sheet::Fit => "Fit",
+            Sheet::Filter => "Filter",
+            Sheet::Transition => "Transition",
+            Sheet::Text => "Text",
+            Sheet::AudioFade => "Fade",
+            Sheet::Opacity => "Opacity",
+            Sheet::Cutout => "Remove background",
+            Sheet::Settings => "Video format",
+        }
+    }
+}
+
+/// Width of the side panel in the wide (landscape) layout.
+const INSPECTOR_W: f32 = 320.0;
+
 enum ExportState {
     Idle,
     Confirm,
@@ -247,6 +270,8 @@ pub struct Editor {
     /// Which frame edges the picture snapped to in the current gesture:
     /// left, right, top, bottom.
     edge_snap: [bool; 4],
+    /// Laid out for a landscape window (settings in a side panel).
+    wide: bool,
 }
 
 impl Editor {
@@ -287,6 +312,7 @@ impl Editor {
             picking_key: false,
             preview_pixels: None,
             edge_snap: [false; 4],
+            wide: false,
             backend,
         })
     }
@@ -496,10 +522,35 @@ impl Editor {
         self.say(ctx, message);
     }
 
+    /// Adds files given from outside the app (dropped onto the window):
+    /// videos and photos after the clip under the playhead, sounds from the
+    /// playhead on.
+    pub fn add_files(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>) {
+        self.playing = false;
+        let (pictures, rest): (Vec<_>, Vec<_>) = paths.into_iter().partition(|p| is_video(p) || is_image(p));
+        let (sounds, other): (Vec<_>, Vec<_>) = rest.into_iter().partition(|p| is_audio(p));
+        if !pictures.is_empty() {
+            self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
+            self.add_picked(ctx, pictures, Pick::Media);
+        }
+        if !sounds.is_empty() {
+            self.add_picked(ctx, sounds, Pick::Audio);
+        }
+        if let Some(p) = other.first() {
+            self.say(ctx, format!("{} is not a video, photo or sound file", file_label(p)));
+        }
+    }
+
     /// Draws the screen. Returns true when the user leaves the editor.
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared) -> bool {
         let ctx = ui.ctx().clone();
         self.tick(&ctx);
+        if let Some(files) = widgets::dropped_files(&ctx, "Drop to add videos, photos and music") {
+            if self.browser.take().is_some() {
+                self.thumbs.cancel_pending();
+            }
+            self.add_files(&ctx, files);
+        }
 
         if let Some(mut browser) = self.browser.take() {
             let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
@@ -517,12 +568,28 @@ impl Editor {
 
         let mut back = false;
         let bar = |fill: Color32, x: i8, y: i8| egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y));
+        // Landscape windows (laptops, desktops) get the timeline across the
+        // bottom, the preview in the middle and tools on the right; tall
+        // ones (phones) stack everything.
+        let wide = ui.available_width() >= 760.0 && ui.available_width() > ui.available_height() * 1.15;
+        self.wide = wide;
         Panel::top("top").frame(bar(BG, 8, 6)).show_separator_line(false).show(ui, |ui| self.top_bar(ui, &mut back));
-        Panel::bottom("tools").frame(bar(BG, 6, 6)).show_separator_line(false).show(ui, |ui| self.toolbar(ui, shared));
-        if self.sheet != Sheet::None {
-            Panel::bottom("sheet").frame(bar(PANEL, 14, 12)).show_separator_line(false).show(ui, |ui| self.sheet_ui(ui));
-        }
-        let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
+        let action = if wide {
+            let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
+            Panel::right("inspector")
+                .frame(bar(PANEL, 14, 12))
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_size(INSPECTOR_W)
+                .show(ui, |ui| self.inspector(ui, shared));
+            action
+        } else {
+            Panel::bottom("tools").frame(bar(BG, 6, 6)).show_separator_line(false).show(ui, |ui| self.toolbar(ui, shared, false));
+            if self.sheet != Sheet::None {
+                Panel::bottom("sheet").frame(bar(PANEL, 14, 12)).show_separator_line(false).show(ui, |ui| self.sheet_ui(ui));
+            }
+            Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner
+        };
         match action {
             Some(Action::Add(Track::Overlay)) => self.open_browser(Pick::Overlay, shared),
             Some(Action::Add(Track::Audio)) => self.open_browser(Pick::Audio, shared),
@@ -931,111 +998,153 @@ impl Editor {
         self.sheet = Sheet::Text;
     }
 
-    fn toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
-        let ctx = ui.ctx().clone();
-        egui::ScrollArea::horizontal().id_salt("tools").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                let sheet_button = |ui: &mut Ui, sheet_now: &mut Sheet, icon, label, sheet| {
-                    if tool_button(ui, icon, label, *sheet_now == sheet).clicked() {
-                        *sheet_now = if *sheet_now == sheet { Sheet::None } else { sheet };
-                    }
+    /// The side panel of the wide layout: the tools for the selection, then
+    /// the settings of the chosen tool.
+    fn inspector(&mut self, ui: &mut Ui, shared: &Shared) {
+        egui::ScrollArea::vertical().id_salt("inspector").auto_shrink(false).show(ui, |ui| {
+            let heading = match self.selection {
+                Selection::None => "Add to your video",
+                Selection::Clip(_) => "Clip",
+                Selection::Overlay(_) => "Overlay",
+                Selection::Text(_) => "Text",
+                Selection::Audio(_) => "Sound",
+            };
+            ui.label(egui::RichText::new(heading).size(13.0).color(DIM));
+            self.toolbar(ui, shared, true);
+            ui.add_space(4.0);
+            ui.separator();
+            ui.add_space(4.0);
+            if self.sheet == Sheet::None {
+                let tip = match self.selection {
+                    Selection::None => "Add videos, photos, text or music with the buttons above, or drop files from your computer onto the window.\n\nClick an item on the timeline to edit it. Press and hold a clip to drag it to a new place.",
+                    _ => "Choose a tool above to change this item.\n\nDrag its edges on the timeline to trim it, or press and hold it to move it.",
                 };
-                match self.selection {
-                    Selection::None => {
-                        if tool_button(ui, Icon::Plus, "Media", false).clicked() {
-                            self.open_browser(Pick::Media, shared);
+                ui.label(egui::RichText::new(tip).color(DIM).size(13.0));
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(self.sheet.title()).size(17.0).color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, 32.0).clicked() {
+                            self.sheet = Sheet::None;
                         }
-                        if tool_button(ui, Icon::Layers, "Overlay", false).clicked() {
-                            self.open_browser(Pick::Overlay, shared);
-                        }
-                        if tool_button(ui, Icon::Text, "Text", false).clicked() {
-                            self.add_text();
-                        }
-                        if tool_button(ui, Icon::Music, "Audio", false).clicked() {
-                            self.open_browser(Pick::Audio, shared);
-                        }
-                        if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
-                            self.say(&ctx, "Move the playhead inside a clip to split it");
-                        }
-                    }
-                    Selection::Clip(id) => {
-                        let index = self.project.clip_index(id).unwrap_or(0);
-                        let is_video = self.project.clip(id).is_some_and(|c| c.kind == ClipKind::Video);
-                        if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
-                            self.say(&ctx, "Move the playhead inside a clip to split it");
-                        }
-                        sheet_button(ui, &mut self.sheet, Icon::Transform, "Position", Sheet::Transform);
-                        sheet_button(ui, &mut self.sheet, Icon::Adjust, "Adjust", Sheet::Adjust);
-                        ui.add_enabled_ui(is_video, |ui| {
-                            sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed);
-                            sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume);
-                        });
-                        sheet_button(ui, &mut self.sheet, Icon::Fit, "Fit", Sheet::Fit);
-                        sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter);
-                        ui.add_enabled_ui(index > 0, |ui| {
-                            sheet_button(ui, &mut self.sheet, Icon::Transition, "Transition", Sheet::Transition);
-                        });
-                        if tool_button(ui, Icon::Copy, "Copy", false).clicked() {
-                            self.project.duplicate_clip(id);
-                        }
-                        if ui.add_enabled_ui(index > 0, |ui| tool_button(ui, Icon::Left, "Earlier", false)).inner.clicked() {
-                            self.project.move_clip(id, index - 1);
-                        }
-                        let last = index + 1 >= self.project.clips.len();
-                        if ui.add_enabled_ui(!last, |ui| tool_button(ui, Icon::Right, "Later", false)).inner.clicked() {
-                            self.project.move_clip(id, index + 1);
-                        }
-                        if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
-                            self.delete_selection();
-                        }
-                    }
-                    Selection::Text(_) => {
-                        sheet_button(ui, &mut self.sheet, Icon::Text, "Edit", Sheet::Text);
-                        if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
-                            self.delete_selection();
-                        }
-                    }
-                    Selection::Overlay(id) => {
-                        let is_video = self.project.any_clip(id).is_some_and(|c| c.kind == ClipKind::Video);
-                        sheet_button(ui, &mut self.sheet, Icon::Transform, "Position", Sheet::Transform);
-                        sheet_button(ui, &mut self.sheet, Icon::Opacity, "Opacity", Sheet::Opacity);
-                        sheet_button(ui, &mut self.sheet, Icon::Cutout, "Remove BG", Sheet::Cutout);
-                        sheet_button(ui, &mut self.sheet, Icon::Adjust, "Adjust", Sheet::Adjust);
-                        sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter);
-                        ui.add_enabled_ui(is_video, |ui| {
-                            sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed);
-                            sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume);
-                        });
-                        if tool_button(ui, Icon::Front, "Forward", false).clicked() && !self.project.raise_overlay(id, true) {
-                            self.say(&ctx, "Already in front");
-                        }
-                        if tool_button(ui, Icon::Backward, "Backward", false).clicked() && !self.project.raise_overlay(id, false) {
-                            self.say(&ctx, "Already at the back of the overlays");
-                        }
-                        if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
-                            self.delete_selection();
-                        }
-                    }
-                    Selection::Audio(id) => {
-                        sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::AudioVolume);
-                        sheet_button(ui, &mut self.sheet, Icon::Fade, "Fade", Sheet::AudioFade);
-                        if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_audio(id, self.time).is_none() {
-                            self.say(&ctx, "Move the playhead inside the audio to split it");
-                        }
-                        if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
-                            self.delete_selection();
-                        }
-                    }
+                    });
+                });
+                ui.add_space(2.0);
+                if self.sheet != Sheet::None {
+                    self.sheet_ui(ui);
                 }
-                if self.selection != Selection::None {
-                    ui.add_space(6.0);
-                    if ui.add(egui::Button::new("Done").min_size(Vec2::new(60.0, 44.0))).clicked() {
-                        self.select(Selection::None);
-                    }
-                }
-            });
+            }
         });
+    }
+
+    /// The tools for the selection: a row to swipe through, or (`wrap`)
+    /// lines of buttons in the side panel of the wide layout.
+    fn toolbar(&mut self, ui: &mut Ui, shared: &Shared, wrap: bool) {
+        if wrap {
+            ui.horizontal_wrapped(|ui| self.tools(ui, shared));
+        } else {
+            egui::ScrollArea::horizontal().id_salt("tools").show(ui, |ui| ui.horizontal(|ui| self.tools(ui, shared)));
+        }
+    }
+
+    fn tools(&mut self, ui: &mut Ui, shared: &Shared) {
+        let ctx = ui.ctx().clone();
+        ui.spacing_mut().item_spacing.x = 2.0;
+        // `add_enabled` greys out just this button, keeping it in line with
+        // the others (a nested `add_enabled_ui` would break the wrapping).
+        let sheet_button = |ui: &mut Ui, sheet_now: &mut Sheet, icon, label, sheet, enabled: bool| {
+            let active = *sheet_now == sheet;
+            if ui.add_enabled(enabled, move |ui: &mut Ui| tool_button(ui, icon, label, active)).clicked() {
+                *sheet_now = if active { Sheet::None } else { sheet };
+            }
+        };
+        match self.selection {
+            Selection::None => {
+                if tool_button(ui, Icon::Plus, "Media", false).clicked() {
+                    self.open_browser(Pick::Media, shared);
+                }
+                if tool_button(ui, Icon::Layers, "Overlay", false).clicked() {
+                    self.open_browser(Pick::Overlay, shared);
+                }
+                if tool_button(ui, Icon::Text, "Text", false).clicked() {
+                    self.add_text();
+                }
+                if tool_button(ui, Icon::Music, "Audio", false).clicked() {
+                    self.open_browser(Pick::Audio, shared);
+                }
+                if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
+                    self.say(&ctx, "Move the playhead inside a clip to split it");
+                }
+            }
+            Selection::Clip(id) => {
+                let index = self.project.clip_index(id).unwrap_or(0);
+                let is_video = self.project.clip(id).is_some_and(|c| c.kind == ClipKind::Video);
+                if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_at(self.time).is_none() {
+                    self.say(&ctx, "Move the playhead inside a clip to split it");
+                }
+                sheet_button(ui, &mut self.sheet, Icon::Transform, "Position", Sheet::Transform, true);
+                sheet_button(ui, &mut self.sheet, Icon::Adjust, "Adjust", Sheet::Adjust, true);
+                sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed, is_video);
+                sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume, is_video);
+                sheet_button(ui, &mut self.sheet, Icon::Fit, "Fit", Sheet::Fit, true);
+                sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter, true);
+                sheet_button(ui, &mut self.sheet, Icon::Transition, "Transition", Sheet::Transition, index > 0);
+                if tool_button(ui, Icon::Copy, "Copy", false).clicked() {
+                    self.project.duplicate_clip(id);
+                }
+                if ui.add_enabled(index > 0, |ui: &mut Ui| tool_button(ui, Icon::Left, "Earlier", false)).clicked() {
+                    self.project.move_clip(id, index - 1);
+                }
+                let last = index + 1 >= self.project.clips.len();
+                if ui.add_enabled(!last, |ui: &mut Ui| tool_button(ui, Icon::Right, "Later", false)).clicked() {
+                    self.project.move_clip(id, index + 1);
+                }
+                if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
+                    self.delete_selection();
+                }
+            }
+            Selection::Text(_) => {
+                sheet_button(ui, &mut self.sheet, Icon::Text, "Edit", Sheet::Text, true);
+                if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
+                    self.delete_selection();
+                }
+            }
+            Selection::Overlay(id) => {
+                let is_video = self.project.any_clip(id).is_some_and(|c| c.kind == ClipKind::Video);
+                sheet_button(ui, &mut self.sheet, Icon::Transform, "Position", Sheet::Transform, true);
+                sheet_button(ui, &mut self.sheet, Icon::Opacity, "Opacity", Sheet::Opacity, true);
+                sheet_button(ui, &mut self.sheet, Icon::Cutout, "Remove BG", Sheet::Cutout, true);
+                sheet_button(ui, &mut self.sheet, Icon::Adjust, "Adjust", Sheet::Adjust, true);
+                sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter, true);
+                sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed, is_video);
+                sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume, is_video);
+                if tool_button(ui, Icon::Front, "Forward", false).clicked() && !self.project.raise_overlay(id, true) {
+                    self.say(&ctx, "Already in front");
+                }
+                if tool_button(ui, Icon::Backward, "Backward", false).clicked() && !self.project.raise_overlay(id, false) {
+                    self.say(&ctx, "Already at the back of the overlays");
+                }
+                if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
+                    self.delete_selection();
+                }
+            }
+            Selection::Audio(id) => {
+                sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::AudioVolume, true);
+                sheet_button(ui, &mut self.sheet, Icon::Fade, "Fade", Sheet::AudioFade, true);
+                if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_audio(id, self.time).is_none() {
+                    self.say(&ctx, "Move the playhead inside the audio to split it");
+                }
+                if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
+                    self.delete_selection();
+                }
+            }
+        }
+        if self.selection != Selection::None {
+            ui.add_space(6.0);
+            if ui.add(egui::Button::new("Done").min_size(Vec2::new(60.0, 44.0))).clicked() {
+                self.select(Selection::None);
+            }
+        }
     }
 
     fn sheet_ui(&mut self, ui: &mut Ui) {
@@ -1082,7 +1191,7 @@ impl Editor {
                             c.xform.y = place(row, half(1, out_h));
                         }
                         ui.vertical(|ui| {
-                            ui.spacing_mut().slider_width -= 90.0;
+                            ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(60.0, 330.0);
                             for (label, value, span) in [("X", &mut c.xform.x, out_w), ("Y", &mut c.xform.y, out_h)] {
                                 ui.horizontal(|ui| {
                                     ui.add_sized([22.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
@@ -1122,7 +1231,9 @@ impl Editor {
                 if let Some(c) = p.any_clip_mut(id) {
                     let a = &mut c.adjust;
                     let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}", v * 100.0);
-                    egui::ScrollArea::vertical().max_height(150.0).id_salt("adjust").show(ui, |ui| {
+                    // The side panel scrolls as a whole; the bottom sheet keeps it short.
+                    let height = if self.wide { f32::INFINITY } else { 150.0 };
+                    egui::ScrollArea::vertical().max_height(height).id_salt("adjust").show(ui, |ui| {
                         for (label, value) in [
                             ("Brightness", &mut a.brightness),
                             ("Contrast", &mut a.contrast),

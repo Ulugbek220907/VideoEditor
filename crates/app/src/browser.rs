@@ -54,6 +54,8 @@ enum Show {
 enum Source {
     Recent,
     Folder(PathBuf),
+    /// The drives of a Windows PC.
+    Drives,
 }
 
 pub struct Browser {
@@ -199,6 +201,16 @@ impl Browser {
                 self.scan = Some(rx);
             }
             Source::Folder(dir) => self.list(dir),
+            Source::Drives => {
+                #[cfg(windows)]
+                let drives = crate::platform::drives();
+                #[cfg(not(windows))]
+                let drives: Vec<PathBuf> = Vec::new();
+                self.entries = drives
+                    .into_iter()
+                    .map(|path| Entry { name: path.display().to_string().trim_end_matches('\\').to_owned(), path, kind: Kind::Folder, modified: UNIX_EPOCH })
+                    .collect();
+            }
         }
         self.source = source;
     }
@@ -286,20 +298,28 @@ impl Browser {
             ui.heading(title);
         });
 
-        // Where to look.
-        egui::ScrollArea::horizontal().id_salt("sources").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                if widgets::chip(ui, self.source == Source::Recent, "Recent").clicked() {
-                    go = Some(Source::Recent);
+        // Where to look: a row to swipe on phones, all of them in view on
+        // computers.
+        let mut sources = |ui: &mut Ui| {
+            if widgets::chip(ui, self.source == Source::Recent, "Recent").clicked() {
+                go = Some(Source::Recent);
+            }
+            for (name, path) in &shared.dirs.roots {
+                let here = matches!(&self.source, Source::Folder(d) if d == path);
+                if widgets::chip(ui, here, name).clicked() {
+                    go = Some(Source::Folder(path.clone()));
                 }
-                for (name, path) in &shared.dirs.roots {
-                    let here = matches!(&self.source, Source::Folder(d) if d == path);
-                    if widgets::chip(ui, here, name).clicked() {
-                        go = Some(Source::Folder(path.clone()));
-                    }
-                }
-            });
-        });
+            }
+            // Other drives (memory cards, a second disk) on Windows.
+            if cfg!(windows) && widgets::chip(ui, self.source == Source::Drives, "This PC").clicked() {
+                go = Some(Source::Drives);
+            }
+        };
+        if cfg!(target_os = "android") {
+            egui::ScrollArea::horizontal().id_salt("sources").show(ui, |ui| ui.horizontal(&mut sources));
+        } else {
+            ui.horizontal_wrapped(&mut sources);
+        }
 
         ui.horizontal(|ui| {
             if !self.audio() {
@@ -346,11 +366,12 @@ impl Browser {
                 } else if self.source == Source::Recent {
                     ui.colored_label(DIM, if self.audio() { "No music found." } else { "No videos or photos found." });
                     ui.add_space(4.0);
-                    ui.label(
-                        egui::RichText::new("If you have some, allow this app to access them in your phone's settings, or open a folder above.")
-                            .color(DIM)
-                            .small(),
-                    );
+                    let hint = if cfg!(target_os = "android") {
+                        "If you have some, allow this app to access them in your phone's settings, or open a folder above."
+                    } else {
+                        "Recent looks in your Videos, Pictures, Downloads and Desktop folders. Open another folder above, or drop files onto the window."
+                    };
+                    ui.label(egui::RichText::new(hint).color(DIM).small());
                 } else {
                     ui.colored_label(DIM, "Nothing to add here. Try another folder above.");
                 }

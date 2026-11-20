@@ -40,29 +40,31 @@ impl Dirs {
 
     #[cfg(not(target_os = "android"))]
     fn platform() -> Self {
-        let env = |k: &str| std::env::var_os(k).map(PathBuf::from);
-        let home = env("HOME").or_else(|| env("USERPROFILE")).unwrap_or_else(|| PathBuf::from("."));
-        let data = env("EDITOR_DATA_DIR").unwrap_or_else(|| {
-            let base = if cfg!(windows) {
-                env("APPDATA")
-            } else if cfg!(target_os = "macos") {
-                Some(home.join("Library/Application Support"))
-            } else {
-                env("XDG_DATA_HOME")
-            };
-            base.unwrap_or_else(|| home.join(".local/share")).join("video-editor")
-        });
+        let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));
+        let data = std::env::var_os("EDITOR_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs::data_dir().unwrap_or_else(|| home.join(".local/share")).join("video-editor"));
+        // The user's own folders wherever the system keeps them (on Windows
+        // OneDrive often holds Desktop and Pictures, on Linux they may have
+        // translated names), else the usual names in the home folder.
+        let known: [(&str, Option<PathBuf>, &[&str]); 5] = [
+            ("Videos", dirs::video_dir(), &["Videos", "Movies"]),
+            ("Pictures", dirs::picture_dir(), &["Pictures"]),
+            ("Music", dirs::audio_dir(), &["Music"]),
+            ("Downloads", dirs::download_dir(), &["Downloads"]),
+            ("Desktop", dirs::desktop_dir(), &["Desktop"]),
+        ];
+        let folder = |name: &str| {
+            let (_, found, usual) = known.iter().find(|(n, _, _)| *n == name)?;
+            found.clone().into_iter().chain(usual.iter().map(|u| home.join(u))).find(|d| d.is_dir() && *d != home)
+        };
+        let label = |name: &str, dir: &Path| dir.file_name().map_or_else(|| name.to_owned(), |n| n.to_string_lossy().into_owned());
         let mut roots = vec![("Home".to_owned(), home.clone())];
-        for name in ["Videos", "Movies", "Pictures", "Music", "Downloads", "Desktop"] {
-            let p = home.join(name);
-            if p.is_dir() {
-                roots.push((name.to_owned(), p));
-            }
-        }
-        let existing = |names: &[&str]| names.iter().map(|n| home.join(n)).filter(|p| p.is_dir()).collect::<Vec<_>>();
-        let media_roots = existing(&["Videos", "Movies", "Pictures", "Downloads", "Desktop"]);
-        let audio_roots = existing(&["Music", "Downloads", "Desktop"]);
-        let exports = ["Videos", "Movies"].iter().map(|n| home.join(n)).find(|p| p.is_dir()).unwrap_or(home);
+        roots.extend(known.iter().filter_map(|(name, _, _)| folder(name).map(|d| (label(name, &d), d))));
+        let pick = |names: &[&str]| names.iter().filter_map(|n| folder(n)).collect::<Vec<_>>();
+        let media_roots = pick(&["Videos", "Pictures", "Downloads", "Desktop"]);
+        let audio_roots = pick(&["Music", "Downloads", "Desktop"]);
+        let exports = folder("Videos").unwrap_or_else(|| home.clone());
         Dirs { projects: data.join("projects"), data, tmp: std::env::temp_dir(), exports, roots, media_roots, audio_roots }
     }
 
@@ -275,11 +277,37 @@ pub fn open(target: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Shows the folder holding a finished video.
+/// Shows the folder holding a finished video (with the video selected, on
+/// Windows).
 #[cfg(not(target_os = "android"))]
 pub fn reveal(target: &str) -> Result<(), String> {
-    let dir = Path::new(target).parent().unwrap_or(Path::new(target));
-    open(&dir.to_string_lossy())
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut child = std::process::Command::new("explorer")
+            .raw_arg(format!("/select,\"{target}\""))
+            .spawn()
+            .map_err(|e| format!("Could not open the folder: {e}"))?;
+        std::thread::spawn(move || child.wait());
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let dir = Path::new(target).parent().unwrap_or(Path::new(target));
+        open(&dir.to_string_lossy())
+    }
+}
+
+/// The drives of a Windows PC, like `C:\`, without touching them (a
+/// disconnected network drive would make that slow).
+#[cfg(windows)]
+pub fn drives() -> Vec<PathBuf> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetLogicalDrives() -> u32;
+    }
+    let mask = unsafe { GetLogicalDrives() };
+    (0..26u8).filter(|i| mask & (1 << i) != 0).map(|i| PathBuf::from(format!("{}:\\", (b'A' + i) as char))).collect()
 }
 
 #[cfg(not(target_os = "android"))]

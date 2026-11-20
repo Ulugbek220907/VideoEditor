@@ -72,17 +72,41 @@ top, music underneath.
 | `crates/media` | Decoding / encoding behind the engine's `MediaBackend` trait: the `ffmpeg` command line tool on desktop, MediaCodec / MediaExtractor / MediaMuxer (NDK) on Android. |
 | `crates/app` | The UI (egui / eframe). `android_main` for the APK, `run_desktop` for the desktop binary. |
 
+## Windows
+
+Download `video-editor-windows.zip` from the latest build on the releases
+page, extract it and run `Video Editor.exe`. FFmpeg is included, so there is
+nothing else to install. The app is not signed: if Windows says it protected
+your PC, choose *More info* → *Run anyway*.
+
+CI builds the zip on every push (tests run on Windows too) and adds it to the
+same release as the APK.
+
 ## Run on desktop
 
-Needs Rust and [FFmpeg](https://ffmpeg.org) (`ffmpeg` and `ffprobe` on `PATH`,
-or point `EDITOR_FFMPEG` / `EDITOR_FFPROBE` at them).
+Needs Rust and [FFmpeg](https://ffmpeg.org). `ffmpeg` and `ffprobe` are taken
+from `EDITOR_FFMPEG` / `EDITOR_FFPROBE` if set, then from the app's own folder
+(or an `ffmpeg` / `ffmpeg/bin` folder beside it, which is how the Windows zip
+ships them), then from `PATH`.
 
 ```sh
 cargo run --release -p editor-app
 ```
 
+The window opens maximised. In a landscape window the timeline runs along the
+bottom, the preview sits in the middle and the tools and their settings are
+in a panel on the right; a narrow window gets the phone layout. Drop videos,
+photos and music from the file manager onto the window to add them (or onto
+the start screen to begin a new video with them).
+
 Keyboard: Space plays / pauses, Delete removes the selection, Ctrl+Z /
-Ctrl+Shift+Z undo / redo, Ctrl+scroll zooms the timeline.
+Ctrl+Shift+Z undo / redo, Ctrl+scroll zooms the timeline, the mouse wheel
+scrolls it.
+
+On Windows the window is drawn with Direct3D 12 / Vulkan (wgpu) and falls back
+to OpenGL by itself when those are missing; `EDITOR_RENDERER=glow` or `=wgpu`
+picks one. Building on Windows needs the MSVC toolchain; the build embeds the
+app icon (`crates/app/assets/logo.ico`).
 
 The engine can also be used without the UI:
 

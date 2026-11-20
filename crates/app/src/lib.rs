@@ -66,12 +66,21 @@ impl eframe::App for EditorApp {
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| match &mut self.screen {
                 Screen::Home(home) => {
-                    if let Some(path) = home.ui(ui, &self.shared) {
-                        if let Ok(backend) = &self.shared.backend {
-                            match editor::Editor::open(&path, backend.clone(), ui.ctx(), self.shared.dirs.prefs_file()) {
-                                Ok(e) => self.screen = Screen::Editor(Box::new(e)),
-                                Err(e) => home.error = Some(e),
+                    let mut open = home.ui(ui, &self.shared);
+                    // Files dropped on the start screen begin a new video.
+                    let dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
+                    if open.is_none() && !dropped.is_empty() && self.shared.backend.is_ok() {
+                        open = home.create(&self.shared);
+                    }
+                    if let (Some(path), Ok(backend)) = (open, &self.shared.backend) {
+                        match editor::Editor::open(&path, backend.clone(), ui.ctx(), self.shared.dirs.prefs_file()) {
+                            Ok(mut e) => {
+                                if !dropped.is_empty() {
+                                    e.add_files(ui.ctx(), dropped);
+                                }
+                                self.screen = Screen::Editor(Box::new(e));
                             }
+                            Err(e) => home.error = Some(e),
                         }
                     }
                 }
@@ -88,18 +97,58 @@ impl eframe::App for EditorApp {
 #[cfg(not(target_os = "android"))]
 pub fn run_desktop() -> eframe::Result {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("warn")).init();
+    // `EDITOR_RENDERER=glow` or `=wgpu` picks how the window is drawn.
+    let chosen = std::env::var("EDITOR_RENDERER").ok();
+    let renderer = match chosen.as_deref() {
+        Some("glow") => eframe::Renderer::Glow,
+        #[cfg(windows)]
+        Some("wgpu") => eframe::Renderer::Wgpu,
+        _ => eframe::Renderer::default(),
+    };
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(APP_NAME)
-            .with_inner_size([430.0, 880.0])
+            // Laptops and desktops are landscape: start full screen sized,
+            // and at 1280 x 800 when restored. Narrow windows get the phone
+            // layout.
+            .with_inner_size([1280.0, 800.0])
+            .with_maximized(true)
             .with_min_inner_size([340.0, 560.0])
             .with_icon({
                 let (width, height, rgba) = logo_rgba();
                 egui::IconData { rgba, width, height }
             }),
+        renderer,
         ..Default::default()
     };
-    eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(EditorApp::new(cc)))))
+    let result = eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(EditorApp::new(cc)))));
+    #[cfg(windows)]
+    if let Err(e) = &result {
+        // Direct3D / Vulkan can be missing (virtual machines, old drivers):
+        // try OpenGL instead, in a fresh process since a window event loop
+        // can only be made once per process.
+        if chosen.is_none() && renderer == eframe::Renderer::Wgpu {
+            let other = std::env::current_exe().and_then(|exe| std::process::Command::new(exe).env("EDITOR_RENDERER", "glow").spawn());
+            if other.is_ok() {
+                return Ok(());
+            }
+        }
+        error_box(&format!("{APP_NAME} could not open its window:\n\n{e}\n\nUpdating the graphics driver usually fixes this."));
+    }
+    result
+}
+
+/// A Windows message box; the app has no console to print errors to.
+#[cfg(windows)]
+fn error_box(text: &str) {
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(window: *mut std::ffi::c_void, text: *const u16, caption: *const u16, kind: u32) -> i32;
+    }
+    const MB_ICONERROR: u32 = 0x10;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (text, caption) = (wide(text), wide(APP_NAME));
+    unsafe { MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), MB_ICONERROR) };
 }
 
 #[cfg(target_os = "android")]

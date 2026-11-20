@@ -1,6 +1,7 @@
 //! Desktop backend that drives the `ffmpeg` and `ffprobe` executables over
-//! pipes. They are looked up on `PATH`, or taken from the `EDITOR_FFMPEG` /
-//! `EDITOR_FFPROBE` environment variables.
+//! pipes. They are taken from the `EDITOR_FFMPEG` / `EDITOR_FFPROBE`
+//! environment variables, found next to the app (the Windows download ships
+//! them there), or looked up on `PATH`.
 
 use editor_core::media::{
     image_info, is_image, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader,
@@ -30,21 +31,36 @@ fn command(program: &Path) -> Command {
     c
 }
 
+/// Where to run an FFmpeg program from: the environment variable `var` if
+/// set, else a copy next to the app (or in an `ffmpeg` / `ffmpeg/bin` folder
+/// beside it), else plain `name`, found on `PATH`.
+fn locate(var: &str, name: &str, app_dir: Option<&Path>) -> PathBuf {
+    if let Some(path) = std::env::var_os(var) {
+        return PathBuf::from(path);
+    }
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    let bundled = app_dir.into_iter().flat_map(|d| [d.join(&file), d.join("ffmpeg").join(&file), d.join("ffmpeg").join("bin").join(&file)]);
+    bundled.into_iter().find(|p| p.is_file()).unwrap_or_else(|| PathBuf::from(name))
+}
+
 impl FfmpegBackend {
     pub fn new() -> Result<Self> {
-        let tool = |var: &str, name: &str| std::env::var_os(var).map_or_else(|| PathBuf::from(name), PathBuf::from);
+        let exe = std::env::current_exe().ok();
+        let app_dir = exe.as_deref().and_then(Path::parent);
         let backend = FfmpegBackend {
-            ffmpeg: tool("EDITOR_FFMPEG", "ffmpeg"),
-            ffprobe: tool("EDITOR_FFPROBE", "ffprobe"),
+            ffmpeg: locate("EDITOR_FFMPEG", "ffmpeg", app_dir),
+            ffprobe: locate("EDITOR_FFPROBE", "ffprobe", app_dir),
             probes: Mutex::default(),
         };
         for program in [&backend.ffmpeg, &backend.ffprobe] {
             let ok = command(program).arg("-version").stdout(Stdio::null()).status().is_ok_and(|s| s.success());
             if !ok {
-                return Err(format!(
-                    "Could not run `{}`. Install FFmpeg and make sure it is on your PATH.",
-                    program.display()
-                ));
+                let name = program.file_name().map_or_else(|| program.display().to_string(), |n| n.to_string_lossy().into_owned());
+                return Err(if cfg!(windows) {
+                    format!("Could not run {name}. Keep ffmpeg.exe and ffprobe.exe next to the app (as in the download), or install FFmpeg and add it to PATH.")
+                } else {
+                    format!("Could not run `{}`. Install FFmpeg and make sure it is on your PATH.", program.display())
+                });
             }
         }
         Ok(backend)
@@ -294,5 +310,27 @@ impl Drop for PipeEncoder {
             let _ = self.child.kill();
             let _ = self.child.wait();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_ffmpeg_next_to_the_app_first() {
+        let dir = std::env::temp_dir().join(format!("locate-{}", std::process::id()));
+        let file = |name: &str| format!("{name}{}", std::env::consts::EXE_SUFFIX);
+        std::fs::create_dir_all(dir.join("ffmpeg").join("bin")).unwrap();
+        // Nothing bundled: run it from PATH.
+        assert_eq!(locate("EDITOR_TEST_UNSET_VAR", "ffprobe", Some(&dir)), PathBuf::from("ffprobe"));
+        assert_eq!(locate("EDITOR_TEST_UNSET_VAR", "ffprobe", None), PathBuf::from("ffprobe"));
+        // In an ffmpeg/bin folder beside the app.
+        std::fs::write(dir.join("ffmpeg").join("bin").join(file("ffprobe")), b"").unwrap();
+        assert_eq!(locate("EDITOR_TEST_UNSET_VAR", "ffprobe", Some(&dir)), dir.join("ffmpeg").join("bin").join(file("ffprobe")));
+        // Right next to the app wins.
+        std::fs::write(dir.join(file("ffprobe")), b"").unwrap();
+        assert_eq!(locate("EDITOR_TEST_UNSET_VAR", "ffprobe", Some(&dir)), dir.join(file("ffprobe")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

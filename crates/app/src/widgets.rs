@@ -23,6 +23,9 @@ pub fn apply_theme(ctx: &egui::Context) {
         style.spacing.interact_size = Vec2::new(44.0, 40.0);
         style.spacing.slider_width = 200.0;
         style.spacing.slider_rail_height = 6.0;
+        // A plain mouse wheel scrolls rows that only scroll sideways (the
+        // tool bar, the picker's folders).
+        style.always_scroll_the_only_direction = true;
         let v = &mut style.visuals;
         v.handle_shape = egui::style::HandleShape::Circle;
         v.panel_fill = BG;
@@ -64,6 +67,25 @@ pub fn crop_uv(tex: [usize; 2], target: Vec2) -> Rect {
 pub fn rounded_image(painter: &egui::Painter, tex: &egui::TextureHandle, rect: egui::Rect, radius: u8) {
     let uv = crop_uv(tex.size(), rect.size());
     painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+}
+
+/// Files dragged onto the window from the desktop: `Some(paths)` once
+/// they are dropped. While they hover, a hint saying what dropping does
+/// covers the window.
+pub fn dropped_files(ctx: &egui::Context, hint: &str) -> Option<Vec<std::path::PathBuf>> {
+    let (hovering, dropped) =
+        ctx.input(|i| (!i.raw.hovered_files.is_empty(), i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect::<Vec<_>>()));
+    if hovering {
+        let screen = ctx.content_rect();
+        let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::NULL.with("drop-hint")));
+        painter.rect_filled(screen, 0, Color32::from_black_alpha(185));
+        painter.rect_stroke(screen.shrink(18.0), 18, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+        Icon::Plus.paint(&painter, screen.center() - Vec2::new(0.0, 34.0), ACCENT);
+        let galley = painter.layout(hint.to_owned(), FontId::proportional(17.0), TEXT, screen.width() - 80.0);
+        painter.galley(screen.center() - Vec2::new(galley.size().x / 2.0, 6.0), galley, TEXT);
+        ctx.request_repaint();
+    }
+    (!dropped.is_empty()).then_some(dropped)
 }
 
 /// A pill that is highlighted when selected.

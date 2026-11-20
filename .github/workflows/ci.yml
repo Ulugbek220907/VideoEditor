@@ -53,16 +53,91 @@ jobs:
           if-no-files-found: error
 
       # Publish the APK as a downloadable release so it can be installed
-      # straight from a phone (open the release page, tap the .apk).
+      # straight from a phone (open the release page, tap the .apk). The
+      # Windows job adds its zip to the same release.
       - name: Publish APK release
         if: github.event_name == 'push'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: apk-${{ github.ref_name }}
-          name: Latest APK (${{ github.ref_name }})
+          name: Latest build (${{ github.ref_name }})
           prerelease: true
           make_latest: false
           body: |
-            Built from ${{ github.sha }}. Download `video-editor.apk` below and open it on your phone to install.
+            Built from ${{ github.sha }}.
+
+            - **Android**: download `video-editor.apk` below and open it on your phone to install.
+            - **Windows**: download `video-editor-windows.zip`, extract it and run `Video Editor.exe` (FFmpeg is included). If Windows says it protected your PC, choose *More info* → *Run anyway*.
           files: target/release/apk/video-editor.apk
+          fail_on_unmatched_files: true
+
+  windows:
+    name: Windows app
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # FFmpeg ships inside the zip, so people do not have to install it.
+      - name: Get FFmpeg
+        shell: pwsh
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          $sources = @(
+            'https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/ffmpeg-master-latest-win64-gpl-shared.zip',
+            'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip'
+          )
+          $got = $false
+          foreach ($url in $sources) {
+            try { Invoke-WebRequest -Uri $url -OutFile ffmpeg.zip; $got = $true; break }
+            catch { Write-Warning "Could not download ${url}: $_" }
+          }
+          if (-not $got) { throw 'Could not download FFmpeg' }
+          Expand-Archive ffmpeg.zip -DestinationPath ffmpeg-dist -Force
+          $bin = (Get-ChildItem ffmpeg-dist -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          & "$bin\ffmpeg.exe" -hide_banner -version | Select-Object -First 1
+          if (-not (& "$bin\ffmpeg.exe" -hide_banner -encoders | Select-String 'libx264')) { throw 'This FFmpeg has no H.264 encoder' }
+          Add-Content -Path $env:GITHUB_PATH -Value $bin
+          Add-Content -Path $env:GITHUB_ENV -Value "FFMPEG_BIN=$bin"
+      - name: Test
+        run: cargo test --workspace --release
+      - name: Build
+        run: cargo build --release -p editor-app
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = 'Video Editor'
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target\release\editor.exe "$out\Video Editor.exe"
+          Copy-Item "$env:FFMPEG_BIN\ffmpeg.exe", "$env:FFMPEG_BIN\ffprobe.exe" $out
+          Get-ChildItem $env:FFMPEG_BIN -Filter *.dll | Copy-Item -Destination $out
+          $license = Get-ChildItem ffmpeg-dist -Recurse -File | Where-Object { $_.Name -like 'LICENSE*' } | Select-Object -First 1
+          if ($license) { Copy-Item $license.FullName "$out\FFmpeg-LICENSE.txt" }
+          Copy-Item packaging\windows\README.txt "$out\README.txt"
+          # The bundled FFmpeg must run from the package folder on its own.
+          & "$out\ffprobe.exe" -hide_banner -version | Select-Object -First 1
+          Compress-Archive -Path $out -DestinationPath video-editor-windows.zip -Force
+          Get-ChildItem $out | Format-Table Name, Length
+          Get-Item video-editor-windows.zip | Format-List Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: video-editor-windows
+          path: video-editor-windows.zip
+          if-no-files-found: error
+      - name: Publish Windows release
+        if: github.event_name == 'push'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.ref_name }}
+          name: Latest build (${{ github.ref_name }})
+          prerelease: true
+          make_latest: false
+          body: |
+            Built from ${{ github.sha }}.
+
+            - **Android**: download `video-editor.apk` below and open it on your phone to install.
+            - **Windows**: download `video-editor-windows.zip`, extract it and run `Video Editor.exe` (FFmpeg is included). If Windows says it protected your PC, choose *More info* → *Run anyway*.
+          files: video-editor-windows.zip
           fail_on_unmatched_files: true

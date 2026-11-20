@@ -55,96 +55,117 @@ impl Home {
         self.saved = found.into_iter().map(|(_, s)| s).collect();
     }
 
+    /// Saves a new, empty project with the chosen shape and quality and
+    /// returns its file.
+    pub fn create(&mut self, shared: &Shared) -> Option<PathBuf> {
+        let name = format!("Video {}", self.saved.len() + 1);
+        let project = Project::new(name, Settings::new(self.resolution, self.orientation));
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let path = shared.dirs.projects.join(format!("{stamp}.json"));
+        match std::fs::write(&path, project.to_json()) {
+            Ok(()) => Some(path),
+            Err(e) => {
+                self.error = Some(format!("Could not save the project: {e}"));
+                None
+            }
+        }
+    }
+
     /// Returns the project file to open, if the user chose one.
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            egui::Frame::new().inner_margin(16).show(ui, |ui| {
-                ui.set_max_width(520.0f32.min(ui.available_width()));
-                ui.add_space(4.0);
-                let logo = self.logo.get_or_insert_with(|| {
-                    let (w, h, rgba) = crate::logo_rgba();
-                    let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                    ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
-                });
-                ui.horizontal(|ui| {
-                    ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
-                    ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).strong());
-                });
-                ui.add_space(10.0);
-                ui.heading("New video");
-                if let Some(e) = &self.error {
-                    ui.colored_label(widgets::DANGER, e);
-                }
-                ui.add_space(4.0);
-
-                ui.colored_label(DIM, "Orientation");
-                let half = ((ui.available_width() - 8.0) / 2.0).min(256.0);
-                let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
-                ui.horizontal(|ui| {
-                    for o in Orientation::ALL {
-                        let caption = if o == Orientation::Portrait { "Vertical" } else { "Horizontal" };
-                        if orientation_tile(ui, half, o, caption, self.orientation == o).clicked() {
-                            self.orientation = o;
+            // A centred column on wide screens.
+            let column = 520.0f32.min(ui.available_width() - 32.0);
+            let side = ((ui.available_width() - column) / 2.0).max(16.0);
+            egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 16, bottom: 16 }).show(ui, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.add_space(side - ui.spacing().item_spacing.x);
+                    ui.vertical(|ui| {
+                        ui.set_width(column);
+                        ui.add_space(4.0);
+                        let logo = self.logo.get_or_insert_with(|| {
+                            let (w, h, rgba) = crate::logo_rgba();
+                            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+                            ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
+                        });
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
+                            ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).color(TEXT).strong());
+                        });
+                        ui.add_space(10.0);
+                        ui.heading("New video");
+                        if let Some(e) = &self.error {
+                            ui.colored_label(widgets::DANGER, e);
                         }
-                    }
-                });
+                        ui.add_space(4.0);
 
-                ui.add_space(4.0);
-                ui.colored_label(DIM, "Resolution");
-                ui.horizontal(|ui| {
-                    for r in Resolution::ALL {
-                        let (w, h) = Settings::new(r, self.orientation).size();
-                        if resolution_tile(ui, third, r.label(), &format!("{w} × {h}"), self.resolution == r).clicked() {
-                            self.resolution = r;
+                        ui.colored_label(DIM, "Orientation");
+                        let half = ((ui.available_width() - 8.0) / 2.0).min(256.0);
+                        let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
+                        ui.horizontal(|ui| {
+                            for o in Orientation::ALL {
+                                let caption = if o == Orientation::Portrait { "Vertical" } else { "Horizontal" };
+                                if orientation_tile(ui, half, o, caption, self.orientation == o).clicked() {
+                                    self.orientation = o;
+                                }
+                            }
+                        });
+
+                        ui.add_space(4.0);
+                        ui.colored_label(DIM, "Resolution");
+                        ui.horizontal(|ui| {
+                            for r in Resolution::ALL {
+                                let (w, h) = Settings::new(r, self.orientation).size();
+                                if resolution_tile(ui, third, r.label(), &format!("{w} × {h}"), self.resolution == r).clicked() {
+                                    self.resolution = r;
+                                }
+                            }
+                        });
+
+                        ui.add_space(8.0);
+                        if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_button(ui, "Create")).inner.clicked() {
+                            open = self.create(shared);
                         }
-                    }
-                });
-
-                ui.add_space(8.0);
-                if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_button(ui, "Create")).inner.clicked() {
-                    let name = format!("Video {}", self.saved.len() + 1);
-                    let project = Project::new(name, Settings::new(self.resolution, self.orientation));
-                    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-                    let path = shared.dirs.projects.join(format!("{stamp}.json"));
-                    match std::fs::write(&path, project.to_json()) {
-                        Ok(()) => open = Some(path),
-                        Err(e) => self.error = Some(format!("Could not save the project: {e}")),
-                    }
-                }
-
-                if !self.saved.is_empty() {
-                    ui.add_space(20.0);
-                    ui.heading("Your videos");
-                }
-                let mut deleted = false;
-                for s in &self.saved {
-                    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
-                    ui.painter().rect_filled(rect, 12, if resp.hovered() { RAISED } else { PANEL });
-                    ui.painter().text(rect.left_center() + Vec2::new(16.0, -9.0), egui::Align2::LEFT_CENTER, &s.name, egui::FontId::proportional(16.0), TEXT);
-                    ui.painter().text(rect.left_center() + Vec2::new(16.0, 11.0), egui::Align2::LEFT_CENTER, &s.summary, egui::FontId::proportional(12.5), DIM);
-                    // The delete button sits on top of the row.
-                    let confirming = self.confirm_delete.as_ref() == Some(&s.path);
-                    let label = if confirming { "Really delete?" } else { "Delete" };
-                    let size = Vec2::new(if confirming { 128.0 } else { 76.0 }, 36.0);
-                    let del_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(size.x / 2.0 + 12.0, 0.0), size);
-                    let color = if confirming { widgets::DANGER } else { DIM };
-                    let del = ui.put(del_rect, egui::Button::new(egui::RichText::new(label).color(color).size(13.0)).fill(RAISED));
-                    if del.clicked() {
-                        if confirming {
-                            let _ = std::fs::remove_file(&s.path);
-                            self.confirm_delete = None;
-                            deleted = true;
-                        } else {
-                            self.confirm_delete = Some(s.path.clone());
+                        if !cfg!(target_os = "android") {
+                            ui.add_space(2.0);
+                            ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos here to start").small()));
                         }
-                    } else if resp.clicked() {
-                        open = Some(s.path.clone());
-                    }
-                }
-                if deleted {
-                    self.reload(shared);
-                }
+
+                        if !self.saved.is_empty() {
+                            ui.add_space(20.0);
+                            ui.heading("Your videos");
+                        }
+                        let mut deleted = false;
+                        for s in &self.saved {
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
+                            ui.painter().rect_filled(rect, 12, if resp.hovered() { RAISED } else { PANEL });
+                            ui.painter().text(rect.left_center() + Vec2::new(16.0, -9.0), egui::Align2::LEFT_CENTER, &s.name, egui::FontId::proportional(16.0), TEXT);
+                            ui.painter().text(rect.left_center() + Vec2::new(16.0, 11.0), egui::Align2::LEFT_CENTER, &s.summary, egui::FontId::proportional(12.5), DIM);
+                            // The delete button sits on top of the row.
+                            let confirming = self.confirm_delete.as_ref() == Some(&s.path);
+                            let label = if confirming { "Really delete?" } else { "Delete" };
+                            let size = Vec2::new(if confirming { 128.0 } else { 76.0 }, 36.0);
+                            let del_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(size.x / 2.0 + 12.0, 0.0), size);
+                            let color = if confirming { widgets::DANGER } else { DIM };
+                            let del = ui.put(del_rect, egui::Button::new(egui::RichText::new(label).color(color).size(13.0)).fill(RAISED));
+                            if del.clicked() {
+                                if confirming {
+                                    let _ = std::fs::remove_file(&s.path);
+                                    self.confirm_delete = None;
+                                    deleted = true;
+                                } else {
+                                    self.confirm_delete = Some(s.path.clone());
+                                }
+                            } else if resp.clicked() {
+                                open = Some(s.path.clone());
+                            }
+                        }
+                        if deleted {
+                            self.reload(shared);
+                        }
+                    });
+                });
             });
         });
         open
