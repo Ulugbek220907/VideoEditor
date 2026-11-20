@@ -7,7 +7,7 @@
 //! folders, newest first; the other chips browse folders.
 
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, icon_button, primary_button, rounded_image, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{self, chip, icon_button, primary_button, rounded_image, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -23,7 +23,7 @@ pub enum Pick {
     Media,
     /// Music (or a video, for its sound).
     Audio,
-    /// Pictures or videos layered on top of the main track.
+    /// Videos and photos for a layer above the main track.
     Overlay,
 }
 
@@ -290,12 +290,25 @@ impl Browser {
             if icon_button(ui, Icon::Close, 40.0).clicked() {
                 event = BrowserEvent::Close;
             }
+            let pictures = self.pick != Pick::Audio;
             let title = match self.pick {
-                Pick::Media => "Add videos & photos",
+                _ if pictures && ui.available_width() < 560.0 => "Add media",
                 Pick::Audio => "Add music & sounds",
-                Pick::Overlay => "Add overlays",
+                _ => "Add videos & photos",
             };
             ui.heading(title);
+            if pictures {
+                // Where the pictures go: into the main track, or on a layer
+                // above it (picture in picture, logos, stickers).
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if chip(ui, self.pick == Pick::Overlay, "New layer").on_hover_text("On a layer above the main track, at the playhead").clicked() {
+                        self.pick = Pick::Overlay;
+                    }
+                    if chip(ui, self.pick == Pick::Media, "Main track").on_hover_text("Into the main track, after the clip at the playhead").clicked() {
+                        self.pick = Pick::Media;
+                    }
+                });
+            }
         });
 
         // Where to look: a row to swipe on phones, all of them in view on
@@ -412,7 +425,7 @@ impl Browser {
         let rows = entries.len().div_ceil(cols);
         let mut tapped = None;
         ui.spacing_mut().item_spacing = vec2(gap, gap);
-        egui::ScrollArea::vertical().id_salt(("grid", self.pick == Pick::Overlay)).max_height(height).auto_shrink(false).show_rows(
+        egui::ScrollArea::vertical().id_salt(("grid", self.pick == Pick::Audio)).max_height(height).auto_shrink(false).show_rows(
             ui,
             tile,
             rows,

@@ -291,12 +291,27 @@ pub struct Clip {
     pub key: Option<ChromaKey>,
 }
 
-/// A picture or video layered on top of the main track.
+/// A picture or video on a layer above the main track.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Overlay {
     pub clip: Clip,
     /// Timeline position in seconds.
     pub start: f64,
+    /// The layer it is on: 0 is just above the main track, and every layer
+    /// covers the ones below it. Items on one layer never overlap in time.
+    #[serde(default)]
+    pub layer: u32,
+}
+
+impl Overlay {
+    pub fn end(&self) -> f64 {
+        self.start + self.clip.duration()
+    }
+}
+
+/// Whether two `(start, end)` time ranges overlap (touching is fine).
+fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0 < b.1 - 1e-6 && b.0 < a.1 - 1e-6
 }
 
 impl Clip {
@@ -403,7 +418,23 @@ impl Project {
     }
 
     pub fn from_json(s: &str) -> Result<Self, String> {
-        serde_json::from_str(s).map_err(|e| e.to_string())
+        let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
+        p.migrate_layers();
+        Ok(p)
+    }
+
+    /// Files from before layers existed keep every overlay on layer 0,
+    /// stacked in list order: give each one a layer above everything it
+    /// covers.
+    fn migrate_layers(&mut self) {
+        if self.overlays.iter().any(|o| o.layer != 0) {
+            return;
+        }
+        for j in 0..self.overlays.len() {
+            let me = (self.overlays[j].start, self.overlays[j].end());
+            let below = (0..j).filter(|&i| overlap((self.overlays[i].start, self.overlays[i].end()), me));
+            self.overlays[j].layer = below.map(|i| self.overlays[i].layer + 1).max().unwrap_or(0);
+        }
     }
 
     fn new_id(&mut self) -> u64 {
@@ -577,14 +608,81 @@ impl Project {
         self.clips.iter_mut().chain(self.overlays.iter_mut().map(|o| &mut o.clip)).find(|c| c.id == id)
     }
 
-    /// Adds a layer on top of everything, starting at timeline time `start`.
+    /// Number of layers above the main track.
+    pub fn layer_count(&self) -> u32 {
+        self.overlays.iter().map(|o| o.layer + 1).max().unwrap_or(0)
+    }
+
+    /// Indexes of the overlays from the bottom layer to the top one.
+    pub fn overlay_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.overlays.len()).collect();
+        order.sort_by_key(|&i| self.overlays[i].layer);
+        order
+    }
+
+    /// Whether `layer` has room for `start..end` (ignoring item `except`).
+    pub fn layer_free(&self, layer: u32, start: f64, end: f64, except: Option<u64>) -> bool {
+        !self.overlays.iter().any(|o| o.layer == layer && Some(o.clip.id) != except && overlap((o.start, o.end()), (start, end)))
+    }
+
+    /// Makes room for a new, empty layer at height `at`: that layer and
+    /// every one above it move up one.
+    pub fn insert_layer(&mut self, at: u32) {
+        for o in &mut self.overlays {
+            if o.layer >= at {
+                o.layer += 1;
+            }
+        }
+    }
+
+    /// Lowest layer from `from` up with room for `start..end`; a new layer
+    /// on top when none has.
+    fn free_layer(&self, from: u32, start: f64, end: f64, except: Option<u64>) -> u32 {
+        (from..self.layer_count()).find(|l| self.layer_free(*l, start, end, except)).unwrap_or(self.layer_count().max(from))
+    }
+
+    /// Keeps the layers in order after an edit: an item that ended up
+    /// overlapping another on its layer moves to a new layer just above it,
+    /// and empty layers close up.
+    pub fn tidy_layers(&mut self) {
+        'again: loop {
+            for j in 0..self.overlays.len() {
+                for i in 0..self.overlays.len() {
+                    let (a, b) = (&self.overlays[i], &self.overlays[j]);
+                    // `b` starts later (or, starting together, comes later).
+                    let later = (b.start, j) > (a.start, i);
+                    if i != j && a.layer == b.layer && later && overlap((a.start, a.end()), (b.start, b.end())) {
+                        let layer = a.layer;
+                        self.insert_layer(layer + 1);
+                        self.overlays[j].layer = layer + 1;
+                        continue 'again;
+                    }
+                }
+            }
+            break;
+        }
+        let mut used: Vec<u32> = self.overlays.iter().map(|o| o.layer).collect();
+        used.sort_unstable();
+        used.dedup();
+        for o in &mut self.overlays {
+            o.layer = used.binary_search(&o.layer).unwrap_or(0) as u32;
+        }
+    }
+
+    /// Adds a picture or video on a layer, starting at timeline time
+    /// `start`: on the lowest layer with room for it, or a new one on top.
     pub fn add_overlay(&mut self, path: PathBuf, kind: ClipKind, info: &MediaInfo, start: f64) -> u64 {
         // Build the clip the usual way, then lift it off the main track.
         let id = self.add_clip(path, kind, info, None);
         let mut clip = self.clips.pop().expect("clip was just added");
         clip.xform.scale = 0.5;
-        self.overlays.push(Overlay { clip, start });
+        let layer = self.free_layer(0, start, start + clip.duration(), None);
+        self.overlays.push(Overlay { clip, start, layer });
         id
+    }
+
+    pub fn overlay(&self, id: u64) -> Option<&Overlay> {
+        self.overlays.iter().find(|o| o.clip.id == id)
     }
 
     pub fn overlay_mut(&mut self, id: u64) -> Option<&mut Overlay> {
@@ -594,18 +692,139 @@ impl Project {
     pub fn remove_overlay(&mut self, id: u64) -> bool {
         let before = self.overlays.len();
         self.overlays.retain(|o| o.clip.id != id);
+        self.tidy_layers();
         self.overlays.len() != before
     }
 
-    /// Moves an overlay one step towards the front (`true`) or the back.
+    /// Moves an overlay one layer up (`front`) or down, past whatever it
+    /// overlaps there. False when it is already on the top / bottom layer.
     pub fn raise_overlay(&mut self, id: u64, front: bool) -> bool {
         let Some(i) = self.overlays.iter().position(|o| o.clip.id == id) else { return false };
-        let j = if front { i + 1 } else { i.wrapping_sub(1) };
-        if j >= self.overlays.len() {
-            return false;
+        let (layer, start, end) = (self.overlays[i].layer, self.overlays[i].start, self.overlays[i].end());
+        if front {
+            if layer + 1 >= self.layer_count() {
+                return false;
+            }
+            if self.layer_free(layer + 1, start, end, Some(id)) {
+                self.overlays[i].layer = layer + 1;
+            } else {
+                self.insert_layer(layer + 2);
+                self.overlays[i].layer = layer + 2;
+            }
+        } else {
+            if layer == 0 {
+                return false;
+            }
+            if !self.layer_free(layer - 1, start, end, Some(id)) {
+                self.insert_layer(layer - 1);
+            }
+            self.overlays[i].layer = layer - 1;
         }
-        self.overlays.swap(i, j);
+        self.tidy_layers();
         true
+    }
+
+    /// Takes a main track clip off the track and puts it on `layer` at
+    /// timeline time `start`; with `new_layer`, on a new layer made at that
+    /// height. The clips after it close the gap.
+    pub fn clip_to_layer(&mut self, id: u64, start: f64, layer: u32, new_layer: bool) -> bool {
+        let Some(i) = self.clip_index(id) else { return false };
+        let mut clip = self.clips.remove(i);
+        clip.transition = Transition::default();
+        if new_layer {
+            self.insert_layer(layer);
+        }
+        self.overlays.push(Overlay { clip, start: start.max(0.0), layer });
+        self.tidy_layers();
+        true
+    }
+
+    /// Moves a layer's picture into the main track, before clip `index`.
+    pub fn layer_to_main(&mut self, id: u64, index: usize) -> bool {
+        let Some(i) = self.overlays.iter().position(|o| o.clip.id == id) else { return false };
+        let clip = self.overlays.remove(i).clip;
+        let index = index.min(self.clips.len());
+        self.clips.insert(index, clip);
+        self.tidy_layers();
+        true
+    }
+
+    /// Splits the overlay with this id at timeline time `t`. Returns the id
+    /// of the second part.
+    pub fn split_overlay(&mut self, id: u64, t: f64) -> Option<u64> {
+        let index = self.overlays.iter().position(|o| o.clip.id == id)?;
+        let o = &self.overlays[index];
+        if t - o.start < MIN_CLIP || o.end() - t < MIN_CLIP {
+            return None;
+        }
+        let cut = o.clip.start + (t - o.start) * o.clip.speed;
+        let mut second = o.clone();
+        second.start = t;
+        second.clip.start = cut;
+        second.clip.id = self.new_id();
+        let new_id = second.clip.id;
+        self.overlays[index].clip.end = cut;
+        self.overlays.insert(index + 1, second);
+        Some(new_id)
+    }
+
+    /// Splits the text with this id at timeline time `t`.
+    pub fn split_text(&mut self, id: u64, t: f64) -> Option<u64> {
+        let index = self.texts.iter().position(|x| x.id == id)?;
+        let text = &self.texts[index];
+        let local = t - text.start;
+        if local < MIN_CLIP || text.duration - local < MIN_CLIP {
+            return None;
+        }
+        let mut second = text.clone();
+        second.start = t;
+        second.duration = text.duration - local;
+        second.id = self.new_id();
+        let new_id = second.id;
+        self.texts[index].duration = local;
+        self.texts.insert(index + 1, second);
+        Some(new_id)
+    }
+
+    /// Puts a copy of a clip (from the clipboard) into the main track before
+    /// clip `index`. Returns the copy's id.
+    pub fn insert_clip(&mut self, mut clip: Clip, index: usize) -> u64 {
+        clip.id = self.new_id();
+        let index = index.min(self.clips.len());
+        if index == 0 {
+            clip.transition = Transition::default();
+        }
+        let id = clip.id;
+        self.clips.insert(index, clip);
+        id
+    }
+
+    /// Puts a copy of a picture on a layer at `start`: on `layer` when it
+    /// has room there, else on the lowest layer above it that has.
+    pub fn insert_overlay(&mut self, mut clip: Clip, start: f64, layer: u32) -> u64 {
+        clip.id = self.new_id();
+        clip.transition = Transition::default();
+        let start = start.max(0.0);
+        let layer = self.free_layer(layer.min(self.layer_count()), start, start + clip.duration(), None);
+        let id = clip.id;
+        self.overlays.push(Overlay { clip, start, layer });
+        id
+    }
+
+    pub fn insert_text(&mut self, mut text: TextOverlay) -> u64 {
+        text.id = self.new_id();
+        text.start = text.start.max(0.0);
+        let id = text.id;
+        self.texts.push(text);
+        id
+    }
+
+    pub fn insert_audio(&mut self, mut audio: AudioClip) -> u64 {
+        audio.id = self.new_id();
+        audio.start = audio.start.max(0.0);
+        let id = audio.id;
+        self.audio.push(audio);
+        id
     }
 
     pub fn set_speed(&mut self, id: u64, speed: f64) {
@@ -786,6 +1005,10 @@ mod tests {
         assert!(q.clips[0].xform.is_identity() && q.clips[0].adjust.is_identity());
     }
 
+    fn layer(p: &Project, id: u64) -> u32 {
+        p.overlay(id).unwrap().layer
+    }
+
     #[test]
     fn overlays() {
         let mut p = project();
@@ -793,13 +1016,84 @@ mod tests {
         let b = p.add_overlay("pip.mp4".into(), ClipKind::Video, &info(5.0), 2.0);
         assert_eq!((p.clips.len(), p.overlays.len()), (2, 2));
         assert_eq!(p.any_clip(a).unwrap().xform.scale, 0.5);
+        // They overlap, so the second one gets a layer of its own on top.
+        assert_eq!((layer(&p, a), layer(&p, b)), (0, 1));
         p.set_speed(b, 2.0);
         assert_eq!(p.any_clip(b).unwrap().duration(), 2.5);
         assert!(p.raise_overlay(a, true) && !p.raise_overlay(a, true));
-        assert_eq!(p.overlays[1].clip.id, a);
+        assert_eq!((layer(&p, a), layer(&p, b)), (1, 0));
+        assert_eq!(p.overlay_order().iter().map(|&i| p.overlays[i].clip.id).collect::<Vec<_>>(), vec![b, a]);
         assert!(p.remove_overlay(b) && p.overlay_mut(b).is_none());
+        // The emptied layer closes up.
+        assert_eq!((layer(&p, a), p.layer_count()), (0, 1));
         let q = Project::from_json(&p.to_json()).unwrap();
         assert_eq!(p, q);
+    }
+
+    #[test]
+    fn layers() {
+        let mut p = project();
+        let img = |p: &mut Project, start| p.add_overlay("x.png".into(), ClipKind::Image, &info(0.0), start);
+        let a = img(&mut p, 0.0); // 0..3
+        let b = img(&mut p, 3.0); // 3..6, fits next to `a`
+        let c = img(&mut p, 1.0); // 1..4, covers both
+        assert_eq!((layer(&p, a), layer(&p, b), layer(&p, c)), (0, 0, 1));
+        // Down past `a` and `b`: a new layer is made under them.
+        assert!(p.raise_overlay(c, false));
+        assert_eq!((layer(&p, c), layer(&p, a), layer(&p, b)), (0, 1, 1));
+        assert!(!p.raise_overlay(c, false));
+        // Moved onto `b`'s time on the same layer: tidying lifts it above.
+        p.overlay_mut(a).unwrap().start = 4.0;
+        p.tidy_layers();
+        assert_eq!((layer(&p, c), layer(&p, b), layer(&p, a)), (0, 1, 2));
+
+        // Between the main track and layers.
+        let first = p.clips[0].id;
+        assert!(p.clip_to_layer(first, 2.0, 0, true));
+        assert_eq!((p.clips.len(), layer(&p, first), layer(&p, c)), (1, 0, 1));
+        assert_eq!(p.overlay(first).unwrap().start, 2.0);
+        assert!(p.layer_to_main(first, 0));
+        assert_eq!((p.clips[0].id, p.layer_count()), (first, 3));
+        assert_eq!(layer(&p, c), 0);
+
+        // Splitting a layer's picture.
+        let second = p.split_overlay(b, 4.0).unwrap();
+        assert_eq!(p.overlay(b).unwrap().end(), 4.0);
+        assert_eq!((p.overlay(second).unwrap().start, p.overlay(second).unwrap().layer), (4.0, layer(&p, b)));
+        assert!(p.split_overlay(b, 3.95).is_none());
+    }
+
+    #[test]
+    fn old_overlays_get_layers_in_their_stacking_order() {
+        let mut p = project();
+        for start in [0.0, 2.0, 4.0] {
+            p.add_overlay("x.png".into(), ClipKind::Image, &info(0.0), start); // 3 s each
+        }
+        // As saved before layers: no layer field, stacked in list order.
+        let mut json: serde_json::Value = serde_json::from_str(&p.to_json()).unwrap();
+        for o in json["overlays"].as_array_mut().unwrap() {
+            o.as_object_mut().unwrap().remove("layer");
+        }
+        let q = Project::from_json(&json.to_string()).unwrap();
+        // The second covers the first; the third only the second.
+        assert_eq!(q.overlays.iter().map(|o| o.layer).collect::<Vec<_>>(), vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn pasting() {
+        let mut p = project();
+        let clip = p.clips[1].clone();
+        let id = p.insert_clip(clip.clone(), 0);
+        assert_eq!((p.clips[0].id, p.clips.len()), (id, 3));
+        assert_ne!(id, clip.id);
+        let on_layer = p.insert_overlay(clip.clone(), 1.0, 0);
+        let again = p.insert_overlay(clip, 2.0, 0);
+        assert_eq!((layer(&p, on_layer), layer(&p, again)), (0, 1));
+        let t = p.add_text("hi", 0.0);
+        let text = p.texts[0].clone();
+        let t2 = p.insert_text(text);
+        assert_ne!(t, t2);
+        assert_eq!(p.split_text(t2, 1.0).map(|_| p.texts.len()), Some(3));
     }
 
     #[test]

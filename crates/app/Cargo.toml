@@ -24,6 +24,8 @@ serde_json.workspace = true
 egui = "0.37"
 image = { version = "0.25", default-features = false, features = ["png"] }
 rayon = "1"
+# Sound while previewing (WASAPI, ALSA, CoreAudio, AAudio).
+cpal = "0.18"
 
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"

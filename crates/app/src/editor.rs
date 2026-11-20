@@ -4,8 +4,10 @@ use crate::browser::{Browser, BrowserEvent, Pick};
 use crate::platform::{self, Saved};
 use crate::player::Player;
 use crate::prefs::{Prefs, SaveTo};
+use crate::sound::Sound;
 use crate::thumbs::Thumbs;
 use crate::timeline::{Action, TimelineState, Track};
+use crate::tracks::DeskState;
 use crate::widgets::{self, chip, fmt_time, icon_button, primary_button, tool_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
 use crate::Shared;
 use editor_core::compose::{clip_quad, cover_scale, covers_frame, Compositor};
@@ -24,6 +26,40 @@ enum PreviewDrag {
     None,
     Text(u64),
     Clip(u64),
+    /// A corner of a picture: sizes it about its centre (screen point
+    /// `center`), from `scale0` when the pointer was `dist0` from there.
+    Scale { id: u64, center: egui::Pos2, dist0: f32, scale0: f32 },
+    /// The handle under a picture: turns it about its centre, from `rot0`
+    /// when the pointer was at angle `angle0` (degrees).
+    Rotate { id: u64, center: egui::Pos2, angle0: f32, rot0: f32 },
+    /// A corner of a text's box: sizes the text.
+    TextScale { id: u64, center: egui::Pos2, dist0: f32, size0: f32 },
+}
+
+/// How close (points) the pointer must be to a handle to grab it.
+const HANDLE_REACH: f32 = 14.0;
+/// How far the rotation handle sits below a picture, in points.
+const ROTATE_OFFSET: f32 = 28.0;
+
+/// Where the rotation handle of a picture with screen corners `q` (top-left,
+/// top-right, bottom-right, bottom-left) is, and the middle of the edge it
+/// hangs from: under the picture, or above it (or just inside it) when that
+/// would leave the visible area `bounds`.
+fn rotate_handle(q: &[egui::Pos2; 4], bounds: Rect) -> (egui::Pos2, egui::Pos2) {
+    let bottom = q[2] + (q[3] - q[2]) * 0.5;
+    let top = q[0] + (q[1] - q[0]) * 0.5;
+    let down = (bottom - top).normalized();
+    let down = if down.is_finite() { down } else { Vec2::new(0.0, 1.0) };
+    let room = bounds.shrink(12.0);
+    [(bottom + down * ROTATE_OFFSET, bottom), (top - down * ROTATE_OFFSET, top)]
+        .into_iter()
+        .find(|(knob, _)| room.contains(*knob))
+        .unwrap_or((bottom - down * ROTATE_OFFSET, bottom))
+}
+
+/// Angle of `v` in degrees, clockwise on screen.
+fn angle_of(v: Vec2) -> f32 {
+    v.y.atan2(v.x).to_degrees()
 }
 
 /// Moves `v` onto the nearest of `lines` when it is close enough.
@@ -196,8 +232,36 @@ impl Sheet {
     }
 }
 
-/// Width of the side panel in the wide (landscape) layout.
-const INSPECTOR_W: f32 = 320.0;
+/// Width of the side panel in the wide (landscape) layout, for a window
+/// `width` points wide.
+fn inspector_width(width: f32) -> f32 {
+    (width * 0.22).clamp(320.0, 420.0)
+}
+
+/// Chips in a row that scrolls sideways (phones) or wraps onto more lines
+/// (the side panel), so it never gets wider than its panel.
+fn chip_rows(ui: &mut Ui, wrap: bool, id: &str, add: impl FnOnce(&mut Ui)) {
+    if wrap {
+        ui.horizontal_wrapped(add);
+    } else {
+        egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| ui.horizontal(add));
+    }
+}
+
+/// What Ctrl+C / Ctrl+X put aside for Ctrl+V.
+#[derive(Clone)]
+enum Clipboard {
+    /// A main track clip.
+    Clip(Clip),
+    /// A picture from a layer, and its layer.
+    Layer(Clip, u32),
+    Text(editor_core::TextOverlay),
+    Audio(editor_core::AudioClip),
+}
+
+/// Put on the system clipboard by Copy, so that Ctrl+V (which only arrives
+/// while the clipboard holds something) reaches the editor.
+const CLIPBOARD_MARK: &str = "[video editor item]";
 
 enum ExportState {
     Idle,
@@ -242,6 +306,12 @@ pub struct Editor {
     /// Timeline scale in points per second.
     pub(crate) zoom: f32,
     pub(crate) tl: TimelineState,
+    /// The desktop timeline's state.
+    pub(crate) desk: DeskState,
+    /// Share of the window's height the desktop timeline takes, and the
+    /// height it is a share of.
+    pub(crate) timeline_share: f32,
+    pub(crate) layout_height: f32,
     pub(crate) prefs: Prefs,
     prefs_path: PathBuf,
     /// A hint to show once as a toast.
@@ -251,6 +321,13 @@ pub struct Editor {
     raw_xform: Option<Transform>,
     want_back: bool,
     player: Player,
+    /// Sound while playing; it also keeps the time.
+    sound: Sound,
+    /// The project the sound was started with, when it was (re)started and
+    /// the time playback reached last frame.
+    sound_for: Option<Arc<Project>>,
+    sound_started: f64,
+    play_clock: f64,
     preview: Option<egui::TextureHandle>,
     preview_error: Option<String>,
     pub(crate) thumbs: Thumbs,
@@ -272,6 +349,7 @@ pub struct Editor {
     edge_snap: [bool; 4],
     /// Laid out for a landscape window (settings in a side panel).
     wide: bool,
+    clipboard: Option<Clipboard>,
 }
 
 impl Editor {
@@ -292,6 +370,9 @@ impl Editor {
             sheet: Sheet::None,
             zoom: 60.0,
             tl: TimelineState::default(),
+            desk: DeskState::default(),
+            timeline_share: 0.36,
+            layout_height: 800.0,
             prefs: Prefs::load(&prefs_path),
             prefs_path,
             tip: None,
@@ -299,6 +380,10 @@ impl Editor {
             raw_xform: None,
             want_back: false,
             player: Player::new(backend.clone(), ctx.clone()),
+            sound: Sound::new(backend.clone()),
+            sound_for: None,
+            sound_started: 0.0,
+            play_clock: 0.0,
             preview: None,
             preview_error: None,
             thumbs: Thumbs::new(backend.clone(), ctx.clone()),
@@ -313,6 +398,7 @@ impl Editor {
             preview_pixels: None,
             edge_snap: [false; 4],
             wide: false,
+            clipboard: None,
             backend,
         })
     }
@@ -370,17 +456,38 @@ impl Editor {
     fn tick(&mut self, ctx: &egui::Context) {
         let duration = self.project.duration();
         if self.playing {
-            self.time += ctx.input(|i| i.stable_dt).min(0.1) as f64;
+            // The sound starts again from the playhead when playback starts,
+            // when the playhead was moved, and (at most a few times a second)
+            // while the project is being changed.
+            let now = ctx.input(|i| i.time);
+            let moved = (self.time - self.play_clock).abs() > 1e-6;
+            let changed = self.sound_for.as_ref().is_some_and(|p| !Arc::ptr_eq(p, &self.snapshot));
+            if self.sound_for.is_none() || moved || (changed && now - self.sound_started > 0.3) {
+                self.sound.play(self.snapshot.clone(), self.time);
+                self.sound_for = Some(self.snapshot.clone());
+                self.sound_started = now;
+            }
+            // The sound keeps the time; without a sound device, the clock.
+            self.time = match self.sound.position() {
+                Some(t) => t,
+                None => self.time + ctx.input(|i| i.stable_dt).min(0.1) as f64,
+            };
             if self.time >= duration {
                 self.time = duration;
                 self.playing = false;
             }
+            self.play_clock = self.time;
             ctx.request_repaint();
+        }
+        if !self.playing && self.sound_for.take().is_some() {
+            self.sound.stop();
         }
         self.time = self.time.clamp(0.0, duration);
 
         // An edit is finished once the finger / mouse is up.
         if self.project != self.committed && !ctx.input(|i| i.pointer.any_down()) {
+            self.project.tidy_layers();
+            self.fix_selection();
             self.undo.push(std::mem::replace(&mut self.committed, self.project.clone()));
             if self.undo.len() > 100 {
                 self.undo.remove(0);
@@ -428,18 +535,211 @@ impl Editor {
             }
         }
 
-        if !ctx.text_edit_focused() {
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)) {
-                self.toggle_play();
+        if !ctx.text_edit_focused() && self.browser.is_none() && matches!(self.export, ExportState::Idle) {
+            self.shortcuts(ctx);
+        }
+    }
+
+    /// Keyboard shortcuts (desktop), much like other video editors.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, Modifiers};
+        let key = |m: Modifiers, k: Key| ctx.input_mut(|i| i.consume_key(m, k));
+        if key(Modifiers::NONE, Key::Space) {
+            self.toggle_play();
+        }
+        if key(Modifiers::NONE, Key::Delete) || key(Modifiers::NONE, Key::Backspace) {
+            self.delete_selection();
+        }
+        if key(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z) || key(Modifiers::COMMAND, Key::Y) {
+            self.step_history(false);
+        } else if key(Modifiers::COMMAND, Key::Z) {
+            self.step_history(true);
+        }
+        // Copy, cut and paste arrive as their own events (Ctrl+C / X / V).
+        let (copy, cut, paste) = ctx.input(|i| {
+            i.events.iter().fold((false, false, false), |(c, x, v), e| match e {
+                egui::Event::Copy => (true, x, v),
+                egui::Event::Cut => (c, true, v),
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => (c, x, true),
+                _ => (c, x, v),
+            })
+        });
+        if copy || cut {
+            self.copy_selection(ctx, cut);
+        }
+        if paste || key(Modifiers::COMMAND, Key::V) {
+            self.paste(ctx);
+        }
+        if key(Modifiers::COMMAND, Key::D) {
+            self.duplicate_selection(ctx);
+        }
+        if key(Modifiers::COMMAND, Key::B) || key(Modifiers::NONE, Key::S) {
+            self.split(ctx);
+        }
+        // The playhead: a frame at a time, a second with Shift, or to either
+        // end; Up / Down jump between cuts.
+        let frame = 1.0 / self.project.settings.fps.max(1) as f64;
+        let duration = self.project.duration();
+        let step = if key(Modifiers::SHIFT, Key::ArrowLeft) {
+            -1.0
+        } else if key(Modifiers::SHIFT, Key::ArrowRight) {
+            1.0
+        } else if key(Modifiers::NONE, Key::ArrowLeft) {
+            -frame
+        } else if key(Modifiers::NONE, Key::ArrowRight) {
+            frame
+        } else {
+            0.0
+        };
+        if step != 0.0 {
+            self.playing = false;
+            self.time = (self.time + step).clamp(0.0, duration);
+        }
+        if key(Modifiers::NONE, Key::Home) {
+            self.time = 0.0;
+        }
+        if key(Modifiers::NONE, Key::End) {
+            self.playing = false;
+            self.time = duration;
+        }
+        let up = key(Modifiers::NONE, Key::ArrowUp);
+        let down = key(Modifiers::NONE, Key::ArrowDown);
+        if up || down {
+            let mut cuts: Vec<f64> = self.project.layout().iter().flat_map(|s| [s.start, s.end]).collect();
+            cuts.push(0.0);
+            let next = if down {
+                cuts.into_iter().filter(|c| *c > self.time + 1e-6).fold(f64::INFINITY, f64::min)
+            } else {
+                cuts.into_iter().filter(|c| *c < self.time - 1e-6).fold(f64::NEG_INFINITY, f64::max)
+            };
+            if next.is_finite() {
+                self.playing = false;
+                self.time = next.clamp(0.0, duration);
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Delete)) {
-                self.delete_selection();
+        }
+    }
+
+    /// Ctrl+C (or Ctrl+X with `cut`): keeps a copy of the selected item.
+    pub(crate) fn copy_selection(&mut self, ctx: &egui::Context, cut: bool) {
+        let p = &self.project;
+        let item = match self.selection {
+            Selection::None => None,
+            Selection::Clip(id) => p.clip(id).cloned().map(Clipboard::Clip),
+            Selection::Overlay(id) => p.overlay(id).map(|o| Clipboard::Layer(o.clip.clone(), o.layer)),
+            Selection::Text(id) => p.texts.iter().find(|t| t.id == id).cloned().map(Clipboard::Text),
+            Selection::Audio(id) => p.audio.iter().find(|a| a.id == id).cloned().map(Clipboard::Audio),
+        };
+        let Some(item) = item else {
+            self.say(ctx, "Select something on the timeline to copy it");
+            return;
+        };
+        self.clipboard = Some(item);
+        ctx.copy_text(CLIPBOARD_MARK.to_owned());
+        if cut {
+            self.delete_selection();
+            self.say(ctx, "Cut · Ctrl+V puts it at the playhead");
+        } else {
+            self.say(ctx, "Copied · Ctrl+V puts it at the playhead");
+        }
+    }
+
+    pub(crate) fn has_clipboard(&self) -> bool {
+        self.clipboard.is_some()
+    }
+
+    /// Lifts a main track clip onto a new layer on top, where it stays at
+    /// the same time.
+    pub(crate) fn clip_to_new_layer(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(index) = self.project.clip_index(id) else { return };
+        let start = self.project.layout()[index].start;
+        let top = self.project.layer_count();
+        if self.project.clip_to_layer(id, start, top, false) {
+            self.selection = Selection::Overlay(id);
+            self.say(ctx, "Moved onto a layer above the main track");
+        }
+    }
+
+    /// Puts a layer's picture into the main track, at the cut nearest to
+    /// where it starts.
+    pub(crate) fn layer_to_main_track(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(start) = self.project.overlay(id).map(|o| o.start) else { return };
+        let layout = self.project.layout();
+        let end = self.project.video_duration();
+        let at = |i: usize| layout.get(i).map_or(end, |s| s.start);
+        let index = (0..=layout.len()).min_by(|a, b| (at(*a) - start).abs().total_cmp(&(at(*b) - start).abs())).unwrap_or(0);
+        if self.project.layer_to_main(id, index) {
+            self.selection = Selection::Clip(id);
+            self.say(ctx, "Moved into the main track");
+        }
+    }
+
+    /// Ctrl+V: puts a copy of what was copied at the playhead.
+    pub(crate) fn paste(&mut self, ctx: &egui::Context) {
+        let Some(item) = self.clipboard.clone() else {
+            self.say(ctx, "Nothing copied yet: select an item and press Ctrl+C");
+            return;
+        };
+        self.playing = false;
+        let t = self.time;
+        let p = &mut self.project;
+        self.selection = match item {
+            Clipboard::Clip(clip) => {
+                // After the clip under the playhead.
+                let index = p.clip_at(t).map_or(p.clips.len(), |i| i + 1);
+                Selection::Clip(p.insert_clip(clip, index))
             }
-            if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::Z)) {
-                self.step_history(false);
-            } else if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::Z)) {
-                self.step_history(true);
+            Clipboard::Layer(clip, layer) => Selection::Overlay(p.insert_overlay(clip, t, layer)),
+            Clipboard::Text(text) => Selection::Text(p.insert_text(editor_core::TextOverlay { start: t, ..text })),
+            Clipboard::Audio(audio) => Selection::Audio(p.insert_audio(editor_core::AudioClip { start: t, ..audio })),
+        };
+        self.sheet = Sheet::None;
+        self.say(ctx, "Pasted");
+    }
+
+    /// Ctrl+D: a copy of the selected item, right after it.
+    pub(crate) fn duplicate_selection(&mut self, ctx: &egui::Context) {
+        let p = &mut self.project;
+        let copy = match self.selection {
+            Selection::Clip(id) => p.duplicate_clip(id).map(Selection::Clip),
+            Selection::Overlay(id) => {
+                p.overlay(id).cloned().map(|o| Selection::Overlay(p.insert_overlay(o.clip.clone(), o.end(), o.layer)))
             }
+            Selection::Text(id) => p
+                .texts
+                .iter()
+                .find(|x| x.id == id)
+                .cloned()
+                .map(|x| Selection::Text(p.insert_text(editor_core::TextOverlay { start: x.start + x.duration, ..x }))),
+            Selection::Audio(id) => p
+                .audio
+                .iter()
+                .find(|a| a.id == id)
+                .cloned()
+                .map(|a| Selection::Audio(p.insert_audio(editor_core::AudioClip { start: a.start + a.duration(), ..a }))),
+            Selection::None => None,
+        };
+        match copy {
+            Some(selection) => {
+                self.selection = selection;
+                self.sheet = Sheet::None;
+            }
+            None => self.say(ctx, "Select something on the timeline to duplicate it"),
+        }
+    }
+
+    /// Splits the selected item at the playhead (the main track clip there
+    /// when nothing, or a main track clip, is selected).
+    pub(crate) fn split(&mut self, ctx: &egui::Context) {
+        let t = self.time;
+        let p = &mut self.project;
+        let done = match self.selection {
+            Selection::Overlay(id) => p.split_overlay(id, t),
+            Selection::Text(id) => p.split_text(id, t),
+            Selection::Audio(id) => p.split_audio(id, t),
+            Selection::Clip(_) | Selection::None => p.split_at(t),
+        };
+        if done.is_none() {
+            self.say(ctx, "Move the playhead inside the item to split it there");
         }
     }
 
@@ -454,7 +754,7 @@ impl Editor {
         }
     }
 
-    fn delete_selection(&mut self) {
+    pub(crate) fn delete_selection(&mut self) {
         match self.selection {
             Selection::Clip(id) => self.project.remove_clip(id),
             Selection::Text(id) => self.project.remove_text(id),
@@ -466,13 +766,15 @@ impl Editor {
     }
 
     /// Adds what was picked, in the order it was picked: clips go after the
-    /// clip under the playhead, overlays start at the playhead, and sounds
-    /// are laid one after another from the playhead.
+    /// clip under the playhead, pictures for a layer and sounds are laid one
+    /// after another from the playhead.
     fn add_picked(&mut self, ctx: &egui::Context, paths: Vec<PathBuf>, pick: Pick) {
         let total = paths.len();
         let mut added = 0;
         let mut problem = None;
         let mut audio_at = self.time;
+        let mut layer_at = self.time;
+        let mut layer = None;
         for path in paths {
             let info = match self.backend.probe(&path) {
                 Ok(info) => info,
@@ -493,7 +795,20 @@ impl Editor {
                     self.insert_at = self.insert_at.map(|i| i + 1);
                 }
                 Pick::Overlay => {
-                    let id = self.project.add_overlay(path, kind, &info, self.time);
+                    let id = self.project.add_overlay(path, kind, &info, layer_at);
+                    let p = &mut self.project;
+                    let (end, own) = p.overlay(id).map_or((layer_at, 0), |o| (o.end(), o.layer));
+                    // Keep the pictures of one pick together on one layer.
+                    match layer {
+                        Some(l) if p.layer_free(l, layer_at, end, Some(id)) => {
+                            if let Some(o) = p.overlay_mut(id) {
+                                o.layer = l;
+                            }
+                        }
+                        _ => layer = Some(own),
+                    }
+                    p.tidy_layers();
+                    layer_at = end;
                     self.selection = Selection::Overlay(id);
                     self.sheet = Sheet::None;
                 }
@@ -510,13 +825,14 @@ impl Editor {
         }
         let what = match pick {
             Pick::Media => "clip",
-            Pick::Overlay => "overlay",
+            Pick::Overlay => "picture on a layer",
             Pick::Audio => "sound",
         };
         let message = match (added, problem) {
             (0, Some(e)) => e,
             (n, Some(e)) => format!("Added {n} of {total}. {e}"),
             (1, None) => format!("Added 1 {what}"),
+            (n, None) if pick == Pick::Overlay => format!("Added {n} pictures on a layer"),
             (n, None) => format!("Added {n} {what}s"),
         };
         self.say(ctx, message);
@@ -575,12 +891,23 @@ impl Editor {
         self.wide = wide;
         Panel::top("top").frame(bar(BG, 8, 6)).show_separator_line(false).show(ui, |ui| self.top_bar(ui, &mut back));
         let action = if wide {
-            let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
+            // Its height follows the window (dragging its top edge changes
+            // the share).
+            let height = ui.available_height();
+            self.layout_height = height;
+            let size = (height * self.timeline_share).clamp(170.0f32.min(height * 0.5), (height * 0.7).max(170.0));
+            let action = Panel::bottom("desk-timeline")
+                .frame(bar(PANEL, 0, 0))
+                .show_separator_line(false)
+                .resizable(false)
+                .exact_size(size)
+                .show(ui, |ui| self.desk_timeline_ui(ui))
+                .inner;
             Panel::right("inspector")
                 .frame(bar(PANEL, 14, 12))
                 .show_separator_line(false)
                 .resizable(false)
-                .exact_size(INSPECTOR_W)
+                .exact_size(inspector_width(ui.available_width()))
                 .show(ui, |ui| self.inspector(ui, shared));
             action
         } else {
@@ -693,7 +1020,7 @@ impl Editor {
             Vec2::new(avail.width(), avail.width() / aspect)
         };
         let rect = Rect::from_center_size(avail.center(), size);
-        let resp = ui.interact(rect, ui.scope_id().with("preview"), Sense::click_and_drag());
+        let resp = ui.interact(full, ui.scope_id().with("preview"), Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0, Color32::BLACK);
         if let Some(tex) = &self.preview {
@@ -726,10 +1053,11 @@ impl Editor {
         };
         let overlay_on = |o: &editor_core::Overlay| time >= o.start && time < o.start + o.clip.duration();
         let overlay_at = |pos: egui::Pos2| {
-            self.project
-                .overlays
-                .iter()
+            let p = &self.project;
+            p.overlay_order()
+                .into_iter()
                 .rev()
+                .map(|i| &p.overlays[i])
                 .find(|o| overlay_on(o) && in_quad(&to_screen(clip_quad(&o.clip, rect.width(), rect.height())), pos))
                 .map(|o| o.clip.id)
         };
@@ -765,16 +1093,57 @@ impl Editor {
             }
         }
 
+        // The handles of the selection: corners size it, the knob under a
+        // picture turns it.
+        let shown_quad = shown_clip.and_then(|id| self.project.any_clip(id)).map(|c| to_screen(clip_quad(c, rect.width(), rect.height())));
+        let handle_at = |pos: egui::Pos2| -> Option<PreviewDrag> {
+            if let (Some(id), Some(q)) = (shown_clip, shown_quad) {
+                let center = q[0] + (q[2] - q[0]) * 0.5;
+                let c = self.project.any_clip(id)?;
+                if q.iter().any(|corner| (*corner - pos).length() <= HANDLE_REACH) {
+                    return Some(PreviewDrag::Scale { id, center, dist0: (pos - center).length().max(1.0), scale0: c.xform.scale });
+                }
+                if (rotate_handle(&q, full).0 - pos).length() <= HANDLE_REACH {
+                    return Some(PreviewDrag::Rotate { id, center, angle0: angle_of(pos - center), rot0: c.xform.rotation });
+                }
+            }
+            if let (Selection::Text(id), Some(r)) = (self.selection, text_outline) {
+                let t = self.project.texts.iter().find(|t| t.id == id)?;
+                if [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].iter().any(|corner| (*corner - pos).length() <= HANDLE_REACH) {
+                    return Some(PreviewDrag::TextScale { id, center: r.center(), dist0: (pos - r.center()).length().max(1.0), size0: t.size });
+                }
+            }
+            None
+        };
+        let press = ui.input(|i| i.pointer.press_origin());
+        let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| full.contains(*p));
+        let (press_handle, hover_handle) = (press.and_then(&handle_at), hover.and_then(&handle_at));
         if resp.drag_started() {
-            self.preview_drag = match (pressed_text, shown_clip) {
-                (Some(id), _) => PreviewDrag::Text(id),
-                (None, Some(id)) => PreviewDrag::Clip(id),
+            let inside = press.is_some_and(|p| rect.contains(p) || shown_quad.is_some_and(|q| in_quad(&q, p)));
+            self.preview_drag = match (press_handle, pressed_text, shown_clip) {
+                (Some(h), _, _) => h,
+                (None, Some(id), _) => PreviewDrag::Text(id),
+                (None, None, Some(id)) if inside => PreviewDrag::Clip(id),
                 _ => PreviewDrag::None,
             };
             if let PreviewDrag::Text(id) = self.preview_drag {
                 self.select(Selection::Text(id));
             }
         }
+        // Pointer feedback for the handles.
+        if self.preview_drag == PreviewDrag::None {
+            if let Some(h) = hover_handle {
+                ui.ctx().set_cursor_icon(match h {
+                    PreviewDrag::Rotate { .. } => egui::CursorIcon::Alias,
+                    _ => egui::CursorIcon::ResizeNwSe,
+                });
+            } else if hover.is_some_and(|p| shown_quad.is_some_and(|q| in_quad(&q, p)) || text_outline.is_some_and(|r| r.contains(p))) {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::Move);
+            }
+        } else {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
+        }
+        let pointer = ui.input(|i| i.pointer.interact_pos());
         let over = resp.hovered() || resp.dragged();
         let zoom = if over { ui.input(|i| i.zoom_delta()) } else { 1.0 };
         let twist = if over { ui.input(|i| i.multi_touch()).map_or(0.0, |m| m.rotation_delta.to_degrees()) } else { 0.0 };
@@ -784,6 +1153,12 @@ impl Editor {
         let (fw, fh) = (out_w as f32, out_h as f32);
         let mut gesture = false;
         match (self.selection, self.preview_drag) {
+            (Selection::Text(id), PreviewDrag::TextScale { id: drag_id, center, dist0, size0 }) if drag_id == id => {
+                if let (Some(t), Some(p)) = (self.project.text_mut(id), pointer) {
+                    gesture = true;
+                    t.size = (size0 * (p - center).length() / dist0).clamp(0.02, 0.4);
+                }
+            }
             (Selection::Text(id), drag) => {
                 if let Some(t) = self.project.text_mut(id) {
                     if drag == PreviewDrag::Text(id) {
@@ -800,13 +1175,26 @@ impl Editor {
             }
             (Selection::Clip(id) | Selection::Overlay(id), drag) if shown_clip == Some(id) => {
                 let dragging = drag == PreviewDrag::Clip(id);
-                if dragging || zoom != 1.0 || twist != 0.0 {
+                let handle = match drag {
+                    PreviewDrag::Scale { id: h, .. } | PreviewDrag::Rotate { id: h, .. } => h == id,
+                    _ => false,
+                };
+                if dragging || handle || zoom != 1.0 || twist != 0.0 {
                     gesture = true;
                     if let Some(c) = self.project.any_clip_mut(id) {
                         let raw = self.raw_xform.get_or_insert(c.xform);
                         if dragging {
                             raw.x = (raw.x + moved.x).clamp(-1.5, 1.5);
                             raw.y = (raw.y + moved.y).clamp(-1.5, 1.5);
+                        }
+                        match (drag, pointer) {
+                            (PreviewDrag::Scale { center, dist0, scale0, .. }, Some(p)) => {
+                                raw.scale = (scale0 * (p - center).length() / dist0).clamp(0.05, 10.0);
+                            }
+                            (PreviewDrag::Rotate { center, angle0, rot0, .. }, Some(p)) => {
+                                raw.rotation = (rot0 + angle_of(p - center) - angle0 + 180.0).rem_euclid(360.0) - 180.0;
+                            }
+                            _ => {}
                         }
                         raw.scale = (raw.scale * zoom).clamp(0.05, 10.0);
                         raw.rotation = (raw.rotation + twist + 180.0).rem_euclid(360.0) - 180.0;
@@ -846,6 +1234,11 @@ impl Editor {
         let mut readout = None;
         if let Some(r) = text_outline {
             painter.rect_stroke(r, 4, Stroke::new(1.5, Color32::WHITE), StrokeKind::Outside);
+            let corners = ui.painter().with_clip_rect(full.expand(8.0));
+            for corner in [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()] {
+                corners.circle_filled(corner, 5.0, Color32::WHITE);
+                corners.circle_stroke(corner, 5.0, Stroke::new(1.5, ACCENT));
+            }
         }
         if let Selection::Text(id) = self.selection {
             if let Some(t) = self.project.texts.iter().find(|t| t.id == id) {
@@ -898,9 +1291,21 @@ impl Editor {
             let frame = ui.painter().with_clip_rect(full.expand(8.0));
             frame.add(egui::Shape::closed_line(quad.to_vec(), Stroke::new(2.0, ACCENT)));
             for corner in quad {
-                frame.circle_filled(corner, 5.0, Color32::WHITE);
-                frame.circle_stroke(corner, 5.0, Stroke::new(1.5, ACCENT));
+                frame.circle_filled(corner, 6.0, Color32::WHITE);
+                frame.circle_stroke(corner, 6.0, Stroke::new(1.5, ACCENT));
             }
+            // The rotation knob, hanging under the picture.
+            let (knob, hang) = rotate_handle(&quad, full);
+            frame.line_segment([hang, knob], Stroke::new(1.5, ACCENT));
+            frame.circle_filled(knob, 9.0, Color32::WHITE);
+            frame.circle_stroke(knob, 9.0, Stroke::new(1.5, ACCENT));
+            let arc: Vec<egui::Pos2> = (0..=10).map(|k| {
+                let a = (-200.0 + k as f32 * 22.0f32).to_radians();
+                knob + Vec2::new(a.cos(), a.sin()) * 4.5
+            }).collect();
+            let tip = *arc.last().unwrap_or(&knob);
+            frame.add(egui::Shape::line(arc, Stroke::new(1.5, Color32::from_rgb(30, 32, 38))));
+            frame.line_segment([tip, tip + Vec2::new(-2.5, -2.0)], Stroke::new(1.5, Color32::from_rgb(30, 32, 38)));
             let t = clip.xform;
             if gesture {
                 guides(0.5 + t.x, 0.5 + t.y);
@@ -972,15 +1377,18 @@ impl Editor {
                     }
                 }
             } else {
-                // Tap a text, overlay or the picture to select it; tap again
-                // to let go.
+                // Click a text, a layer's picture or the picture to select it;
+                // click around the frame to let go.
+                let in_frame = tap.is_some_and(|p| rect.contains(p));
+                let on_selected = tap.is_some_and(|p| shown_quad.is_some_and(|q| in_quad(&q, p)));
                 let target = match (tapped_text, tapped_overlay, clip_here) {
                     (Some(id), _, _) => Selection::Text(id),
                     (None, Some(id), _) => Selection::Overlay(id),
-                    (None, None, Some(id)) => Selection::Clip(id),
+                    _ if on_selected => self.selection,
+                    (None, None, Some(id)) if in_frame => Selection::Clip(id),
                     _ => Selection::None,
                 };
-                self.select(if target == self.selection { Selection::None } else { target });
+                self.select(target);
             }
         }
     }
@@ -1003,11 +1411,11 @@ impl Editor {
     fn inspector(&mut self, ui: &mut Ui, shared: &Shared) {
         egui::ScrollArea::vertical().id_salt("inspector").auto_shrink(false).show(ui, |ui| {
             let heading = match self.selection {
-                Selection::None => "Add to your video",
-                Selection::Clip(_) => "Clip",
-                Selection::Overlay(_) => "Overlay",
-                Selection::Text(_) => "Text",
-                Selection::Audio(_) => "Sound",
+                Selection::None => "Add to your video".to_owned(),
+                Selection::Clip(_) => "Clip · main track".to_owned(),
+                Selection::Overlay(id) => format!("Clip · layer {}", self.project.overlay(id).map_or(1, |o| o.layer + 1)),
+                Selection::Text(_) => "Text".to_owned(),
+                Selection::Audio(_) => "Sound".to_owned(),
             };
             ui.label(egui::RichText::new(heading).size(13.0).color(DIM));
             self.toolbar(ui, shared, true);
@@ -1016,8 +1424,8 @@ impl Editor {
             ui.add_space(4.0);
             if self.sheet == Sheet::None {
                 let tip = match self.selection {
-                    Selection::None => "Add videos, photos, text or music with the buttons above, or drop files from your computer onto the window.\n\nClick an item on the timeline to edit it. Press and hold a clip to drag it to a new place.",
-                    _ => "Choose a tool above to change this item.\n\nDrag its edges on the timeline to trim it, or press and hold it to move it.",
+                    Selection::None => "Add videos, photos, text or music with the buttons above, or drop files from your computer onto the window.\n\nClick an item on the timeline to edit it, drag it to move it, and drag its edges to trim it. Drag a clip above the main track to lay it over the others.\n\nSpace plays · Ctrl+C / Ctrl+V copy and paste · Ctrl+D duplicates · Ctrl+B splits · Delete removes · Ctrl+Z undoes",
+                    _ => "Choose a tool above to change this item.\n\nOn the timeline, drag it to move it and drag its edges to trim it. Ctrl+C / Ctrl+V copy and paste it, Ctrl+D duplicates it.",
                 };
                 ui.label(egui::RichText::new(tip).color(DIM).size(13.0));
             } else {
@@ -1063,9 +1471,6 @@ impl Editor {
                 if tool_button(ui, Icon::Plus, "Media", false).clicked() {
                     self.open_browser(Pick::Media, shared);
                 }
-                if tool_button(ui, Icon::Layers, "Overlay", false).clicked() {
-                    self.open_browser(Pick::Overlay, shared);
-                }
                 if tool_button(ui, Icon::Text, "Text", false).clicked() {
                     self.add_text();
                 }
@@ -1089,8 +1494,8 @@ impl Editor {
                 sheet_button(ui, &mut self.sheet, Icon::Fit, "Fit", Sheet::Fit, true);
                 sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter, true);
                 sheet_button(ui, &mut self.sheet, Icon::Transition, "Transition", Sheet::Transition, index > 0);
-                if tool_button(ui, Icon::Copy, "Copy", false).clicked() {
-                    self.project.duplicate_clip(id);
+                if tool_button(ui, Icon::Copy, "Duplicate", false).clicked() {
+                    self.duplicate_selection(&ctx);
                 }
                 if ui.add_enabled(index > 0, |ui: &mut Ui| tool_button(ui, Icon::Left, "Earlier", false)).clicked() {
                     self.project.move_clip(id, index - 1);
@@ -1099,12 +1504,21 @@ impl Editor {
                 if ui.add_enabled(!last, |ui: &mut Ui| tool_button(ui, Icon::Right, "Later", false)).clicked() {
                     self.project.move_clip(id, index + 1);
                 }
+                if tool_button(ui, Icon::Layers, "To layer", false).clicked() {
+                    self.clip_to_new_layer(&ctx, id);
+                }
                 if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
                     self.delete_selection();
                 }
             }
             Selection::Text(_) => {
                 sheet_button(ui, &mut self.sheet, Icon::Text, "Edit", Sheet::Text, true);
+                if tool_button(ui, Icon::Split, "Split", false).clicked() {
+                    self.split(&ctx);
+                }
+                if tool_button(ui, Icon::Copy, "Duplicate", false).clicked() {
+                    self.duplicate_selection(&ctx);
+                }
                 if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
                     self.delete_selection();
                 }
@@ -1118,11 +1532,20 @@ impl Editor {
                 sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter, true);
                 sheet_button(ui, &mut self.sheet, Icon::Speed, "Speed", Sheet::Speed, is_video);
                 sheet_button(ui, &mut self.sheet, Icon::Volume, "Volume", Sheet::Volume, is_video);
-                if tool_button(ui, Icon::Front, "Forward", false).clicked() && !self.project.raise_overlay(id, true) {
-                    self.say(&ctx, "Already in front");
+                if tool_button(ui, Icon::Split, "Split", false).clicked() {
+                    self.split(&ctx);
                 }
-                if tool_button(ui, Icon::Backward, "Backward", false).clicked() && !self.project.raise_overlay(id, false) {
-                    self.say(&ctx, "Already at the back of the overlays");
+                if tool_button(ui, Icon::Copy, "Duplicate", false).clicked() {
+                    self.duplicate_selection(&ctx);
+                }
+                if tool_button(ui, Icon::Front, "Layer up", false).clicked() && !self.project.raise_overlay(id, true) {
+                    self.say(&ctx, "Already on the top layer");
+                }
+                if tool_button(ui, Icon::Backward, "Layer down", false).clicked() && !self.project.raise_overlay(id, false) {
+                    self.say(&ctx, "Already on the lowest layer");
+                }
+                if tool_button(ui, Icon::Film, "To main track", false).clicked() {
+                    self.layer_to_main_track(&ctx, id);
                 }
                 if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
                     self.delete_selection();
@@ -1133,6 +1556,9 @@ impl Editor {
                 sheet_button(ui, &mut self.sheet, Icon::Fade, "Fade", Sheet::AudioFade, true);
                 if tool_button(ui, Icon::Split, "Split", false).clicked() && self.project.split_audio(id, self.time).is_none() {
                     self.say(&ctx, "Move the playhead inside the audio to split it");
+                }
+                if tool_button(ui, Icon::Copy, "Duplicate", false).clicked() {
+                    self.duplicate_selection(&ctx);
                 }
                 if tool_button(ui, Icon::Trash, "Delete", false).clicked() {
                     self.delete_selection();
@@ -1150,11 +1576,12 @@ impl Editor {
     fn sheet_ui(&mut self, ui: &mut Ui) {
         ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(110.0, 420.0);
         let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
+        let wide = self.wide;
         let p = &mut self.project;
         let (out_w, out_h) = p.settings.size();
         match (self.sheet, self.selection) {
             (Sheet::Settings, _) => {
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.colored_label(DIM, "Shape");
                     for o in Orientation::ALL {
                         if chip(ui, p.settings.orientation == o, o.label()).clicked() {
@@ -1162,7 +1589,7 @@ impl Editor {
                         }
                     }
                 });
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     ui.colored_label(DIM, "Quality");
                     for r in Resolution::ALL {
                         if chip(ui, p.settings.resolution == r, r.label()).clicked() {
@@ -1210,7 +1637,7 @@ impl Editor {
                         ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Rotate").color(DIM)));
                         ui.add(egui::Slider::new(&mut c.xform.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         if chip(ui, c.xform.mirror, "Mirror").clicked() {
                             c.xform.mirror = !c.xform.mirror;
                         }
@@ -1261,7 +1688,7 @@ impl Editor {
             (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let mut speed = p.any_clip(id).map_or(1.0, |c| c.speed);
                 let before = speed;
-                ui.horizontal(|ui| {
+                ui.horizontal_wrapped(|ui| {
                     for s in [0.25, 0.5, 1.0, 1.5, 2.0, 4.0] {
                         if chip(ui, speed == s, &format!("{s}x")).clicked() {
                             speed = s;
@@ -1289,7 +1716,7 @@ impl Editor {
             }
             (Sheet::Fit, Selection::Clip(id)) => {
                 if let Some(c) = p.any_clip_mut(id) {
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for f in Fit::ALL {
                             if chip(ui, c.fit == f, f.label()).clicked() {
                                 c.fit = f;
@@ -1305,14 +1732,12 @@ impl Editor {
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = p.any_clip_mut(id) {
-                    egui::ScrollArea::horizontal().id_salt("filters").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for f in Filter::ALL {
-                                if chip(ui, c.filter == f, f.label()).clicked() {
-                                    c.filter = f;
-                                }
+                    chip_rows(ui, wide, "filters", |ui| {
+                        for f in Filter::ALL {
+                            if chip(ui, c.filter == f, f.label()).clicked() {
+                                c.filter = f;
                             }
-                        });
+                        }
                     });
                 }
             }
@@ -1322,16 +1747,14 @@ impl Editor {
                 let mut apply_all = None;
                 if let Some(c) = p.any_clip_mut(id) {
                     ui.colored_label(DIM, format!("From clip {} into clip {}", index, index + 1));
-                    egui::ScrollArea::horizontal().id_salt("transitions").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            for k in TransitionKind::ALL {
-                                if chip(ui, c.transition.kind == k, k.label()).clicked() {
-                                    c.transition.kind = k;
-                                }
+                    chip_rows(ui, wide, "transitions", |ui| {
+                        for k in TransitionKind::ALL {
+                            if chip(ui, c.transition.kind == k, k.label()).clicked() {
+                                c.transition.kind = k;
                             }
-                        });
+                        }
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.add_enabled(
                             c.transition.kind != TransitionKind::None,
                             egui::Slider::new(&mut c.transition.duration, 0.1..=2.0).fixed_decimals(1).suffix(" s"),
@@ -1372,7 +1795,7 @@ impl Editor {
                         ui.colored_label(DIM, "Size");
                         ui.add(egui::Slider::new(&mut t.size, 0.02..=0.25).show_value(false));
                     });
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         for color in TEXT_COLORS {
                             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(34.0), Sense::click());
                             let c = Color32::from_rgb(color[0], color[1], color[2]);
@@ -1403,20 +1826,18 @@ impl Editor {
                 if let Some(c) = p.any_clip_mut(id) {
                     ui.colored_label(DIM, "Makes one colour see-through (green screen, plain backgrounds)");
                     let tolerance = c.key.map_or(0.2, |k| k.tolerance);
-                    egui::ScrollArea::horizontal().id_salt("keys").show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            if chip(ui, c.key.is_none(), "Off").clicked() {
-                                c.key = None;
+                    chip_rows(ui, wide, "keys", |ui| {
+                        if chip(ui, c.key.is_none(), "Off").clicked() {
+                            c.key = None;
+                        }
+                        if chip(ui, self.picking_key, "Pick colour").clicked() {
+                            self.picking_key = !self.picking_key;
+                        }
+                        for (name, color) in [("Green", [0, 200, 0]), ("Blue", [0, 60, 220]), ("White", [255, 255, 255]), ("Black", [0, 0, 0])] {
+                            if chip(ui, c.key.is_some_and(|k| k.color == color), name).clicked() {
+                                c.key = Some(editor_core::ChromaKey { color, tolerance });
                             }
-                            if chip(ui, self.picking_key, "Pick colour").clicked() {
-                                self.picking_key = !self.picking_key;
-                            }
-                            for (name, color) in [("Green", [0, 200, 0]), ("Blue", [0, 60, 220]), ("White", [255, 255, 255]), ("Black", [0, 0, 0])] {
-                                if chip(ui, c.key.is_some_and(|k| k.color == color), name).clicked() {
-                                    c.key = Some(editor_core::ChromaKey { color, tolerance });
-                                }
-                            }
-                        });
+                        }
                     });
                     if let Some(key) = &mut c.key {
                         ui.horizontal(|ui| {

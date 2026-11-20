@@ -17,31 +17,43 @@ top, music underneath.
   numbered tick in the order it will be added, and a place in a tray at the
   bottom where it can be removed again; "Add (n)" adds them all.
 - **Clips**: add videos and photos, trim (drag the clip edges), split at the
-  playhead, copy, delete, change speed (0.25x to 4x)
-- **Drag and drop on the timeline**: press and hold any clip to pick it up and
-  drag it to a new place (clips shrink to tiles while you do, and the
-  timeline scrolls when you drag to an end); overlays, text and sounds can be
-  held and dragged to a new time. A flick keeps the timeline gliding.
+  playhead, copy and paste, duplicate, delete, change speed (0.25x to 4x)
+- **Layers**: any clip can sit in the main track or on a layer above it, and
+  there can be any number of layers (picture in picture, logos, stickers,
+  split screens). Each layer covers the ones below it; a clip dropped where
+  its layer is taken gets a new layer just above. "To layer" / "To main
+  track", "Layer up" / "Layer down", or (on a computer) drag clips between
+  the rows. The picker adds into the main track or onto a new layer.
+- **Desktop timeline** (landscape windows): time runs from the left edge and
+  the playhead moves across it, with named rows for texts, layers, the main
+  track and sounds. Click to select, drag to move (also between rows), drag
+  edges to trim; click or drag the ruler to move the playhead; the wheel
+  scrolls, Ctrl + wheel zooms, "Fit to view" shows everything, and a right
+  click opens the item's menu. Drag the timeline's top edge to resize it.
+- **Phone timeline**: the playhead stays in the middle and the clips scroll
+  under it. Press and hold any clip to pick it up and drag it to a new place
+  (clips shrink to tiles while you do, and the timeline scrolls when you drag
+  to an end); layers, text and sounds can be held and dragged to a new time.
+  A flick keeps the timeline gliding.
 - **Magnet** (transport bar): moved and trimmed edges snap to the playhead,
   the cuts between clips and the ends of other items, with a guide line.
   Turn it off to place things exactly where you drop them.
-- **Lanes**: overlapping overlays, texts and sounds get rows of their own, so
-  nothing hides behind anything else; the rows scroll when there are many
+- **Lanes**: overlapping texts and sounds get rows of their own, so nothing
+  hides behind anything else; the rows scroll when there are many
 - **Fit per clip** when the clip's shape differs from the project's:
   fit (black bars), fill (crop) or blurred background
-- **Position by hand**: tap the picture, then drag to move, pinch to resize,
-  twist to rotate (snaps to centre, upright, original size and flush with the
-  frame's edges); mirror and reset; pinch a selected text to resize it
+- **Position by hand**: select a picture on the preview, then drag it to
+  move it, drag a corner to resize it, drag the knob under it to turn it, or
+  pinch / twist (snaps to centre, upright, original size and flush with the
+  frame's edges); mirror and reset; drag a selected text's corner (or pinch)
+  to resize it
 - **Visible frame**: the frame has a clear border on a grey backdrop. When a
   clip that filled the frame is moved or shrunk so black edges would show,
   they are striped while you drag and a "Black edges · Fill" button puts the
   picture back to cover the frame
-- **Overlays**: stack any number of photos, logos and videos above the main
-  track, each with its own timing, position, opacity, filters and grading;
-  move layers forward / backward
-- **Background removal** (colour key) for overlays: green, blue, white,
-  black or a colour picked from the picture, with adjustable strength.
-  Transparent PNG logos keep their transparency.
+- **Opacity and background removal** (colour key) for clips on layers:
+  green, blue, white, black or a colour picked from the picture, with
+  adjustable strength. Transparent PNG logos keep their transparency.
 - **Grid and coordinates**: thirds grid with percentages, live X / Y in
   output pixels, size and angle while positioning; items snap to the grid
   lines, and a 3 × 3 alignment pad puts a text or layer in any corner, edge or
@@ -52,7 +64,8 @@ top, music underneath.
 - **Transitions** between clips: fade, dip to black, slide, wipe. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
 - **Text**: type, drag it on the preview, size, colour, background box, timing
-- **Audio**: clip volume / mute, background music with volume, fades, split
+- **Audio**: clip volume / mute, background music with volume, fades, split.
+  The preview plays the sound, in step with the picture
 - **Undo / redo**, projects saved automatically
 - **Export**: MP4, H.264 + AAC, 30 fps. On Android the video goes straight
   into the phone's gallery (the camera roll, or an album of the app's own),
@@ -99,9 +112,12 @@ in a panel on the right; a narrow window gets the phone layout. Drop videos,
 photos and music from the file manager onto the window to add them (or onto
 the start screen to begin a new video with them).
 
-Keyboard: Space plays / pauses, Delete removes the selection, Ctrl+Z /
-Ctrl+Shift+Z undo / redo, Ctrl+scroll zooms the timeline, the mouse wheel
-scrolls it.
+Keyboard: Space plays / pauses; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste
+the selected item (pasted at the playhead); Ctrl+D duplicates it; Ctrl+B (or
+S) splits at the playhead; Delete / Backspace removes; Ctrl+Z and Ctrl+Shift+Z
+(or Ctrl+Y) undo / redo; Left / Right step one frame (with Shift, a second),
+Up / Down jump between cuts, Home / End go to the start / end. Ctrl + wheel
+zooms the timeline, the mouse wheel scrolls it.
 
 On Windows the window is drawn with Direct3D 12 / Vulkan (wgpu) and falls back
 to OpenGL by itself when those are missing; `EDITOR_RENDERER=glow` or `=wgpu`
@@ -153,7 +169,8 @@ export every resolution / orientation combination, then check the result.
 
 ## Known limits
 
-- The preview is silent; sound is only in the exported file.
+- The preview's sound goes to the system's default output device; without
+  one, the preview plays silently.
 - Speed changes shift the pitch of the clip's sound.
 - The Android media backend compiles and packages, but has not been run on a
   device yet. Expect device-specific codec issues to shake out there first

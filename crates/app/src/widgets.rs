@@ -170,6 +170,8 @@ pub enum Icon {
     Open,
     Folder,
     Warning,
+    /// A strip of film: the main track.
+    Film,
 }
 
 impl Icon {
@@ -278,6 +280,13 @@ impl Icon {
             Icon::Layers => {
                 rect(-9.0, -3.0, 4.0, 9.0);
                 rect(-4.0, -9.0, 9.0, 3.0);
+            }
+            Icon::Film => {
+                rect(-9.0, -7.0, 9.0, 7.0);
+                for x in [-5.0, 0.0, 5.0] {
+                    p.rect_filled(egui::Rect::from_center_size(v(x, -4.5), Vec2::splat(2.2)), 0, color);
+                    p.rect_filled(egui::Rect::from_center_size(v(x, 4.5), Vec2::splat(2.2)), 0, color);
+                }
             }
             Icon::Opacity => {
                 p.circle_stroke(c, 9.0, s);

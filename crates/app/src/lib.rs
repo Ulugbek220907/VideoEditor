@@ -7,8 +7,10 @@ mod home;
 mod platform;
 mod player;
 mod prefs;
+mod sound;
 mod thumbs;
 mod timeline;
+mod tracks;
 mod widgets;
 
 use editor_core::MediaBackend;

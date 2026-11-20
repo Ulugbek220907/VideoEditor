@@ -70,7 +70,7 @@ impl Compositor {
                 }
             }
         }
-        for overlay in &project.overlays {
+        for overlay in project.overlay_order().into_iter().map(|i| &project.overlays[i]) {
             let clip = &overlay.clip;
             if t >= overlay.start && t < overlay.start + clip.duration() {
                 let src_time = (clip.start + (t - overlay.start) * clip.speed).clamp(clip.start, clip.end);

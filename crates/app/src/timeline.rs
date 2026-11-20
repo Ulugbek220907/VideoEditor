@@ -40,10 +40,10 @@ const TILE_GAP: f32 = 6.0;
 /// How quickly a flick slows down (per second).
 const FRICTION: f64 = 4.0;
 
-const TEXT_COLOR: Color32 = Color32::from_rgb(232, 121, 249);
-const AUDIO_COLOR: Color32 = Color32::from_rgb(96, 165, 250);
-const OVERLAY_COLOR: Color32 = Color32::from_rgb(251, 146, 60);
-const SNAP_COLOR: Color32 = Color32::from_rgb(250, 204, 21);
+pub(crate) const TEXT_COLOR: Color32 = Color32::from_rgb(232, 121, 249);
+pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(96, 165, 250);
+pub(crate) const OVERLAY_COLOR: Color32 = Color32::from_rgb(251, 146, 60);
+pub(crate) const SNAP_COLOR: Color32 = Color32::from_rgb(250, 204, 21);
 
 /// Something on the timeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -96,7 +96,7 @@ impl Track {
 
     fn hint(self) -> &'static str {
         match self {
-            Track::Overlay => "+  Overlay",
+            Track::Overlay => "+  Layer",
             Track::Text => "+  Text",
             Track::Audio => "+  Audio",
         }
@@ -153,7 +153,7 @@ pub struct TimelineState {
     /// Vertical scroll of the lanes, in points.
     lane_scroll: f32,
     /// The time the last move or trim snapped to, drawn as a guide.
-    guide: Option<f64>,
+    pub(crate) guide: Option<f64>,
     pointer: Pos2,
 }
 
@@ -358,6 +358,9 @@ impl Editor {
             Drag::Move { item, grab, .. } => {
                 if !down {
                     self.tl.drag = Drag::None;
+                    if let Item::Overlay(id) = item {
+                        self.settle_overlay(id);
+                    }
                 } else {
                     self.auto_scroll(&ctx, pos.x, rect, dt, duration);
                     self.move_item(&before, item, pos, grab);
@@ -441,7 +444,34 @@ impl Editor {
 
     /// Number of lanes all tracks need together.
     fn lane_count(&self) -> usize {
-        Track::ALL.iter().map(|t| pack(&self.intervals(*t)).1).sum()
+        Track::ALL.iter().map(|t| self.lanes(*t).1).sum()
+    }
+
+    /// The lane of every item on a track, and the track's lane count. Each
+    /// layer is a lane of its own; texts and sounds share lanes where they
+    /// do not overlap.
+    fn lanes(&self, track: Track) -> (Vec<usize>, usize) {
+        match track {
+            Track::Overlay => {
+                let p = &self.project;
+                (p.overlays.iter().map(|o| o.layer as usize).collect(), (p.layer_count() as usize).max(1))
+            }
+            _ => pack(&self.intervals(track)),
+        }
+    }
+
+    /// A layer's picture that was dropped onto another one on its layer
+    /// moves up to a new layer of its own, just above.
+    pub(crate) fn settle_overlay(&mut self, id: u64) {
+        let p = &mut self.project;
+        let Some((layer, start, end)) = p.overlay(id).map(|o| (o.layer, o.start, o.end())) else { return };
+        if !p.layer_free(layer, start, end, Some(id)) {
+            p.insert_layer(layer + 1);
+            if let Some(o) = p.overlay_mut(id) {
+                o.layer = layer + 1;
+            }
+        }
+        p.tidy_layers();
     }
 
     /// `(item, start, end)` of every item on a track. An item being moved
@@ -494,7 +524,7 @@ impl Editor {
         let mut top = lanes.top();
         for (k, track) in Track::ALL.into_iter().enumerate() {
             let items = self.items(track);
-            let (lane_of, count) = pack(&self.intervals(track));
+            let (lane_of, count) = self.lanes(track);
             tracks[k] = (top, count);
             let lane_y = |lane: usize| top + lane as f32 * (LANE_H + GAP) - self.tl.lane_scroll;
             for ((item, start, end), lane) in items.into_iter().zip(lane_of) {
@@ -616,7 +646,7 @@ impl Editor {
     }
 
     /// Timeline start and end of an item.
-    fn span_of(&self, item: Item) -> Option<(f64, f64)> {
+    pub(crate) fn span_of(&self, item: Item) -> Option<(f64, f64)> {
         let p = &self.project;
         match item {
             Item::Clip(id) => p.clip_index(id).map(|i| {
@@ -631,7 +661,7 @@ impl Editor {
 
     /// Times an edge of `moving` can snap to: the timeline's ends, the
     /// playhead, the cuts between clips and the ends of other items.
-    fn snap_points(&self, spans: &[Span], moving: Item) -> Vec<f64> {
+    pub(crate) fn snap_points(&self, spans: &[Span], moving: Item) -> Vec<f64> {
         let mut points = vec![0.0, self.time, self.project.duration()];
         // Clips after a main track clip move along with its edges.
         let fixed = match moving {
@@ -652,7 +682,7 @@ impl Editor {
     }
 
     /// Snaps `t` when the magnet is on; remembers the guide to draw.
-    fn snapped(&mut self, t: f64, points: &[f64]) -> f64 {
+    pub(crate) fn snapped(&mut self, t: f64, points: &[f64]) -> f64 {
         if !self.prefs.snap {
             return t;
         }
@@ -667,9 +697,7 @@ impl Editor {
 
     #[allow(clippy::too_many_arguments)]
     fn trim(&mut self, g: &Geometry, item: Item, edge: Edge, pos: Pos2, grab: f64, x0: f32, value0: f64, time0: f64) {
-        let points = self.snap_points(&g.spans, item);
         let finger = self.time + ((pos.x - g.cx) / self.zoom) as f64;
-        let wanted = finger - grab;
         match (item, edge) {
             (Item::Clip(id), Edge::Start) => {
                 // The in point follows the finger; the playhead moves so the
@@ -680,9 +708,37 @@ impl Editor {
                 let start = self.project.clip(id).map_or(value0, |c| c.start);
                 self.time = (time0 - (start - value0) / speed).max(0.0);
             }
+            _ => self.trim_to(&g.spans, item, edge, finger - grab),
+        }
+    }
+
+    /// The free stretch of its layer around a layer's picture: from the end
+    /// of the item before it to the start of the item after it.
+    fn layer_room(&self, id: u64) -> (f64, f64) {
+        let p = &self.project;
+        let Some(o) = p.overlay(id) else { return (0.0, f64::INFINITY) };
+        let (mut lo, mut hi) = (0.0f64, f64::INFINITY);
+        for x in p.overlays.iter().filter(|x| x.layer == o.layer && x.clip.id != id) {
+            if x.start < o.start {
+                lo = lo.max(x.end().min(o.start));
+            } else {
+                hi = hi.min(x.start.max(o.end()));
+            }
+        }
+        (lo, hi)
+    }
+
+    /// Moves an item's edge to timeline time `wanted` (snapped when the
+    /// magnet is on). Not for the start of a main track clip, whose in
+    /// point each timeline moves in its own way.
+    pub(crate) fn trim_to(&mut self, spans: &[Span], item: Item, edge: Edge, wanted: f64) {
+        let points = self.snap_points(spans, item);
+        let g = spans;
+        match (item, edge) {
+            (Item::Clip(_), Edge::Start) => {}
             (Item::Clip(id), Edge::End) => {
                 let Some(i) = self.project.clip_index(id) else { return };
-                let span_start = g.spans[i].start;
+                let span_start = g[i].start;
                 let end = self.snapped(wanted, &points);
                 let c = &self.project.clips[i];
                 let (start, speed) = (c.start, c.speed);
@@ -702,7 +758,9 @@ impl Editor {
                 }
             }
             (Item::Overlay(id), edge) => {
-                let t = self.snapped(wanted, &points);
+                // Never past the neighbours on its layer.
+                let (lo, hi) = self.layer_room(id);
+                let t = self.snapped(wanted, &points).clamp(lo, hi.max(lo));
                 let Some(o) = self.project.overlays.iter().find(|o| o.clip.id == id) else { return };
                 let (o_start, c) = (o.start, &o.clip);
                 let (in_point, out_point, speed, before) = (c.start, c.end, c.speed, c.duration());
@@ -974,13 +1032,13 @@ impl Editor {
     }
 }
 
-fn file_name(path: &std::path::Path) -> String {
+pub(crate) fn file_name(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// A main track clip: a strip of pictures from along the clip, its length,
 /// and its speed when changed.
-fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs, clip: &Clip, r: Rect, bounds: Rect, zoom: f32) {
+pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs, clip: &Clip, r: Rect, bounds: Rect, zoom: f32) {
     let inner = r.shrink2(vec2(1.0, 0.0));
     painter.rect_filled(inner, 6, Color32::from_rgb(52, 56, 66));
     let visible = inner.intersect(bounds);
@@ -1028,7 +1086,7 @@ fn paint_tile(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs,
 
 /// The button on a cut: plain when there is no transition, filled when
 /// there is one.
-fn paint_junction(painter: &egui::Painter, c: Pos2, has_transition: bool) {
+pub(crate) fn paint_junction(painter: &egui::Painter, c: Pos2, has_transition: bool) {
     let r = Rect::from_center_size(c, Vec2::splat(22.0));
     let (fill, ink) = if has_transition { (ACCENT, Color32::BLACK) } else { (Color32::WHITE, Color32::from_rgb(40, 42, 50)) };
     painter.rect_filled(r.expand(1.5), 6, Color32::from_black_alpha(120));
@@ -1039,7 +1097,7 @@ fn paint_junction(painter: &egui::Painter, c: Pos2, has_transition: bool) {
     painter.add(egui::Shape::convex_polygon(vec![c + vec2(dx, -dy), c + vec2(dx, dy), c + vec2(0.0, 0.0)], ink, Stroke::NONE));
 }
 
-fn paint_selection(painter: &egui::Painter, r: Rect, color: Color32) {
+pub(crate) fn paint_selection(painter: &egui::Painter, r: Rect, color: Color32) {
     painter.rect_stroke(r, 6, Stroke::new(2.5, color), StrokeKind::Inside);
     // Grab handles on both edges.
     for x in [r.left(), r.right()] {
