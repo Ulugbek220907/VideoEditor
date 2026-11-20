@@ -189,16 +189,20 @@ fn open(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("no sound output device")?;
     let default = device.default_output_config().map_err(|e| e.to_string())?;
-    let config = device
-        .supported_output_configs()
-        .ok()
-        .and_then(|configs| {
-            configs
-                .filter(|c| c.min_sample_rate() <= SAMPLE_RATE && SAMPLE_RATE <= c.max_sample_rate() && c.channels() >= 1)
-                .max_by_key(|c| (c.sample_format() == default.sample_format(), c.channels() == 2))
-                .map(|c| c.with_sample_rate(SAMPLE_RATE))
-        })
-        .unwrap_or(default);
+    let preferred = device.supported_output_configs().ok().and_then(|configs| {
+        configs
+            .filter(|c| c.min_sample_rate() <= SAMPLE_RATE && SAMPLE_RATE <= c.max_sample_rate() && c.channels() >= 1)
+            .max_by_key(|c| (c.sample_format() == default.sample_format(), c.channels() == 2))
+            .map(|c| c.with_sample_rate(SAMPLE_RATE))
+    });
+    // The device's own format when the preferred one is refused.
+    match preferred.filter(|p| *p != default).map(|p| open_with(&device, p, shared)) {
+        Some(Ok(stream)) => Ok(stream),
+        _ => open_with(&device, default, shared),
+    }
+}
+
+fn open_with(device: &cpal::Device, config: cpal::SupportedStreamConfig, shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
     let channels = config.channels() as usize;
     shared.rate.store(config.sample_rate() as u64, Ordering::Relaxed);
     let stream_config = config.config();
@@ -214,20 +218,24 @@ fn open(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
             .build_output_stream::<T, _, _>(
                 config,
                 move |out: &mut [T], _: &cpal::OutputCallbackInfo| fill.fill(out, channels),
-                move |e| {
+                move |e: cpal::Error| {
                     log::warn!("sound output: {e}");
-                    broken.broken.store(true, Ordering::Relaxed);
+                    // Rerouting to another device and the odd glitch are fine.
+                    use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
+                    if !matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
+                        broken.broken.store(true, Ordering::Relaxed);
+                    }
                 },
                 None,
             )
             .map_err(|e| e.to_string())
     }
     let stream = match format {
-        cpal::SampleFormat::F32 => build::<f32>(&device, stream_config, shared, channels),
-        cpal::SampleFormat::I16 => build::<i16>(&device, stream_config, shared, channels),
-        cpal::SampleFormat::U16 => build::<u16>(&device, stream_config, shared, channels),
-        cpal::SampleFormat::I32 => build::<i32>(&device, stream_config, shared, channels),
-        cpal::SampleFormat::F64 => build::<f64>(&device, stream_config, shared, channels),
+        cpal::SampleFormat::F32 => build::<f32>(device, stream_config, shared, channels),
+        cpal::SampleFormat::I16 => build::<i16>(device, stream_config, shared, channels),
+        cpal::SampleFormat::U16 => build::<u16>(device, stream_config, shared, channels),
+        cpal::SampleFormat::I32 => build::<i32>(device, stream_config, shared, channels),
+        cpal::SampleFormat::F64 => build::<f64>(device, stream_config, shared, channels),
         other => Err(format!("unsupported sample format {other:?}")),
     }?;
     // Paused until something plays, so an idle editor does not keep the
@@ -276,7 +284,7 @@ impl Resample {
 
 /// The sound thread: owns the output stream and mixes ahead.
 fn run(shared: Arc<Shared>, rx: Receiver<Command>, backend: Arc<dyn MediaBackend>) {
-    let stream = match open(&shared) {
+    let mut stream = match open(&shared) {
         Ok(stream) => {
             shared.state.store(READY, Ordering::Relaxed);
             stream
@@ -293,8 +301,7 @@ fn run(shared: Arc<Shared>, rx: Receiver<Command>, backend: Arc<dyn MediaBackend
             return;
         }
     };
-    let rate = shared.rate.load(Ordering::Relaxed);
-    let ahead = (AHEAD * rate as f64) as usize * CHANNELS;
+    let mut ahead = (AHEAD * shared.rate.load(Ordering::Relaxed) as f64) as usize * CHANNELS;
     let mut block = vec![0f32; BLOCK * CHANNELS];
     let mut out = Vec::with_capacity(BLOCK * CHANNELS * 2);
     // The mixer of the current session, the session's number and its resampler.
@@ -319,6 +326,16 @@ fn run(shared: Arc<Shared>, rx: Receiver<Command>, backend: Arc<dyn MediaBackend
                 let _ = stream.pause();
             }
             Some(Command::Play(project, t)) => {
+                // The device went away (unplugged headphones): try the
+                // current default device again.
+                if shared.broken.load(Ordering::Relaxed) {
+                    if let Ok(fresh) = open(&shared) {
+                        stream = fresh;
+                        shared.broken.store(false, Ordering::Relaxed);
+                    }
+                }
+                let rate = shared.rate.load(Ordering::Relaxed);
+                ahead = (AHEAD * rate as f64) as usize * CHANNELS;
                 let session = shared.queue.lock().unwrap_or_else(|e| e.into_inner()).session;
                 job = Some((Mixer::new(&project, t), session, Resample::new(rate)));
                 if let Err(e) = stream.play() {
