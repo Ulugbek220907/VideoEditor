@@ -466,6 +466,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
     });
 
     let grade = Grade::new(clip.filter, &clip.adjust);
+    let see_through = SeeThrough::new(clip);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let in_y = ys.range.contains(&y);
@@ -480,7 +481,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
                             continue;
                         }
                         let p = sample(&bg.data, bstride, bx.taps[x - bx.range.start], ty);
-                        let p = grade.apply(p);
+                        let p = see_through.fade(grade.apply(p));
                         px.copy_from_slice(&[p[0], p[1], p[2], 255]);
                     }
                 }
@@ -497,8 +498,8 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
             let ty = ys.taps[y - ys.range.start];
             let out = &mut row[xs.range.start * 4..xs.range.end * 4];
             for (px, tx) in out.chunks_exact_mut(4).zip(&xs.taps) {
-                let p = sample(&src.data, stride, *tx, ty);
-                let p = grade.apply(p);
+                let raw = sample(&src.data, stride, *tx, ty);
+                let p = see_through.apply(raw, grade.apply(raw));
                 px.copy_from_slice(&[p[0], p[1], p[2], 255]);
             }
         }
@@ -521,6 +522,7 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
         (axis(w, b.width, s), axis(h, b.height, s))
     });
     let grade = Grade::new(clip.filter, &clip.adjust);
+    let see_through = SeeThrough::new(clip);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let dy = y as f32 + 0.5 - p.cy;
@@ -533,16 +535,49 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
                 let (x0, y0) = (sx.floor(), sy.floor());
                 let tx = (x0 as u32, (x0 + 1.0).min(max_x) as u32, ((sx - x0) * 256.0) as u32);
                 let ty = (y0 as u32, (y0 + 1.0).min(max_y) as u32, ((sy - y0) * 256.0) as u32);
-                grade.apply(sample(&src.data, stride, tx, ty))
+                let raw = sample(&src.data, stride, tx, ty);
+                see_through.apply(raw, grade.apply(raw))
             } else if let (Some(bg), Some((bx, by))) = (&bg, &bg_axes) {
                 let t = sample(&bg.data, bg.width as usize * 4, bx.taps[x - bx.range.start], by.taps[y - by.range.start]);
-                grade.apply(t)
+                see_through.fade(grade.apply(t))
             } else {
                 [0, 0, 0]
             };
             px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     });
+}
+
+/// Opacity and background removal for a main track clip, which has only
+/// black behind it.
+struct SeeThrough<'a> {
+    /// 0..=256.
+    opacity: u32,
+    key: Option<&'a crate::model::ChromaKey>,
+}
+
+impl<'a> SeeThrough<'a> {
+    fn new(clip: &'a Clip) -> Self {
+        SeeThrough { opacity: (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32, key: clip.key.as_ref() }
+    }
+
+    /// The opacity alone (for the blurred background).
+    #[inline]
+    fn fade(&self, p: [u8; 3]) -> [u8; 3] {
+        if self.opacity >= 256 {
+            p
+        } else {
+            p.map(|c| ((c as u32 * self.opacity) >> 8) as u8)
+        }
+    }
+
+    /// The picture's pixel `p`, graded from source pixel `raw`.
+    #[inline]
+    fn apply(&self, raw: [u32; 3], p: [u8; 3]) -> [u8; 3] {
+        let Some(key) = self.key else { return self.fade(p) };
+        let a = (self.opacity * key_alpha(key, raw)) >> 8;
+        p.map(|c| ((c as u32 * a) >> 8) as u8)
+    }
 }
 
 /// How visible a pixel is after background removal, 0..=256.
@@ -807,6 +842,23 @@ mod tests {
         let f = render(&p, 2.0, 160, 90);
         assert_eq!(f.pixel(80, 45), [255, 0, 0, 255]);
         assert_eq!(f.pixel(50, 45), [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn main_track_opacity_and_background_removal_show_black() {
+        let mut p = project(Orientation::Landscape);
+        let full = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert_eq!(full, [255, 0, 0, 255]);
+        p.clips[0].opacity = 0.5;
+        let half = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!((half[0] as i32 - 127).abs() <= 2 && half[1] == 0, "{half:?}");
+        // Also when moved (the general drawing path).
+        p.clips[0].xform.x = 0.01;
+        let moved = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!((moved[0] as i32 - 127).abs() <= 2, "{moved:?}");
+        p.clips[0].opacity = 1.0;
+        p.clips[0].key = Some(ChromaKey { color: [255, 0, 0], tolerance: 0.2 });
+        assert_eq!(render(&p, 1.0, 160, 90).pixel(80, 45), [0, 0, 0, 255]);
     }
 
     #[test]

@@ -1370,7 +1370,7 @@ impl Editor {
                     let px = f.pixel((u * f.width as f32) as u32, (v * f.height as f32) as u32);
                     [px[0], px[1], px[2]]
                 });
-                if let (Some(color), Selection::Overlay(id)) = (color, self.selection) {
+                if let (Some(color), Selection::Clip(id) | Selection::Overlay(id)) = (color, self.selection) {
                     if let Some(c) = self.project.any_clip_mut(id) {
                         let tolerance = c.key.map_or(0.2, |k| k.tolerance);
                         c.key = Some(editor_core::ChromaKey { color, tolerance });
@@ -1494,6 +1494,8 @@ impl Editor {
                 sheet_button(ui, &mut self.sheet, Icon::Fit, "Fit", Sheet::Fit, true);
                 sheet_button(ui, &mut self.sheet, Icon::Filter, "Filter", Sheet::Filter, true);
                 sheet_button(ui, &mut self.sheet, Icon::Transition, "Transition", Sheet::Transition, index > 0);
+                sheet_button(ui, &mut self.sheet, Icon::Opacity, "Opacity", Sheet::Opacity, true);
+                sheet_button(ui, &mut self.sheet, Icon::Cutout, "Remove BG", Sheet::Cutout, true);
                 if tool_button(ui, Icon::Copy, "Duplicate", false).clicked() {
                     self.duplicate_selection(&ctx);
                 }
@@ -1817,12 +1819,12 @@ impl Editor {
                     ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).custom_formatter(percent));
                 }
             }
-            (Sheet::Opacity, Selection::Overlay(id)) => {
+            (Sheet::Opacity, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = p.any_clip_mut(id) {
                     ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0).custom_formatter(percent));
                 }
             }
-            (Sheet::Cutout, Selection::Overlay(id)) => {
+            (Sheet::Cutout, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = p.any_clip_mut(id) {
                     ui.colored_label(DIM, "Makes one colour see-through (green screen, plain backgrounds)");
                     let tolerance = c.key.map_or(0.2, |k| k.tolerance);
