@@ -317,6 +317,10 @@ impl Editor {
                 }
             }
         }
+        // The playhead's line can be grabbed anywhere along it.
+        if (v.x(self.time) - pos.x).abs() <= 4.0 {
+            return Hit::Ruler;
+        }
         match order.iter().find(|(_, _, r)| r.contains(pos)) {
             Some((item, _, _)) => Hit::Body(*item),
             None => Hit::Nothing,
@@ -507,6 +511,7 @@ impl Editor {
             (DeskDrag::Trim { .. }, _) | (DeskDrag::None, Some(Hit::Edge(..))) => Some(CursorIcon::ResizeHorizontal),
             (DeskDrag::None, Some(Hit::Body(_))) => Some(CursorIcon::Grab),
             (DeskDrag::None, Some(Hit::Junction(_))) => Some(CursorIcon::PointingHand),
+            (DeskDrag::Scrub, _) | (DeskDrag::None, Some(Hit::Ruler)) if hover.is_some_and(|h| (v.x(self.time) - h.x).abs() <= 4.0) => Some(CursorIcon::ResizeColumn),
             _ => None,
         };
         if let Some(c) = cursor {
