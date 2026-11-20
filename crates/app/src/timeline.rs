@@ -384,8 +384,9 @@ impl Editor {
                 }
             }
         }
-        // A press and release within one frame never reaches `Pending`.
-        if tap.is_none() && gesture_before == Drag::None && !pressed && resp.clicked() {
+        // A quick tap whose press and release arrive in the same frame never
+        // reaches `Pending`; egui still reports it as a click.
+        if tap.is_none() && gesture_before == Drag::None && resp.clicked() {
             tap = resp.interact_pointer_pos();
         }
         if let Some(at) = tap {
