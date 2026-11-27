@@ -123,7 +123,7 @@ impl Fit {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Filter {
     None,
     Mono,
@@ -132,10 +132,47 @@ pub enum Filter {
     Cool,
     Vivid,
     Faded,
+    Film,
+    Vintage,
+    Retro,
+    Matte,
+    Bleach,
+    Cinematic,
+    Moody,
+    Dramatic,
+    Noir,
+    Golden,
+    Summer,
+    Pastel,
+    Arctic,
+    Sunset,
+    Neon,
+}
+
+/// The groups filters are shown in.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FilterGroup {
+    Basic,
+    Film,
+    Cinema,
+    Mood,
+}
+
+impl FilterGroup {
+    pub const ALL: [FilterGroup; 4] = [FilterGroup::Basic, FilterGroup::Film, FilterGroup::Cinema, FilterGroup::Mood];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            FilterGroup::Basic => "Basic",
+            FilterGroup::Film => "Film",
+            FilterGroup::Cinema => "Cinema",
+            FilterGroup::Mood => "Mood",
+        }
+    }
 }
 
 impl Filter {
-    pub const ALL: [Filter; 7] = [
+    pub const ALL: [Filter; 22] = [
         Filter::None,
         Filter::Mono,
         Filter::Sepia,
@@ -143,7 +180,23 @@ impl Filter {
         Filter::Cool,
         Filter::Vivid,
         Filter::Faded,
+        Filter::Film,
+        Filter::Vintage,
+        Filter::Retro,
+        Filter::Matte,
+        Filter::Bleach,
+        Filter::Cinematic,
+        Filter::Moody,
+        Filter::Dramatic,
+        Filter::Noir,
+        Filter::Golden,
+        Filter::Summer,
+        Filter::Pastel,
+        Filter::Arctic,
+        Filter::Sunset,
+        Filter::Neon,
     ];
+
     pub fn label(self) -> &'static str {
         match self {
             Filter::None => "Original",
@@ -153,7 +206,349 @@ impl Filter {
             Filter::Cool => "Cool",
             Filter::Vivid => "Vivid",
             Filter::Faded => "Faded",
+            Filter::Film => "Film",
+            Filter::Vintage => "Vintage",
+            Filter::Retro => "Retro",
+            Filter::Matte => "Matte",
+            Filter::Bleach => "Bleach",
+            Filter::Cinematic => "Cinematic",
+            Filter::Moody => "Moody",
+            Filter::Dramatic => "Dramatic",
+            Filter::Noir => "Noir",
+            Filter::Golden => "Golden hour",
+            Filter::Summer => "Summer",
+            Filter::Pastel => "Pastel",
+            Filter::Arctic => "Arctic",
+            Filter::Sunset => "Sunset",
+            Filter::Neon => "Neon",
         }
+    }
+
+    pub fn group(self) -> FilterGroup {
+        use Filter::*;
+        match self {
+            None | Mono | Sepia | Warm | Cool | Vivid | Faded => FilterGroup::Basic,
+            Film | Vintage | Retro | Matte | Bleach => FilterGroup::Film,
+            Cinematic | Moody | Dramatic | Noir => FilterGroup::Cinema,
+            Golden | Summer | Pastel | Arctic | Sunset | Neon => FilterGroup::Mood,
+        }
+    }
+}
+
+/// The shapes a mask can cut out of a picture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MaskShape {
+    Circle,
+    Rectangle,
+    Rounded,
+    Heart,
+    Star,
+    /// Everything on one side of a line (split screens).
+    Linear,
+    /// A band across the picture.
+    Band,
+}
+
+impl MaskShape {
+    pub const ALL: [MaskShape; 7] =
+        [MaskShape::Circle, MaskShape::Rectangle, MaskShape::Rounded, MaskShape::Heart, MaskShape::Star, MaskShape::Linear, MaskShape::Band];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            MaskShape::Circle => "Circle",
+            MaskShape::Rectangle => "Rectangle",
+            MaskShape::Rounded => "Rounded",
+            MaskShape::Heart => "Heart",
+            MaskShape::Star => "Star",
+            MaskShape::Linear => "Split",
+            MaskShape::Band => "Band",
+        }
+    }
+}
+
+/// Shows only part of a picture. Positions are relative to the picture:
+/// `x`, `y` move the shape's centre by fractions of the picture's width and
+/// height; `w`, `h` and `feather` are fractions of its shorter side.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Mask {
+    pub shape: MaskShape,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    /// Clockwise, in degrees.
+    pub rotation: f32,
+    /// Softness of the edge.
+    pub feather: f32,
+    /// Show the outside instead of the inside.
+    pub invert: bool,
+}
+
+impl Default for Mask {
+    fn default() -> Self {
+        Mask { shape: MaskShape::Circle, x: 0.0, y: 0.0, w: 0.8, h: 0.8, rotation: 0.0, feather: 0.0, invert: false }
+    }
+}
+
+impl Mask {
+    pub fn new(shape: MaskShape) -> Self {
+        let (w, h) = match shape {
+            MaskShape::Rectangle | MaskShape::Rounded => (0.9, 0.6),
+            MaskShape::Linear => (1.0, 1.0),
+            MaskShape::Band => (1.0, 0.35),
+            _ => (0.8, 0.8),
+        };
+        Mask { shape, w, h, ..Mask::default() }
+    }
+
+    /// How much of the picture's pixel at `(px, py)` (in a picture of
+    /// `width` x `height` pixels) shows, 0..1.
+    pub fn coverage(&self, px: f32, py: f32, width: f32, height: f32) -> f32 {
+        let short = width.min(height);
+        let (cx, cy) = (width * (0.5 + self.x), height * (0.5 + self.y));
+        let (sin, cos) = self.rotation.to_radians().sin_cos();
+        let p = crate::sdf::unrotate([px - cx, py - cy], sin, cos);
+        let half = [(self.w * short / 2.0).max(0.5), (self.h * short / 2.0).max(0.5)];
+        use crate::sdf;
+        let d = match self.shape {
+            MaskShape::Circle => sdf::ellipse(p, half),
+            MaskShape::Rectangle => sdf::rect(p, half),
+            MaskShape::Rounded => sdf::rounded(p, half, half[0].min(half[1]) * 0.35),
+            MaskShape::Heart => sdf::heart(p, half),
+            MaskShape::Star => sdf::star(p, half),
+            MaskShape::Linear => p[1],
+            MaskShape::Band => p[1].abs() - half[1],
+        };
+        let c = sdf::coverage(d, self.feather * short * 0.5 + 1.0);
+        if self.invert {
+            1.0 - c
+        } else {
+            c
+        }
+    }
+}
+
+/// A volume point on a sound's curve: `gain` (1 = as recorded) at source
+/// time `t` seconds.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct VolumePoint {
+    pub t: f64,
+    pub gain: f32,
+}
+
+/// Voice and sound treatments.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Voice {
+    #[default]
+    None,
+    Telephone,
+    Radio,
+    Megaphone,
+    Underwater,
+    Robot,
+}
+
+impl Voice {
+    pub const ALL: [Voice; 6] = [Voice::None, Voice::Telephone, Voice::Radio, Voice::Megaphone, Voice::Underwater, Voice::Robot];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Voice::None => "None",
+            Voice::Telephone => "Telephone",
+            Voice::Radio => "Radio",
+            Voice::Megaphone => "Megaphone",
+            Voice::Underwater => "Underwater",
+            Voice::Robot => "Robot",
+        }
+    }
+}
+
+/// Centre frequencies (Hz) of the equaliser's bands: a low shelf, three
+/// peaks and a high shelf.
+pub const EQ_BANDS: [f32; 5] = [80.0, 250.0, 1000.0, 4000.0, 12000.0];
+/// How far each band can lift or cut, in dB.
+pub const EQ_RANGE: f32 = 12.0;
+
+/// Everything done to a clip's or a sound's audio besides its volume and
+/// fades.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct SoundFx {
+    /// Volume over time, in source seconds, sorted. Empty: flat.
+    pub envelope: Vec<VolumePoint>,
+    /// Gain of each of [`EQ_BANDS`], in dB.
+    pub eq: [f32; 5],
+    pub voice: Voice,
+    /// Echo amount, 0..1.
+    pub echo: f32,
+    /// Reverb amount, 0..1.
+    pub reverb: f32,
+}
+
+impl SoundFx {
+    pub fn is_plain(&self) -> bool {
+        *self == SoundFx::default()
+    }
+
+    /// The curve's gain at source time `t`: straight lines between points,
+    /// level before the first and after the last.
+    pub fn gain_at(&self, t: f64) -> f32 {
+        let e = &self.envelope;
+        match e.len() {
+            0 => 1.0,
+            _ if t <= e[0].t => e[0].gain,
+            _ if t >= e[e.len() - 1].t => e[e.len() - 1].gain,
+            _ => {
+                let i = e.partition_point(|p| p.t <= t);
+                let (a, b) = (e[i - 1], e[i]);
+                let k = if b.t > a.t { ((t - a.t) / (b.t - a.t)) as f32 } else { 1.0 };
+                a.gain + (b.gain - a.gain) * k
+            }
+        }
+    }
+
+    /// Adds a point (or moves the one at that time) and keeps them sorted.
+    pub fn set_point(&mut self, t: f64, gain: f32) -> usize {
+        let gain = gain.clamp(0.0, 2.0);
+        if let Some(i) = self.envelope.iter().position(|p| (p.t - t).abs() < 1e-3) {
+            self.envelope[i].gain = gain;
+            return i;
+        }
+        let i = self.envelope.partition_point(|p| p.t < t);
+        self.envelope.insert(i, VolumePoint { t, gain });
+        i
+    }
+}
+
+/// The shape of a shape layer.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ShapeKind {
+    Rectangle,
+    Rounded,
+    Ellipse,
+    Triangle,
+    Star,
+    Heart,
+    Arrow,
+    Line,
+}
+
+impl ShapeKind {
+    pub const ALL: [ShapeKind; 8] = [
+        ShapeKind::Rectangle,
+        ShapeKind::Rounded,
+        ShapeKind::Ellipse,
+        ShapeKind::Triangle,
+        ShapeKind::Star,
+        ShapeKind::Heart,
+        ShapeKind::Arrow,
+        ShapeKind::Line,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ShapeKind::Rectangle => "Rectangle",
+            ShapeKind::Rounded => "Rounded",
+            ShapeKind::Ellipse => "Circle",
+            ShapeKind::Triangle => "Triangle",
+            ShapeKind::Star => "Star",
+            ShapeKind::Heart => "Heart",
+            ShapeKind::Arrow => "Arrow",
+            ShapeKind::Line => "Line",
+        }
+    }
+
+    /// Signed distance in pixels from `p` (relative to the centre, in the
+    /// shape's own axes) for a shape with half sizes `half`; `stroke` is
+    /// the line thickness, used by lines.
+    pub fn distance(self, p: [f32; 2], half: [f32; 2], stroke: f32) -> f32 {
+        use crate::sdf;
+        match self {
+            ShapeKind::Rectangle => sdf::rect(p, half),
+            ShapeKind::Rounded => sdf::rounded(p, half, half[0].min(half[1]) * 0.4),
+            ShapeKind::Ellipse => sdf::ellipse(p, half),
+            ShapeKind::Triangle => sdf::triangle(p, half),
+            ShapeKind::Star => sdf::star(p, half),
+            ShapeKind::Heart => sdf::heart(p, half),
+            ShapeKind::Arrow => sdf::arrow(p, half),
+            ShapeKind::Line => sdf::line(p, half, stroke.max(2.0)),
+        }
+    }
+}
+
+/// A shape drawn over the video: boxes, circles, arrows to point things
+/// out, banners behind text.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ShapeItem {
+    pub id: u64,
+    pub kind: ShapeKind,
+    /// Timeline start in seconds.
+    pub start: f64,
+    pub duration: f64,
+    /// Centre, 0..1 of frame width / height.
+    pub x: f32,
+    pub y: f32,
+    /// Width and height as fractions of the frame's height (so a shape as
+    /// wide as it is high is round or square whatever the frame's shape).
+    pub w: f32,
+    pub h: f32,
+    /// Clockwise, in degrees.
+    pub rotation: f32,
+    pub filled: bool,
+    pub fill: [u8; 3],
+    /// Outline thickness as a fraction of the frame's height; 0 for none.
+    pub stroke: f32,
+    pub stroke_color: [u8; 3],
+    pub opacity: f32,
+}
+
+impl Default for ShapeItem {
+    fn default() -> Self {
+        ShapeItem {
+            id: 0,
+            kind: ShapeKind::Rectangle,
+            start: 0.0,
+            duration: 3.0,
+            x: 0.5,
+            y: 0.5,
+            w: 0.3,
+            h: 0.3,
+            rotation: 0.0,
+            filled: true,
+            fill: [250, 204, 21],
+            stroke: 0.0,
+            stroke_color: [255, 255, 255],
+            opacity: 1.0,
+        }
+    }
+}
+
+impl ShapeItem {
+    pub fn new(kind: ShapeKind, start: f64) -> Self {
+        let mut s = ShapeItem { kind, start, ..ShapeItem::default() };
+        match kind {
+            ShapeKind::Rectangle | ShapeKind::Rounded => (s.w, s.h) = (0.45, 0.22),
+            ShapeKind::Arrow => (s.w, s.h) = (0.4, 0.16),
+            ShapeKind::Line => {
+                (s.w, s.h) = (0.5, 0.04);
+                s.filled = false;
+                s.stroke = 0.012;
+            }
+            ShapeKind::Heart => s.fill = [244, 63, 94],
+            ShapeKind::Ellipse => {
+                // An outline circle, for pointing at things.
+                s.filled = false;
+                s.stroke = 0.012;
+                s.stroke_color = [248, 113, 113];
+            }
+            _ => {}
+        }
+        if kind == ShapeKind::Line {
+            s.stroke_color = [255, 255, 255];
+        }
+        s
     }
 }
 
@@ -260,6 +655,10 @@ fn one() -> f32 {
     1.0
 }
 
+fn one_f64() -> f64 {
+    1.0
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Clip {
     pub id: u64,
@@ -289,6 +688,18 @@ pub struct Clip {
     /// Used by overlays: background removal.
     #[serde(default)]
     pub key: Option<ChromaKey>,
+    /// How strongly the filter is applied, 0..1.
+    #[serde(default = "one")]
+    pub filter_strength: f32,
+    /// Shows only part of the picture.
+    #[serde(default)]
+    pub mask: Option<Mask>,
+    /// Equaliser, effects and volume curve of the clip's own sound.
+    #[serde(default)]
+    pub sound: SoundFx,
+    /// The clip's sound was moved to the audio track (and is silent here).
+    #[serde(default)]
+    pub detached: bool,
 }
 
 /// A picture or video on a layer above the main track.
@@ -359,11 +770,22 @@ pub struct AudioClip {
     pub volume: f32,
     pub fade_in: f64,
     pub fade_out: f64,
+    /// Playback speed (changes the pitch too, like a tape).
+    #[serde(default = "one_f64")]
+    pub speed: f64,
+    #[serde(default)]
+    pub sound: SoundFx,
 }
 
 impl AudioClip {
+    /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
-        self.src_out - self.src_in
+        (self.src_out - self.src_in) / self.speed.max(0.01)
+    }
+
+    /// Source time playing at timeline time `t`.
+    pub fn source_time(&self, t: f64) -> f64 {
+        self.src_in + (t - self.start) * self.speed
     }
 }
 
@@ -397,6 +819,13 @@ pub struct Project {
     /// Layers above the main track, bottom to top.
     #[serde(default)]
     pub overlays: Vec<Overlay>,
+    /// Shapes, drawn over the layers and under the texts.
+    #[serde(default)]
+    pub shapes: Vec<ShapeItem>,
+    /// Media brought into the project, whether or not it is on the timeline
+    /// (the desktop's media library).
+    #[serde(default)]
+    pub library: Vec<PathBuf>,
     next_id: u64,
 }
 
@@ -409,6 +838,8 @@ impl Project {
             texts: Vec::new(),
             audio: Vec::new(),
             overlays: Vec::new(),
+            shapes: Vec::new(),
+            library: Vec::new(),
             next_id: 1,
         }
     }
@@ -420,7 +851,34 @@ impl Project {
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
         p.migrate_layers();
+        if p.library.is_empty() {
+            p.library = p.media_paths();
+        }
         Ok(p)
+    }
+
+    /// Every media file the timeline uses, in order of first use.
+    pub fn media_paths(&self) -> Vec<PathBuf> {
+        let mut out: Vec<PathBuf> = Vec::new();
+        let all = self
+            .clips
+            .iter()
+            .map(|c| &c.path)
+            .chain(self.overlays.iter().map(|o| &o.clip.path))
+            .chain(self.audio.iter().map(|a| &a.path));
+        for p in all {
+            if !out.contains(p) {
+                out.push(p.clone());
+            }
+        }
+        out
+    }
+
+    /// Adds a file to the media library (once).
+    pub fn library_add(&mut self, path: PathBuf) {
+        if !self.library.contains(&path) {
+            self.library.push(path);
+        }
     }
 
     /// Files from before layers existed keep every overlay on layer 0,
@@ -480,7 +938,8 @@ impl Project {
         let texts = self.texts.iter().map(|t| t.start + t.duration);
         let audio = self.audio.iter().map(|a| a.start + a.duration());
         let overlays = self.overlays.iter().map(|o| o.start + o.clip.duration());
-        texts.chain(audio).chain(overlays).fold(0.0, f64::max)
+        let shapes = self.shapes.iter().map(|s| s.start + s.duration);
+        texts.chain(audio).chain(overlays).chain(shapes).fold(0.0, f64::max)
     }
 
     pub fn total_frames(&self) -> u64 {
@@ -532,8 +991,13 @@ impl Project {
             adjust: Adjust::default(),
             opacity: 1.0,
             key: None,
+            filter_strength: 1.0,
+            mask: None,
+            sound: SoundFx::default(),
+            detached: false,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
+        self.library_add(clip.path.clone());
         self.clips.insert(index, clip);
         id
     }
@@ -866,6 +1330,7 @@ impl Project {
 
     pub fn add_audio(&mut self, path: PathBuf, src_duration: f64, start: f64) -> u64 {
         let id = self.new_id();
+        self.library_add(path.clone());
         self.audio.push(AudioClip {
             id,
             path,
@@ -876,8 +1341,90 @@ impl Project {
             volume: 1.0,
             fade_in: 0.0,
             fade_out: 0.0,
+            speed: 1.0,
+            sound: SoundFx::default(),
         });
         id
+    }
+
+    /// Moves a video clip's sound (main track or layer) onto the audio
+    /// track, lined up with the picture, and silences the clip. Returns the
+    /// new sound's id.
+    pub fn extract_audio(&mut self, clip_id: u64) -> Option<u64> {
+        let start = match self.clip_index(clip_id) {
+            Some(i) => self.layout()[i].start,
+            None => self.overlay(clip_id)?.start,
+        };
+        let c = self.any_clip(clip_id)?;
+        if c.kind != ClipKind::Video || !c.has_audio || c.detached {
+            return None;
+        }
+        let audio = AudioClip {
+            id: 0,
+            path: c.path.clone(),
+            src_duration: c.src_duration,
+            start,
+            src_in: c.start,
+            src_out: c.end,
+            volume: c.volume.max(0.01),
+            fade_in: 0.0,
+            fade_out: 0.0,
+            speed: c.speed,
+            sound: c.sound.clone(),
+        };
+        let id = self.insert_audio(audio);
+        if let Some(c) = self.any_clip_mut(clip_id) {
+            c.detached = true;
+            c.volume = 0.0;
+        }
+        Some(id)
+    }
+
+    /// Adds a shape at timeline time `start` and returns its id.
+    pub fn add_shape(&mut self, kind: ShapeKind, start: f64) -> u64 {
+        let id = self.new_id();
+        self.shapes.push(ShapeItem { id, ..ShapeItem::new(kind, start.max(0.0)) });
+        id
+    }
+
+    pub fn insert_shape(&mut self, mut shape: ShapeItem) -> u64 {
+        shape.id = self.new_id();
+        shape.start = shape.start.max(0.0);
+        let id = shape.id;
+        self.shapes.push(shape);
+        id
+    }
+
+    pub fn shape(&self, id: u64) -> Option<&ShapeItem> {
+        self.shapes.iter().find(|s| s.id == id)
+    }
+
+    pub fn shape_mut(&mut self, id: u64) -> Option<&mut ShapeItem> {
+        self.shapes.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn remove_shape(&mut self, id: u64) -> bool {
+        let before = self.shapes.len();
+        self.shapes.retain(|s| s.id != id);
+        self.shapes.len() != before
+    }
+
+    /// Splits the shape with this id at timeline time `t`.
+    pub fn split_shape(&mut self, id: u64, t: f64) -> Option<u64> {
+        let index = self.shapes.iter().position(|s| s.id == id)?;
+        let s = &self.shapes[index];
+        let local = t - s.start;
+        if local < MIN_CLIP || s.duration - local < MIN_CLIP {
+            return None;
+        }
+        let mut second = s.clone();
+        second.start = t;
+        second.duration = s.duration - local;
+        second.id = self.new_id();
+        let new_id = second.id;
+        self.shapes[index].duration = local;
+        self.shapes.insert(index + 1, second);
+        Some(new_id)
     }
 
     pub fn audio_mut(&mut self, id: u64) -> Option<&mut AudioClip> {
@@ -898,17 +1445,28 @@ impl Project {
         if local < MIN_CLIP || a.duration() - local < MIN_CLIP {
             return None;
         }
+        let cut = a.src_in + local * a.speed;
         let mut second = a.clone();
         second.start = t;
-        second.src_in = a.src_in + local;
+        second.src_in = cut;
         second.fade_in = 0.0;
         second.id = self.new_id();
         let new_id = second.id;
         let first = &mut self.audio[index];
-        first.src_out = first.src_in + local;
+        first.src_out = cut;
         first.fade_out = 0.0;
         self.audio.insert(index + 1, second);
         Some(new_id)
+    }
+
+    /// Sets a sound's playback speed, keeping it at least [`MIN_CLIP`] long.
+    pub fn set_audio_speed(&mut self, id: u64, speed: f64) {
+        if let Some(a) = self.audio_mut(id) {
+            a.speed = speed.clamp(0.25, 4.0);
+            if a.duration() < MIN_CLIP {
+                a.speed = (a.src_out - a.src_in) / MIN_CLIP;
+            }
+        }
     }
 }
 

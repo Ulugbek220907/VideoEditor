@@ -57,6 +57,14 @@ pub struct EncodeParams<'a> {
     /// Raw little endian `f32` stereo PCM at [`SAMPLE_RATE`] to mux as the
     /// audio track.
     pub audio_pcm: Option<&'a Path>,
+    pub quality: crate::export::Quality,
+}
+
+impl EncodeParams<'_> {
+    /// Video bit rate for encoders that take one, bits per second.
+    pub fn bitrate(&self) -> u32 {
+        (self.width as f64 * self.height as f64 * self.fps as f64 * self.quality.bits_per_pixel()) as u32
+    }
 }
 
 pub trait MediaBackend: Send + Sync {
@@ -72,6 +80,12 @@ pub trait MediaBackend: Send + Sync {
 
     /// Starts writing an H.264 / AAC MP4.
     fn create_encoder(&self, params: &EncodeParams) -> Result<Box<dyn VideoEncoder>>;
+
+    /// Encodes raw PCM (as for [`EncodeParams::audio_pcm`]) to an AAC
+    /// `.m4a` file.
+    fn encode_audio(&self, _pcm: &Path, _output: &Path) -> Result<()> {
+        Err("Saving sound as M4A is not available here; choose WAV".into())
+    }
 
     /// A small picture of a video near source time `time`, for thumbnails.
     /// Backends may return the nearest key frame instead of the exact time,

@@ -12,8 +12,8 @@
 //! * The wheel scrolls through time (over the row names: through the rows);
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
-use crate::editor::{Editor, Selection};
-use crate::timeline::{file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
+use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
+use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
@@ -110,11 +110,13 @@ pub struct DeskState {
     last_time: f64,
     /// Zoomed to show the whole project the first time.
     fitted: bool,
+    /// Asked (menu, Ctrl+0) to show the whole project.
+    pub(crate) fit: bool,
 }
 
 impl Default for DeskState {
     fn default() -> Self {
-        DeskState { view: 0.0, scroll: 0.0, drag: DeskDrag::None, last_zoom: 0.0, last_time: 0.0, fitted: false }
+        DeskState { view: 0.0, scroll: 0.0, drag: DeskDrag::None, last_zoom: 0.0, last_time: 0.0, fitted: false, fit: false }
     }
 }
 
@@ -221,7 +223,9 @@ impl Editor {
         let left = rows_rect.left() + INSET;
         let x = |t: f64| left + ((t - view) as f32) * zoom;
 
-        let text_spans: Vec<(f64, f64)> = p.texts.iter().map(|t| (t.start, t.start + t.duration)).collect();
+        // Texts and shapes share the rows at the top.
+        let text_spans: Vec<(f64, f64)> =
+            p.texts.iter().map(|t| (t.start, t.start + t.duration)).chain(p.shapes.iter().map(|s| (s.start, s.start + s.duration))).collect();
         let audio_spans: Vec<(f64, f64)> = p.audio.iter().map(|a| (a.start, a.start + a.duration())).collect();
         let (text_lanes, texts) = if text_spans.is_empty() { (Vec::new(), 0) } else { pack(&text_spans) };
         let (audio_lanes, sounds) = if audio_spans.is_empty() { (Vec::new(), 0) } else { pack(&audio_spans) };
@@ -272,10 +276,11 @@ impl Editor {
             extent = extent.max(o.end());
             items.push((Item::Overlay(o.clip.id), Row::Layer(o.layer), Rect::from_min_max(pos2(x(o.start), r.top()), pos2(x(o.end()), r.bottom()))));
         }
-        for (t, lane) in p.texts.iter().zip(text_lanes) {
+        let graphics = p.texts.iter().map(|t| (Item::Text(t.id), t.start, t.duration)).chain(p.shapes.iter().map(|s| (Item::Shape(s.id), s.start, s.duration)));
+        for ((item, start, length), lane) in graphics.zip(text_lanes) {
             let r = row_rect(Row::Text(lane));
-            extent = extent.max(t.start + t.duration);
-            items.push((Item::Text(t.id), Row::Text(lane), Rect::from_min_max(pos2(x(t.start), r.top()), pos2(x(t.start + t.duration), r.bottom()))));
+            extent = extent.max(start + length);
+            items.push((item, Row::Text(lane), Rect::from_min_max(pos2(x(start), r.top()), pos2(x(start + length), r.bottom()))));
         }
         for (a, lane) in p.audio.iter().zip(audio_lanes) {
             let r = row_rect(Row::Audio(lane));
@@ -350,6 +355,11 @@ impl Editor {
 
         // The first time: the whole project in view, across most of it.
         let width = (rect.width() - HEADER_W - INSET - 24.0).max(50.0);
+        if std::mem::take(&mut self.desk.fit) {
+            self.zoom = (width / duration.max(0.5) as f32).clamp(MIN_ZOOM, MAX_ZOOM);
+            self.desk.last_zoom = self.zoom;
+            self.desk.view = 0.0;
+        }
         if !self.desk.fitted && duration > 0.0 {
             self.desk.fitted = true;
             self.zoom = (width * 0.85 / duration as f32).clamp(MIN_ZOOM, 200.0);
@@ -505,6 +515,20 @@ impl Editor {
         self.desk.last_zoom = self.zoom;
 
         let v = self.desk_view(rect);
+        // Media, texts and shapes dragged in from the library.
+        let library = resp.dnd_hover_payload::<LibraryDrag>().and_then(|d| {
+            hover.map(|h| {
+                let at = self.library_target(&v, &d, h);
+                (d, at)
+            })
+        });
+        if let Some(drag) = resp.dnd_release_payload::<LibraryDrag>() {
+            if let Some(h) = hover {
+                let at = self.library_target(&v, &drag, h);
+                self.drop_from_library(&ctx, &drag, at);
+            }
+        }
+        let v = self.desk_view(rect);
         let hit = hover.map(|h| self.desk_hit(&v, h));
         let cursor = match (self.desk.drag, hit) {
             (DeskDrag::Move { .. }, _) => Some(CursorIcon::Grabbing),
@@ -522,6 +546,9 @@ impl Editor {
             _ => None,
         };
         self.desk_paint(ui, &ctx, &v, hovered, target);
+        if let Some((_, at)) = library {
+            self.paint_library_target(ui, &v, at);
+        }
 
         // Zoom to fit, in the corner above the row names.
         let corner = Rect::from_min_size(rect.min + vec2(8.0, 3.0), vec2(HEADER_W - 16.0, RULER_H - 6.0));
@@ -536,6 +563,54 @@ impl Editor {
             self.desk.view = 0.0;
         }
         action
+    }
+
+    /// Where a library item dragged to `pos` would go.
+    fn library_target(&self, v: &View, drag: &LibraryDrag, pos: Pos2) -> LibraryDrop {
+        let t = v.t(pos.x).max(0.0);
+        let file = match drag {
+            LibraryDrag::File(path) => path,
+            LibraryDrag::Shape(_) | LibraryDrag::Text(_) => return LibraryDrop::Graphics(t),
+        };
+        if editor_core::media::is_audio(file) {
+            return LibraryDrop::Audio(t);
+        }
+        match v.row_at(pos.y) {
+            Some(Row::Layer(l)) => LibraryDrop::Layer(Some(l), t),
+            Some(Row::NewLayer) => LibraryDrop::Layer(None, t),
+            Some(Row::Text(_)) => LibraryDrop::Graphics(t),
+            Some(Row::Audio(_)) if editor_core::media::is_video(file) => LibraryDrop::Audio(t),
+            _ => LibraryDrop::Main(v.main_slot(pos.x)),
+        }
+    }
+
+    /// Shows where a library item will land.
+    fn paint_library_target(&self, ui: &Ui, v: &View, at: LibraryDrop) {
+        let p = ui.painter().with_clip_rect(v.rows_rect);
+        let (x, band) = match at {
+            LibraryDrop::Main(slot) => {
+                let n = v.spans.len();
+                let x = v.x(if slot < n { v.spans[slot].start } else { v.spans.last().map_or(0.0, |s| s.end) });
+                (x, v.row_rect(Row::Main))
+            }
+            LibraryDrop::Layer(Some(l), t) => (v.x(t), v.row_rect(Row::Layer(l))),
+            LibraryDrop::Layer(None, t) => (v.x(t), v.row_rect(Row::NewLayer)),
+            LibraryDrop::Audio(t) => (v.x(t), v.row_rect(Row::Audio(0)).or_else(|| v.row_rect(Row::Main))),
+            LibraryDrop::Graphics(t) => (v.x(t), v.row_rect(Row::Text(0)).or_else(|| v.row_rect(Row::NewLayer))),
+        };
+        if let Some(r) = band {
+            p.rect_filled(r, 4, ACCENT.gamma_multiply(0.12));
+            p.rect_stroke(r, 4, Stroke::new(1.5, ACCENT.gamma_multiply(0.7)), StrokeKind::Inside);
+        }
+        p.line_segment([pos2(x, v.rows_rect.top()), pos2(x, v.rows_rect.bottom())], Stroke::new(2.0, ACCENT));
+        let label = match at {
+            LibraryDrop::Main(_) => "Into the main track",
+            LibraryDrop::Layer(Some(_), _) => "On this layer",
+            LibraryDrop::Layer(None, _) => "On a new layer",
+            LibraryDrop::Audio(_) => "As a sound",
+            LibraryDrop::Graphics(_) => "Here",
+        };
+        p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), ACCENT);
     }
 
     /// Keeps the view inside the project (only from the left while
@@ -588,7 +663,7 @@ impl Editor {
         let length = end - start;
         let mut new_start = (v.t(pos.x) - grab).max(0.0);
         let at = match item {
-            Item::Text(_) | Item::Audio(_) => DropAt::Time,
+            Item::Text(_) | Item::Audio(_) | Item::Shape(_) => DropAt::Time,
             Item::Clip(_) | Item::Overlay(_) => match v.row_at(pos.y) {
                 Some(Row::Layer(l)) => DropAt::Layer(l),
                 Some(Row::NewLayer | Row::Text(_)) => DropAt::NewTop,
@@ -624,6 +699,11 @@ impl Editor {
             (Item::Audio(id), _) => {
                 if let Some(a) = p.audio_mut(id) {
                     a.start = start;
+                }
+            }
+            (Item::Shape(id), _) => {
+                if let Some(s) = p.shape_mut(id) {
+                    s.start = start;
                 }
             }
             (Item::Clip(id), DropAt::Main(slot)) => {
@@ -747,7 +827,7 @@ impl Editor {
         // Rows and their names.
         for (row, r) in &v.rows {
             let (tint, name, icon) = match *row {
-                Row::Text(lane) => (TEXT_COLOR, if lane == 0 { "Text".to_owned() } else { String::new() }, Some(Icon::Text)),
+                Row::Text(lane) => (TEXT_COLOR, if lane == 0 { "Text & shapes".to_owned() } else { String::new() }, Some(Icon::Text)),
                 Row::NewLayer => (ACCENT, String::new(), None),
                 Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
                 Row::Main => (Color32::WHITE, "Main track".to_owned(), Some(Icon::Film)),
@@ -808,7 +888,8 @@ impl Editor {
             if moving == Some(*item) {
                 p.multiply_opacity(0.35);
             }
-            paint_clip(&p, ctx, &mut self.thumbs, clip, *r, v.rows_rect, zoom);
+            let peaks = clip_peaks(&mut self.waveforms, clip);
+            paint_clip(&p, ctx, &mut self.thumbs, clip, *r, v.rows_rect, zoom, peaks.as_deref());
             if clip.transition.kind != TransitionKind::None && span.overlap > 0.0 {
                 let band = Rect::from_min_max(r.left_top(), pos2(r.left() + span.overlap as f32 * zoom, r.bottom()));
                 p.rect_filled(band, 0, Color32::from_white_alpha(28));
@@ -894,7 +975,8 @@ impl Editor {
         match item {
             Item::Overlay(id) => {
                 if let Some(o) = self.project.overlay(id) {
-                    paint_clip(p, ctx, &mut self.thumbs, &o.clip, r, bounds, zoom);
+                    let peaks = clip_peaks(&mut self.waveforms, &o.clip);
+                    paint_clip(p, ctx, &mut self.thumbs, &o.clip, r, bounds, zoom, peaks.as_deref());
                     p.rect_stroke(r.shrink2(vec2(1.0, 0.0)), 6, Stroke::new(1.5, OVERLAY_COLOR), StrokeKind::Inside);
                 }
             }
@@ -902,13 +984,32 @@ impl Editor {
                 let label = self.project.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default();
                 paint_box(p, r, bounds, TEXT_COLOR, Some(Icon::Text), &label);
             }
+            Item::Shape(id) => {
+                if let Some(s) = self.project.shape(id) {
+                    let c = if s.filled { s.fill } else { s.stroke_color };
+                    let color = Color32::from_rgb(c[0], c[1], c[2]);
+                    paint_box(p, r, bounds, TEXT_COLOR, None, &format!("      {}", s.kind.label()));
+                    let x = (r.left() + 4.0).max(bounds.left() + 4.0).min((r.right() - 30.0).max(r.left() + 4.0));
+                    let pic = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(r.height() - 6.0, r.height() - 6.0));
+                    crate::editor::paint_shape_icon(&p.with_clip_rect(r.intersect(bounds)), pic, s.kind, color);
+                }
+            }
             Item::Audio(id) => {
-                let label = self.project.audio.iter().find(|a| a.id == id).map(|a| file_name(&a.path)).unwrap_or_default();
-                paint_box(p, r, bounds, AUDIO_COLOR, Some(Icon::Music), &label);
+                if let Some(a) = self.project.audio.iter().find(|a| a.id == id) {
+                    let label = file_name(&a.path);
+                    let (path, from, to, sound, volume) = (a.path.clone(), a.src_in, a.src_out, a.sound.clone(), a.volume);
+                    paint_box(p, r, bounds, AUDIO_COLOR, None, "");
+                    if let Some(peaks) = self.waveforms.get(&path) {
+                        let wave = p.with_clip_rect(r.shrink(2.0).intersect(bounds));
+                        crate::waveform::paint(&wave, r.shrink2(vec2(1.0, 4.0)), bounds, &peaks, from, to, Color32::from_white_alpha(90), &|t| volume * sound.gain_at(t));
+                    }
+                    paint_box_label(p, r, bounds, Some(Icon::Music), &label);
+                }
             }
             Item::Clip(id) => {
                 if let Some(c) = self.project.clip(id) {
-                    paint_clip(p, ctx, &mut self.thumbs, c, r, bounds, zoom);
+                    let peaks = clip_peaks(&mut self.waveforms, c);
+                    paint_clip(p, ctx, &mut self.thumbs, c, r, bounds, zoom, peaks.as_deref());
                 }
             }
         }
@@ -956,6 +1057,13 @@ impl Editor {
 fn paint_box(p: &egui::Painter, r: Rect, bounds: Rect, color: Color32, icon: Option<Icon>, label: &str) {
     p.rect_filled(r, 6, color.gamma_multiply(0.42));
     p.rect_stroke(r, 6, Stroke::new(1.0, color), StrokeKind::Inside);
+    if !label.is_empty() || icon.is_some() {
+        paint_box_label(p, r, bounds, icon, label);
+    }
+}
+
+/// The icon and name of a box (drawn over its waveform for sounds).
+fn paint_box_label(p: &egui::Painter, r: Rect, bounds: Rect, icon: Option<Icon>, label: &str) {
     let inner = p.with_clip_rect(r.shrink(2.0).intersect(bounds));
     // Keep the name readable when the item starts off screen.
     let x = (r.left() + 6.0).max(bounds.left() + 6.0).min((r.right() - 40.0).max(r.left() + 6.0));

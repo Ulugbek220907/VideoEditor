@@ -30,6 +30,8 @@ cpal = "0.18"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
 dirs = "6"
+# The system's own file and folder dialogs.
+rfd = "0.18"
 
 [target.'cfg(not(any(target_os = "android", windows)))'.dependencies]
 eframe = { version = "0.37", default-features = false, features = ["default_fonts", "glow", "x11", "wayland"] }

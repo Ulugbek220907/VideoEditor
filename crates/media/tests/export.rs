@@ -1,7 +1,7 @@
 //! End to end: generate media with ffmpeg, edit it, export, check the file.
 #![cfg(not(target_os = "android"))]
 
-use editor_core::export::{export, CANCELLED};
+use editor_core::export::{export, export_audio, export_video, AudioFormat, Quality, VideoSettings, CANCELLED};
 use editor_core::media::{EncodeParams, Frame};
 use editor_core::*;
 use editor_media::ffmpeg::FfmpegBackend;
@@ -203,7 +203,7 @@ fn cancel_removes_partial_file() {
 fn encoder_reports_ffmpeg_errors() {
     let b = FfmpegBackend::new().unwrap();
     let out = Path::new("/nonexistent-dir/out.mp4");
-    let mut enc = b.create_encoder(&EncodeParams { output: out, width: 64, height: 64, fps: 30, audio_pcm: None }).unwrap();
+    let mut enc = b.create_encoder(&EncodeParams { output: out, width: 64, height: 64, fps: 30, audio_pcm: None, quality: Quality::Standard }).unwrap();
     let frame = Frame::new(64, 64);
     let mut result = Ok(());
     for _ in 0..200 {
@@ -214,4 +214,76 @@ fn encoder_reports_ffmpeg_errors() {
     }
     let err = result.and_then(|_| enc.finish()).unwrap_err();
     assert!(err.contains("Encoding failed"), "{err}");
+}
+
+/// Stream facts from ffprobe: `codec_name,width,height,r_frame_rate` lines.
+fn streams(path: &Path) -> String {
+    let out = Command::new("ffprobe")
+        .args(["-v", "error", "-show_entries", "stream=codec_name,width,height,r_frame_rate", "-of", "csv=p=0"])
+        .arg(path)
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+#[test]
+fn export_settings_size_rate_quality_and_sound() {
+    let m = media("settings");
+    let backend = FfmpegBackend::new().unwrap();
+    let shared: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let mut project = edited_project(&m, &backend, Resolution::K1, Orientation::Landscape);
+    // A shape and a masked, filtered layer, so they go through export too.
+    let s = project.add_shape(ShapeKind::Star, 0.0);
+    project.shape_mut(s).unwrap().duration = 2.6;
+    let first = project.clips[0].id;
+    project.clip_mut(first).unwrap().filter = Filter::Cinematic;
+    project.clip_mut(first).unwrap().mask = Some(Mask::new(MaskShape::Heart));
+    // 720p at 24 fps, smallest file, no sound.
+    let (width, height) = VideoSettings::sized(&project, 720);
+    let small = VideoSettings { width, height, fps: 24, quality: Quality::Low, audio: false };
+    let out = m.dir.join("small.mp4");
+    export_video(&project, &shared, &out, &m.dir, &small, &|_| {}, &AtomicBool::new(false)).unwrap();
+    let text = streams(&out);
+    assert!(text.contains("h264,1280,720,24/1"), "{text}");
+    assert!(!text.contains("aac"), "no sound asked for: {text}");
+    let info = FfmpegBackend::new().unwrap().probe(&out).unwrap();
+    assert!((info.duration - 2.6).abs() < 0.15, "{}", info.duration);
+    // The best quality makes a bigger file than the smallest.
+    let best = m.dir.join("best.mp4");
+    export_video(&project, &shared, &best, &m.dir, &VideoSettings { quality: Quality::Best, ..small }, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!(std::fs::metadata(&best).unwrap().len() > std::fs::metadata(&out).unwrap().len());
+    std::fs::remove_dir_all(&m.dir).unwrap();
+}
+
+#[test]
+fn sound_only_exports_and_extracted_audio() {
+    let m = media("sound");
+    let backend = FfmpegBackend::new().unwrap();
+    let shared: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let mut project = Project::new("sound", Settings::new(Resolution::K1, Orientation::Landscape));
+    let id = project.add_clip(m.landscape.clone(), ClipKind::Video, &backend.probe(&m.landscape).unwrap(), None);
+    // The clip's sound moves to the audio track, in step with the picture.
+    let sound = project.extract_audio(id).unwrap();
+    assert!(project.clip(id).unwrap().detached && project.clip(id).unwrap().volume == 0.0);
+    let a = project.audio.iter().find(|a| a.id == sound).unwrap();
+    assert_eq!((a.start, a.src_in), (0.0, 0.0));
+    assert!(project.extract_audio(id).is_none(), "only once");
+    let a = project.audio_mut(sound).unwrap();
+    a.sound.reverb = 0.4;
+    a.sound.eq = [6.0, 0.0, 0.0, 0.0, -3.0];
+    for (format, codec) in [(AudioFormat::Wav, "pcm_s16le"), (AudioFormat::M4a, "aac")] {
+        let out = m.dir.join(format!("sound.{}", format.extension()));
+        export_audio(&project, &shared, &out, &m.dir, format, &|_| {}, &AtomicBool::new(false)).unwrap();
+        let text = streams(&out);
+        assert!(text.contains(codec), "{text}");
+        let info = FfmpegBackend::new().unwrap().probe(&out).unwrap();
+        assert!(info.has_audio && !info.has_video);
+        assert!((info.duration - 3.0).abs() < 0.15, "{}", info.duration);
+        // Not silent.
+        let mut r = shared.open_audio(&out, 1.0).unwrap();
+        let mut buf = vec![0f32; 9600];
+        let n = r.read(&mut buf);
+        assert!(buf[..n].iter().any(|v| v.abs() > 0.05));
+    }
+    std::fs::remove_dir_all(&m.dir).unwrap();
 }

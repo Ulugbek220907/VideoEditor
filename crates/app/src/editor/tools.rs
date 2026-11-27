@@ -1,0 +1,343 @@
+//! The tools for the selection. Phones show them as a row of buttons with
+//! the chosen tool's settings in a sheet above; computers show an inspector
+//! on the right: the selection's actions as small buttons, its settings as
+//! tabs.
+
+use super::{Editor, Selection, Sheet};
+use crate::browser::Pick;
+use crate::widgets::{icon_button, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::Shared;
+use editor_core::ClipKind;
+use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
+
+/// Something a tool button does right away.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Act {
+    AddMedia,
+    AddLayer,
+    AddText,
+    AddAudio,
+    Split,
+    Duplicate,
+    Copy,
+    Paste,
+    Delete,
+    Earlier,
+    Later,
+    ToLayer,
+    ToMain,
+    LayerUp,
+    LayerDown,
+    ExtractAudio,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Kind {
+    Sheet(Sheet),
+    Act(Act),
+}
+
+pub(crate) struct Tool {
+    pub icon: Icon,
+    pub label: &'static str,
+    pub kind: Kind,
+    pub enabled: bool,
+    /// Shown when the pointer rests on it (computers).
+    pub hint: &'static str,
+}
+
+fn sheet(icon: Icon, label: &'static str, s: Sheet, enabled: bool) -> Tool {
+    Tool { icon, label, kind: Kind::Sheet(s), enabled, hint: "" }
+}
+
+fn act(icon: Icon, label: &'static str, a: Act, enabled: bool, hint: &'static str) -> Tool {
+    Tool { icon, label, kind: Kind::Act(a), enabled, hint }
+}
+
+impl Editor {
+    /// The tools for the current selection, in order.
+    pub(crate) fn tool_list(&self) -> Vec<Tool> {
+        let p = &self.project;
+        let mut t = Vec::new();
+        match self.selection {
+            Selection::None => {
+                t.push(act(Icon::Plus, "Media", Act::AddMedia, true, "Add videos and photos"));
+                t.push(act(Icon::Layers, "Layer", Act::AddLayer, true, "Add a picture or video over the main track"));
+                t.push(act(Icon::Text, "Text", Act::AddText, true, "Add text at the playhead"));
+                t.push(sheet(Icon::Shape, "Shape", Sheet::AddShape, true));
+                t.push(act(Icon::Music, "Audio", Act::AddAudio, true, "Add music or sounds"));
+                t.push(act(Icon::Split, "Split", Act::Split, !p.clips.is_empty(), "Split the clip under the playhead (Ctrl+B)"));
+                if self.has_clipboard() {
+                    t.push(act(Icon::Paste, "Paste", Act::Paste, true, "Paste at the playhead (Ctrl+V)"));
+                }
+            }
+            Selection::Clip(id) | Selection::Overlay(id) => {
+                let main = matches!(self.selection, Selection::Clip(_));
+                let c = p.any_clip(id);
+                let video = c.is_some_and(|c| c.kind == ClipKind::Video);
+                let sound = c.is_some_and(|c| c.kind == ClipKind::Video && c.has_audio);
+                let detached = c.is_some_and(|c| c.detached);
+                let index = p.clip_index(id).unwrap_or(0);
+                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+                t.push(sheet(Icon::Transform, "Position", Sheet::Transform, true));
+                t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
+                t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
+                t.push(sheet(Icon::Mask, "Mask", Sheet::Mask, true));
+                t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, video));
+                t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, sound));
+                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, sound && !detached));
+                t.push(act(Icon::Extract, "Extract audio", Act::ExtractAudio, sound && !detached, "Move the clip's sound to the audio track"));
+                if main {
+                    t.push(sheet(Icon::Fit, "Fit", Sheet::Fit, true));
+                    t.push(sheet(Icon::Transition, "Transition", Sheet::Transition, index > 0));
+                }
+                t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
+                t.push(sheet(Icon::Cutout, "Remove BG", Sheet::Cutout, true));
+                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+                if main {
+                    t.push(act(Icon::Left, "Earlier", Act::Earlier, index > 0, "Swap with the clip before"));
+                    t.push(act(Icon::Right, "Later", Act::Later, index + 1 < p.clips.len(), "Swap with the clip after"));
+                    t.push(act(Icon::Layers, "To layer", Act::ToLayer, true, "Lift onto a layer above the main track"));
+                } else {
+                    t.push(act(Icon::Front, "Layer up", Act::LayerUp, true, "Move in front of the layer above"));
+                    t.push(act(Icon::Backward, "Layer down", Act::LayerDown, true, "Move behind the layer below"));
+                    t.push(act(Icon::Film, "To main track", Act::ToMain, true, "Put it into the main track"));
+                }
+                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            }
+            Selection::Text(_) => {
+                t.push(sheet(Icon::Text, "Edit", Sheet::Text, true));
+                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            }
+            Selection::Shape(_) => {
+                t.push(sheet(Icon::Shape, "Edit", Sheet::Shape, true));
+                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            }
+            Selection::Audio(_) => {
+                t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, true));
+                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
+                t.push(sheet(Icon::Fade, "Fade", Sheet::Fade, true));
+                t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, true));
+                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            }
+        }
+        t
+    }
+
+    pub(crate) fn run_act(&mut self, ctx: &egui::Context, shared: &Shared, a: Act) {
+        match a {
+            Act::AddMedia => self.open_browser(Pick::Media, shared),
+            Act::AddLayer => self.open_browser(Pick::Overlay, shared),
+            Act::AddAudio => self.open_browser(Pick::Audio, shared),
+            Act::AddText => self.add_text(),
+            Act::Split => self.split(ctx),
+            Act::Duplicate => self.duplicate_selection(ctx),
+            Act::Copy => self.copy_selection(ctx, false),
+            Act::Paste => self.paste(ctx),
+            Act::Delete => self.delete_selection(),
+            Act::ExtractAudio => self.extract_audio(ctx),
+            Act::Earlier | Act::Later => {
+                if let Selection::Clip(id) = self.selection {
+                    if let Some(i) = self.project.clip_index(id) {
+                        let to = if a == Act::Earlier { i.saturating_sub(1) } else { i + 1 };
+                        self.project.move_clip(id, to);
+                    }
+                }
+            }
+            Act::ToLayer => {
+                if let Selection::Clip(id) = self.selection {
+                    self.clip_to_new_layer(ctx, id);
+                }
+            }
+            Act::ToMain => {
+                if let Selection::Overlay(id) = self.selection {
+                    self.layer_to_main_track(ctx, id);
+                }
+            }
+            Act::LayerUp | Act::LayerDown => {
+                if let Selection::Overlay(id) = self.selection {
+                    let up = a == Act::LayerUp;
+                    if !self.project.raise_overlay(id, up) {
+                        self.say(ctx, if up { "Already on the top layer" } else { "Already on the lowest layer" });
+                    }
+                }
+            }
+        }
+    }
+
+    /// The row of tool buttons under the timeline (phones).
+    pub(crate) fn toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
+        let ctx = ui.ctx().clone();
+        let tools = self.tool_list();
+        egui::ScrollArea::horizontal().id_salt("tools").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 2.0;
+                for tool in &tools {
+                    let active = tool.kind == Kind::Sheet(self.sheet);
+                    if ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active)).clicked() {
+                        match tool.kind {
+                            Kind::Sheet(s) => self.sheet = if active { Sheet::None } else { s },
+                            Kind::Act(a) => self.run_act(&ctx, shared, a),
+                        }
+                    }
+                }
+                if self.selection != Selection::None {
+                    ui.add_space(6.0);
+                    if ui.add(egui::Button::new("Done").min_size(Vec2::new(60.0, 44.0))).clicked() {
+                        self.select(Selection::None);
+                    }
+                }
+            });
+        });
+    }
+
+    /// The inspector on the right of the desktop layout.
+    pub(crate) fn inspector(&mut self, ui: &mut Ui, shared: &Shared) {
+        let ctx = ui.ctx().clone();
+        let tools = self.tool_list();
+        egui::ScrollArea::vertical().id_salt("inspector").auto_shrink(false).show(ui, |ui| {
+            let (title, detail) = self.selection_title();
+            ui.horizontal(|ui| {
+                ui.vertical(|ui| {
+                    ui.label(egui::RichText::new(title).size(17.0).color(TEXT));
+                    if !detail.is_empty() {
+                        ui.add(egui::Label::new(egui::RichText::new(detail).size(12.0).color(DIM)).truncate());
+                    }
+                });
+                if self.selection != Selection::None {
+                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                        if icon_button(ui, Icon::Close, 30.0).on_hover_text("Deselect (Esc)").clicked() {
+                            self.select(Selection::None);
+                        }
+                    });
+                }
+            });
+            ui.add_space(4.0);
+            if self.selection == Selection::None {
+                // Things to add, then the project's settings.
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    for tool in &tools {
+                        let active = tool.kind == Kind::Sheet(self.sheet);
+                        let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active));
+                        let resp = if tool.hint.is_empty() { resp } else { resp.on_hover_text(tool.hint) };
+                        if resp.clicked() {
+                            match tool.kind {
+                                Kind::Sheet(s) => self.sheet = if active { Sheet::None } else { s },
+                                Kind::Act(a) => self.run_act(&ctx, shared, a),
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                if self.sheet == Sheet::AddShape {
+                    ui.label(egui::RichText::new(Sheet::AddShape.title()).size(15.0));
+                    self.sheet_ui(ui);
+                    ui.separator();
+                }
+                ui.label(egui::RichText::new("Video format").size(15.0));
+                self.settings_ui(ui);
+                ui.add_space(6.0);
+                let tip = "Drag media from the library onto the timeline, or drop files from your computer onto the window.\n\nClick an item on the timeline or the picture to edit it here. Drag it to move it, drag its edges to trim it.\n\nSpace plays · Ctrl+C / Ctrl+V copy and paste · Ctrl+D duplicates · Ctrl+B splits · Delete removes · Ctrl+Z undoes";
+                ui.label(egui::RichText::new(tip).color(DIM).size(12.5));
+                return;
+            }
+            // Actions as small buttons.
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                for tool in tools.iter().filter(|t| matches!(t.kind, Kind::Act(_))) {
+                    let Kind::Act(a) = tool.kind else { continue };
+                    let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon));
+                    let hint = if tool.hint.is_empty() { tool.label } else { tool.hint };
+                    if resp.on_hover_text(format!("{}\n{hint}", tool.label)).clicked() {
+                        self.run_act(&ctx, shared, a);
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            // Settings as tabs; one is always open.
+            let tabs: Vec<&Tool> = tools.iter().filter(|t| matches!(t.kind, Kind::Sheet(_)) && t.enabled).collect();
+            let open = tabs.iter().any(|t| t.kind == Kind::Sheet(self.sheet));
+            if !open {
+                if let Some(Kind::Sheet(s)) = tabs.first().map(|t| t.kind) {
+                    self.sheet = s;
+                }
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+                for tool in &tabs {
+                    let Kind::Sheet(s) = tool.kind else { continue };
+                    if tab(ui, self.sheet == s, tool.icon, tool.label).clicked() {
+                        self.sheet = s;
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            ui.separator();
+            if self.sheet != Sheet::None {
+                self.sheet_ui(ui);
+            }
+        });
+    }
+
+    /// What the inspector calls the selection, and a detail line.
+    fn selection_title(&self) -> (String, String) {
+        let p = &self.project;
+        let name = |path: &std::path::Path| crate::timeline::file_name(path);
+        match self.selection {
+            Selection::None => ("Project".into(), format!("{} · {}", p.name, crate::widgets::fmt_time(p.duration()))),
+            Selection::Clip(id) => {
+                let detail = p.clip(id).map(|c| format!("{} · {:.1} s", name(&c.path), c.duration())).unwrap_or_default();
+                ("Clip · main track".into(), detail)
+            }
+            Selection::Overlay(id) => {
+                let layer = p.overlay(id).map_or(1, |o| o.layer + 1);
+                let detail = p.overlay(id).map(|o| format!("{} · {:.1} s", name(&o.clip.path), o.clip.duration())).unwrap_or_default();
+                (format!("Clip · layer {layer}"), detail)
+            }
+            Selection::Text(id) => ("Text".into(), p.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default()),
+            Selection::Shape(id) => ("Shape".into(), p.shape(id).map(|s| format!("{} · {:.1} s", s.kind.label(), s.duration)).unwrap_or_default()),
+            Selection::Audio(id) => {
+                let detail = p.audio.iter().find(|a| a.id == id).map(|a| format!("{} · {:.1} s", name(&a.path), a.duration())).unwrap_or_default();
+                ("Sound".into(), detail)
+            }
+        }
+    }
+}
+
+/// A small square action button with an icon (its name is in the tooltip).
+fn small_action(ui: &mut Ui, icon: Icon) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+    let color = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.5) };
+    ui.painter().rect_filled(rect, 8, if resp.hovered() { RAISED.gamma_multiply(1.4) } else { RAISED });
+    icon.paint(ui.painter(), rect.center(), color);
+    resp
+}
+
+/// A tab of the inspector: icon and name, lit when open.
+fn tab(ui: &mut Ui, open: bool, icon: Icon, label: &str) -> egui::Response {
+    let font = egui::FontId::proportional(12.5);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
+    let size = Vec2::new(galley.size().x + 40.0, 30.0);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    let fill = if open { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.3) };
+    ui.painter().rect_filled(rect, 15, fill);
+    if open {
+        ui.painter().rect_stroke(rect, 15, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+    }
+    let color = if open { ACCENT } else { TEXT };
+    // Icons are drawn about 20 points wide; scale them into the tab.
+    icon.paint(ui.painter(), rect.left_center() + Vec2::new(16.0, 0.0), color);
+    ui.painter().galley(rect.left_center() + Vec2::new(30.0, -galley.size().y / 2.0), galley, color);
+    resp
+}

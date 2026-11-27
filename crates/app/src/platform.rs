@@ -231,6 +231,8 @@ fn request_media_permissions(app: &AndroidApp) -> Result<(), jni::errors::Error>
 /// A finished export, where people and other apps can find it.
 #[derive(Clone, Debug)]
 pub struct Saved {
+    /// The file's name.
+    pub name: String,
     /// Where it ended up, in words.
     pub place: String,
     /// What Open / Share hand to other apps: a content URI on Android, a
@@ -243,23 +245,13 @@ pub struct Saved {
 /// Whether finished videos can be sent to other apps from here.
 pub const CAN_SHARE: bool = cfg!(target_os = "android");
 
-/// Where an export is written while it is being made. On a phone that is
-/// the app's own storage; the finished file is then handed to the gallery
-/// by [`publish`].
-pub fn export_file(dirs: &Dirs, file_name: &str) -> PathBuf {
-    if cfg!(target_os = "android") {
-        dirs.tmp.join(file_name)
-    } else {
-        dirs.exports.join(file_name)
-    }
-}
-
 /// Makes a finished export visible: on Android it is added to the phone's
 /// gallery (camera roll or the app's album) and the working copy removed.
 #[cfg(not(target_os = "android"))]
-pub fn publish(file: &Path, _to: SaveTo) -> Result<Saved, String> {
+pub fn publish(file: &Path, _to: SaveTo, _mime: &str) -> Result<Saved, String> {
     let place = file.parent().map_or_else(String::new, |d| d.display().to_string());
-    Ok(Saved { place, target: file.display().to_string(), shareable: false })
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    Ok(Saved { name, place, target: file.display().to_string(), shareable: false })
 }
 
 /// Opens a finished video in the system's player.
@@ -413,53 +405,62 @@ mod android_media {
         Ok(java!(env, env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])))
     }
 
-    fn folder(to: SaveTo) -> String {
-        match to {
-            SaveTo::CameraRoll => "DCIM/Camera".to_owned(),
-            SaveTo::Album => format!("Movies/{}", crate::APP_NAME),
+    fn folder(to: SaveTo, sound: bool) -> String {
+        match (sound, to) {
+            (true, _) => format!("Music/{}", crate::APP_NAME),
+            (false, SaveTo::CameraRoll) => "DCIM/Camera".to_owned(),
+            (false, SaveTo::Album) => format!("Movies/{}", crate::APP_NAME),
         }
     }
 
-    fn place(to: SaveTo, folder: &str) -> String {
-        match to {
-            SaveTo::CameraRoll => format!("Gallery · Camera ({folder})"),
-            SaveTo::Album => format!("Gallery · {} album ({folder})", crate::APP_NAME),
+    fn place(to: SaveTo, folder: &str, sound: bool) -> String {
+        match (sound, to) {
+            (true, _) => format!("Music · {} ({folder})", crate::APP_NAME),
+            (false, SaveTo::CameraRoll) => format!("Gallery · Camera ({folder})"),
+            (false, SaveTo::Album) => format!("Gallery · {} album ({folder})", crate::APP_NAME),
         }
     }
 
-    pub fn publish(file: &Path, to: SaveTo) -> Result<Saved, String> {
+    pub fn publish(file: &Path, to: SaveTo, mime: &str) -> Result<Saved, String> {
         let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video.mp4".into());
-        let folder = folder(to);
+        let sound = mime.starts_with("audio/");
+        let folder = folder(to, sound);
         let result = with_env(|env, activity| {
             let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
             if sdk >= 29 {
-                let uri = insert(env, activity, file, &name, &folder)?;
-                Ok(Saved { place: place(to, &folder), target: uri, shareable: true })
+                let uri = insert(env, activity, file, &name, &folder, mime)?;
+                Ok(Saved { name: name.clone(), place: place(to, &folder, sound), target: format!("{mime} {uri}"), shareable: true })
             } else {
-                let path = copy_and_scan(env, activity, file, &name, &folder)?;
-                Ok(Saved { place: place(to, &folder), target: path, shareable: false })
+                let path = copy_and_scan(env, activity, file, &name, &folder, mime)?;
+                Ok(Saved { name: name.clone(), place: place(to, &folder, sound), target: format!("{mime} {path}"), shareable: false })
             }
         });
         let _ = std::fs::remove_file(file);
         result
     }
 
+    /// `target` is the MIME type, a space, then the URI or path.
+    fn split_target(target: &str) -> (&str, &str) {
+        target.split_once(' ').unwrap_or(("video/mp4", target))
+    }
+
     /// Adds the video to MediaStore (no permission needed for our own
     /// files), copies it in and marks it finished. Returns its content URI.
-    fn insert(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str) -> Result<String, Fail> {
+    fn insert(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str, mime: &str) -> Result<String, Fail> {
         let resolver = java!(env, env.call_method(activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[])).l()?;
         let values = java!(env, env.new_object("android/content/ContentValues", "()V", &[]));
         put_str(env, &values, "_display_name", name)?;
-        put_str(env, &values, "mime_type", "video/mp4")?;
+        put_str(env, &values, "mime_type", mime)?;
         put_str(env, &values, "relative_path", folder)?;
         put_int(env, &values, "is_pending", 1)?;
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         put_long(env, &values, "datetaken", now)?;
         let volume = env.new_string("external_primary")?;
+        let class = if mime.starts_with("audio/") { "android/provider/MediaStore$Audio$Media" } else { "android/provider/MediaStore$Video$Media" };
         let collection = java!(
             env,
             env.call_static_method(
-                "android/provider/MediaStore$Video$Media",
+                class,
                 "getContentUri",
                 "(Ljava/lang/String;)Landroid/net/Uri;",
                 &[JValue::Object(&volume)]
@@ -538,7 +539,7 @@ mod android_media {
 
     /// Android 9: copy into the shared folder and ask the media scanner to
     /// add it to the gallery.
-    fn copy_and_scan(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str) -> Result<String, Fail> {
+    fn copy_and_scan(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str, mime: &str) -> Result<String, Fail> {
         let dir = Path::new("/storage/emulated/0").join(folder);
         let dest = dir.join(name);
         std::fs::create_dir_all(&dir)
@@ -546,7 +547,7 @@ mod android_media {
             .map_err(|e| Fail::Msg(format!("Could not save to {}: {e}", dir.display())))?;
         let path = env.new_string(dest.to_string_lossy())?;
         let paths = env.new_object_array(1, "java/lang/String", &path)?;
-        let mime = env.new_string("video/mp4")?;
+        let mime = env.new_string(mime)?;
         let mimes = env.new_object_array(1, "java/lang/String", &mime)?;
         let null = JObject::null();
         java!(
@@ -563,10 +564,11 @@ mod android_media {
 
     /// Opens a published video in the phone's player / gallery.
     pub fn open(target: &str) -> Result<(), String> {
+        let (mime, target) = split_target(target);
         with_env(|env, activity| {
             let view = intent(env, "android.intent.action.VIEW")?;
             let item = uri(env, target)?;
-            let mime = env.new_string("video/mp4")?;
+            let mime = env.new_string(mime)?;
             java!(
                 env,
                 env.call_method(
@@ -584,9 +586,10 @@ mod android_media {
 
     /// Offers a published video to other apps (messengers, social apps...).
     pub fn share(target: &str) -> Result<(), String> {
+        let (mime, target) = split_target(target);
         with_env(|env, activity| {
             let send = intent(env, "android.intent.action.SEND")?;
-            let mime = env.new_string("video/mp4")?;
+            let mime = env.new_string(mime)?;
             java!(env, env.call_method(&send, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&mime)]));
             let item = uri(env, target)?;
             let key = env.new_string("android.intent.extra.STREAM")?;

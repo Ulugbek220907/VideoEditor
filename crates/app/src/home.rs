@@ -1,25 +1,77 @@
 //! Start screen: choose orientation and resolution for a new project, or
-//! reopen a saved one.
+//! reopen, rename, duplicate or delete a saved one. Computers get a desktop
+//! layout (new project on the left, a grid of projects with pictures on the
+//! right); phones a single column.
 
-use crate::widgets::{self, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::thumbs::{self, Thumbs};
+use crate::widgets::{self, icon_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
+use editor_core::media::is_image;
 use editor_core::{Orientation, Project, Resolution, Settings};
-use egui::{Sense, Stroke, StrokeKind, Ui, Vec2};
-use std::path::PathBuf;
+use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 struct Saved {
     path: PathBuf,
     name: String,
-    summary: String,
+    settings: Settings,
+    duration: f64,
+    clips: usize,
+    modified: SystemTime,
+    /// A picture for the card: the first clip's file and in point.
+    picture: Option<(PathBuf, f64)>,
+}
+
+/// A change to a saved project waiting for confirmation or a name.
+enum Pending {
+    Rename(PathBuf, String),
+    Delete(PathBuf, String),
 }
 
 pub struct Home {
     orientation: Orientation,
     resolution: Resolution,
     saved: Vec<Saved>,
-    confirm_delete: Option<PathBuf>,
+    pending: Option<Pending>,
     pub error: Option<String>,
     logo: Option<egui::TextureHandle>,
+    thumbs: Option<Thumbs>,
+    search: String,
+    /// Files chosen with "Start with media" to begin a new video with.
+    pub files: Vec<PathBuf>,
+    needs_reload: bool,
+}
+
+/// "just now", "5 minutes ago", ... or a date.
+fn ago(t: SystemTime) -> String {
+    let secs = SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs());
+    match secs {
+        0..=59 => "just now".into(),
+        60..=3599 => format!("{} min ago", secs / 60),
+        3600..=86_399 => format!("{} h ago", secs / 3600),
+        86_400..=172_799 => "yesterday".into(),
+        _ if secs < 7 * 86_400 => format!("{} days ago", secs / 86_400),
+        _ => {
+            let days = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
+            let (y, m, d) = civil(days);
+            const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+        }
+    }
+}
+
+/// Year, month and day of a count of days since 1970-01-01.
+fn civil(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 } as u32;
+    (yoe + era * 400 + i64::from(m <= 2), m, d)
 }
 
 impl Home {
@@ -28,9 +80,13 @@ impl Home {
             orientation: Orientation::Portrait,
             resolution: Resolution::K1,
             saved: Vec::new(),
-            confirm_delete: None,
+            pending: None,
             error: shared.backend.as_ref().err().cloned(),
             logo: None,
+            thumbs: None,
+            search: String::new(),
+            files: Vec::new(),
+            needs_reload: false,
         };
         home.reload(shared);
         home
@@ -47,21 +103,32 @@ impl Home {
                 continue;
             };
             let modified = e.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
-            let s = project.settings;
-            let summary = format!("{} · {} · {}", s.orientation.label(), s.resolution.label(), widgets::fmt_time(project.duration()));
-            found.push((modified, Saved { path, name: project.name, summary }));
+            let picture = project
+                .clips
+                .first()
+                .map(|c| (c.path.clone(), c.start))
+                .or_else(|| project.overlays.first().map(|o| (o.clip.path.clone(), o.clip.start)));
+            found.push(Saved {
+                path,
+                name: project.name.clone(),
+                settings: project.settings,
+                duration: project.duration(),
+                clips: project.clips.len() + project.overlays.len(),
+                modified,
+                picture,
+            });
         }
-        found.sort_by(|a, b| b.0.cmp(&a.0));
-        self.saved = found.into_iter().map(|(_, s)| s).collect();
+        found.sort_by(|a, b| b.modified.cmp(&a.modified));
+        self.saved = found;
     }
 
     /// Saves a new, empty project with the chosen shape and quality and
     /// returns its file.
     pub fn create(&mut self, shared: &Shared) -> Option<PathBuf> {
-        let name = format!("Video {}", self.saved.len() + 1);
+        let taken = |n: &str| self.saved.iter().any(|s| s.name == n);
+        let name = (1..).map(|n| format!("Video {n}")).find(|n| !taken(n)).unwrap_or_default();
         let project = Project::new(name, Settings::new(self.resolution, self.orientation));
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let path = shared.dirs.projects.join(format!("{stamp}.json"));
+        let path = new_file(shared);
         match std::fs::write(&path, project.to_json()) {
             Ok(()) => Some(path),
             Err(e) => {
@@ -71,8 +138,266 @@ impl Home {
         }
     }
 
+    fn rename(&mut self, shared: &Shared, path: &Path, name: &str) {
+        let name = name.trim();
+        if name.is_empty() {
+            return;
+        }
+        let result = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s)).and_then(|mut p| {
+            p.name = name.to_owned();
+            std::fs::write(path, p.to_json()).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            self.error = Some(format!("Could not rename it: {e}"));
+        }
+        self.reload(shared);
+    }
+
     /// Returns the project file to open, if the user chose one.
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
+        if self.thumbs.is_none() {
+            if let Ok(backend) = &shared.backend {
+                self.thumbs = Some(Thumbs::new(backend.clone(), ui.ctx().clone()));
+            }
+        }
+        if self.logo.is_none() {
+            let (w, h, rgba) = crate::logo_rgba();
+            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
+            self.logo = Some(ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR));
+        }
+        let wide = ui.available_width() >= 820.0 && ui.available_width() > ui.available_height();
+        let open = if wide { self.wide_ui(ui, shared) } else { self.narrow_ui(ui, shared) };
+        self.pending_ui(ui.ctx(), shared);
+        open
+    }
+
+    fn header(&self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            if let Some(logo) = &self.logo {
+                ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
+            }
+            ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).color(TEXT).strong());
+        });
+    }
+
+    /// Orientation, resolution and the Create button. Returns the new
+    /// project's file when created.
+    fn new_project(&mut self, ui: &mut Ui, shared: &Shared, compact: bool) -> Option<PathBuf> {
+        let mut open = None;
+        ui.heading("New video");
+        if let Some(e) = &self.error {
+            ui.colored_label(widgets::DANGER, e);
+        }
+        ui.add_space(4.0);
+        ui.colored_label(DIM, "Orientation");
+        let half = ((ui.available_width() - 8.0) / 2.0).min(256.0);
+        let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
+        ui.horizontal(|ui| {
+            for o in Orientation::ALL {
+                let caption = if o == Orientation::Portrait { "Vertical · phones" } else { "Horizontal · screens" };
+                if orientation_tile(ui, half, if compact { 108.0 } else { 132.0 }, o, caption, self.orientation == o).clicked() {
+                    self.orientation = o;
+                }
+            }
+        });
+        ui.add_space(4.0);
+        ui.colored_label(DIM, "Resolution");
+        ui.horizontal(|ui| {
+            for r in Resolution::ALL {
+                let (w, h) = Settings::new(r, self.orientation).size();
+                if resolution_tile(ui, third, r.label(), &format!("{w} × {h}"), self.resolution == r).clicked() {
+                    self.resolution = r;
+                }
+            }
+        });
+        ui.add_space(8.0);
+        if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_button(ui, "Create")).inner.clicked() {
+            open = self.create(shared);
+        }
+        open
+    }
+
+    fn wide_ui(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
+        let mut open = None;
+        let full = ui.max_rect();
+        let side_w = 360.0f32.min(full.width() * 0.34);
+        let side = Rect::from_min_max(full.min, pos2(full.left() + side_w, full.bottom()));
+        let main = Rect::from_min_max(pos2(side.right(), full.top()), full.max);
+        ui.painter().rect_filled(side, 0, PANEL);
+        ui.painter().line_segment([side.right_top(), side.right_bottom()], Stroke::new(1.0, Color32::from_black_alpha(140)));
+
+        // The new project panel on the left.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink2(vec2(22.0, 20.0))), |ui| {
+            egui::ScrollArea::vertical().id_salt("home-side").auto_shrink(false).show(ui, |ui| {
+                self.header(ui);
+                ui.add_space(18.0);
+                open = self.new_project(ui, shared, true);
+                ui.add_space(6.0);
+                #[cfg(not(target_os = "android"))]
+                if ui.add_enabled(shared.backend.is_ok(), egui::Button::new("Start with media…").min_size(vec2(ui.available_width(), 40.0))).on_hover_text("Pick videos and photos to begin a new video with").clicked() {
+                    let media = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "jpg", "jpeg", "png", "webp", "mp3", "m4a", "wav", "ogg", "flac"];
+                    if let Some(files) = rfd::FileDialog::new().set_title("Start a video with").add_filter("Videos, photos and sounds", &media).pick_files() {
+                        self.files = files;
+                    }
+                }
+                ui.add_space(6.0);
+                ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos anywhere on this window").small()));
+                ui.add_space(18.0);
+                let total: f64 = self.saved.iter().map(|s| s.duration).sum();
+                if !self.saved.is_empty() {
+                    let n = self.saved.len();
+                    ui.colored_label(DIM, format!("{n} project{} · {} of video", if n == 1 { "" } else { "s" }, widgets::fmt_time(total)));
+                }
+            });
+        });
+
+        // The projects on the right.
+        ui.scope_builder(egui::UiBuilder::new().max_rect(main.shrink2(vec2(28.0, 20.0))), |ui| {
+            ui.horizontal(|ui| {
+                ui.heading("Your projects");
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(220.0));
+                });
+            });
+            ui.add_space(10.0);
+            let needle = self.search.trim().to_lowercase();
+            let shown: Vec<usize> = (0..self.saved.len()).filter(|&i| needle.is_empty() || self.saved[i].name.to_lowercase().contains(&needle)).collect();
+            if self.saved.is_empty() {
+                ui.add_space(60.0);
+                ui.vertical_centered(|ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(80.0, 60.0), Sense::hover());
+                    ui.painter().rect_stroke(r, 10, Stroke::new(2.0, DIM), StrokeKind::Middle);
+                    Icon::Film.paint(ui.painter(), r.center(), DIM);
+                    ui.add_space(10.0);
+                    ui.label(egui::RichText::new("No projects yet").size(18.0));
+                    ui.colored_label(DIM, "Choose a shape and quality on the left and press Create, or drop videos onto this window.");
+                });
+                return;
+            }
+            if shown.is_empty() {
+                ui.colored_label(DIM, "No project matches your search.");
+                return;
+            }
+            egui::ScrollArea::vertical().id_salt("home-grid").auto_shrink(false).show(ui, |ui| {
+                let gap = 16.0;
+                let cols = ((ui.available_width() + gap) / (240.0 + gap)).floor().max(1.0);
+                let card_w = (ui.available_width() - gap * (cols - 1.0)) / cols;
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(gap, gap);
+                    for i in shown {
+                        if let Some(path) = self.card(ui, i, card_w) {
+                            open = Some(path);
+                        }
+                    }
+                });
+            });
+        });
+        open
+    }
+
+    /// One project in the grid: its picture, name and details. Returns its
+    /// file when it should open.
+    fn card(&mut self, ui: &mut Ui, i: usize, width: f32) -> Option<PathBuf> {
+        let ctx = ui.ctx().clone();
+        let pic_h = width * 9.0 / 16.0;
+        let (rect, resp) = ui.allocate_exact_size(vec2(width, pic_h + 64.0), Sense::click());
+        let s = &self.saved[i];
+        let hovered = resp.hovered();
+        ui.painter().rect_filled(rect, 12, if hovered { RAISED } else { PANEL });
+        let pic = Rect::from_min_size(rect.min, vec2(width, pic_h));
+        ui.painter().rect_filled(pic, egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, Color32::from_rgb(12, 13, 16));
+        // The video's frame shape inside the picture area, with its first picture.
+        let aspect = s.settings.aspect();
+        let frame_size = if aspect > width / pic_h { vec2(width, width / aspect) } else { vec2(pic_h * aspect, pic_h) };
+        let frame = Rect::from_center_size(pic.center(), frame_size * 0.92);
+        ui.painter().rect_filled(frame, 4, Color32::BLACK);
+        if let (Some((path, at)), Some(thumbs)) = (&s.picture, self.thumbs.as_mut()) {
+            let at = if is_image(path) { 0.0 } else { *at + 0.5 };
+            if let Some(tex) = thumbs.get(&ctx, path, at, thumbs::LARGE) {
+                widgets::rounded_image(ui.painter(), tex, frame, 4);
+            }
+        } else {
+            Icon::Film.paint(ui.painter(), frame.center(), DIM);
+        }
+        // Length badge.
+        let badge_text = widgets::fmt_time(s.duration);
+        let galley = ui.painter().layout_no_wrap(badge_text, FontId::proportional(11.0), Color32::WHITE);
+        let badge = Rect::from_min_size(pic.right_bottom() - galley.size() - vec2(16.0, 12.0), galley.size() + vec2(8.0, 4.0));
+        ui.painter().rect_filled(badge, 5, Color32::from_black_alpha(180));
+        ui.painter().galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
+        // Name and details.
+        let text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left() + 12.0, pic.bottom()), pos2(rect.right() - 40.0, rect.bottom())));
+        text.text(pos2(rect.left() + 14.0, pic.bottom() + 12.0), Align2::LEFT_TOP, &s.name, FontId::proportional(15.0), TEXT);
+        let detail = format!("{} · {} · {} clip{} · {}", s.settings.orientation.label(), s.settings.resolution.label(), s.clips, if s.clips == 1 { "" } else { "s" }, ago(s.modified));
+        text.text(pos2(rect.left() + 14.0, pic.bottom() + 36.0), Align2::LEFT_TOP, detail, FontId::proportional(12.0), DIM);
+        if hovered {
+            ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+        }
+        // The "more" button with the project's actions.
+        let more = Rect::from_center_size(pos2(rect.right() - 22.0, pic.bottom() + 32.0), vec2(32.0, 32.0));
+        let path = s.path.clone();
+        let name = s.name.clone();
+        let more_resp = ui.put(more, |ui: &mut Ui| icon_button(ui, Icon::More, 30.0)).on_hover_text("Rename, duplicate or delete");
+        let mut action = None;
+        egui::Popup::menu(&more_resp).show(|ui| {
+            if ui.button("Open").clicked() {
+                action = Some(0);
+            }
+            if ui.button("Rename…").clicked() {
+                action = Some(1);
+            }
+            if ui.button("Duplicate").clicked() {
+                action = Some(2);
+            }
+            ui.separator();
+            if ui.button("Delete…").clicked() {
+                action = Some(3);
+            }
+        });
+        resp.context_menu(|ui| {
+            if ui.button("Open").clicked() {
+                action = Some(0);
+                ui.close();
+            }
+            if ui.button("Rename…").clicked() {
+                action = Some(1);
+                ui.close();
+            }
+            if ui.button("Duplicate").clicked() {
+                action = Some(2);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Delete…").clicked() {
+                action = Some(3);
+                ui.close();
+            }
+        });
+        let open_now = (resp.clicked() && !more_resp.hovered()) || action == Some(0);
+        match action {
+            Some(1) => self.pending = Some(Pending::Rename(path.clone(), name)),
+            Some(2) => self.duplicate_at(&path),
+            Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
+            _ => {}
+        }
+        open_now.then_some(path)
+    }
+
+    /// Duplicates a project next to it.
+    fn duplicate_at(&mut self, path: &Path) {
+        let Some(dir) = path.parent() else { return };
+        let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+        let result = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s)).and_then(|mut p| {
+            p.name = format!("{} copy", p.name);
+            std::fs::write(dir.join(format!("{stamp}.json")), p.to_json()).map_err(|e| e.to_string())
+        });
+        if let Err(e) = result {
+            self.error = Some(format!("Could not duplicate it: {e}"));
+        }
+        self.needs_reload = true;
+    }
+
+    fn narrow_ui(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             // A centred column on wide screens.
@@ -84,107 +409,156 @@ impl Home {
                     ui.vertical(|ui| {
                         ui.set_width(column);
                         ui.add_space(4.0);
-                        let logo = self.logo.get_or_insert_with(|| {
-                            let (w, h, rgba) = crate::logo_rgba();
-                            let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
-                            ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR)
-                        });
-                        ui.horizontal(|ui| {
-                            ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
-                            ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).color(TEXT).strong());
-                        });
+                        self.header(ui);
                         ui.add_space(10.0);
-                        ui.heading("New video");
-                        if let Some(e) = &self.error {
-                            ui.colored_label(widgets::DANGER, e);
-                        }
-                        ui.add_space(4.0);
-
-                        ui.colored_label(DIM, "Orientation");
-                        let half = ((ui.available_width() - 8.0) / 2.0).min(256.0);
-                        let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
-                        ui.horizontal(|ui| {
-                            for o in Orientation::ALL {
-                                let caption = if o == Orientation::Portrait { "Vertical" } else { "Horizontal" };
-                                if orientation_tile(ui, half, o, caption, self.orientation == o).clicked() {
-                                    self.orientation = o;
-                                }
-                            }
-                        });
-
-                        ui.add_space(4.0);
-                        ui.colored_label(DIM, "Resolution");
-                        ui.horizontal(|ui| {
-                            for r in Resolution::ALL {
-                                let (w, h) = Settings::new(r, self.orientation).size();
-                                if resolution_tile(ui, third, r.label(), &format!("{w} × {h}"), self.resolution == r).clicked() {
-                                    self.resolution = r;
-                                }
-                            }
-                        });
-
-                        ui.add_space(8.0);
-                        if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_button(ui, "Create")).inner.clicked() {
-                            open = self.create(shared);
+                        if let Some(p) = self.new_project(ui, shared, false) {
+                            open = Some(p);
                         }
                         if !cfg!(target_os = "android") {
                             ui.add_space(2.0);
                             ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos here to start").small()));
                         }
-
                         if !self.saved.is_empty() {
                             ui.add_space(20.0);
                             ui.heading("Your videos");
                         }
-                        let mut deleted = false;
-                        for s in &self.saved {
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 60.0), Sense::click());
-                            ui.painter().rect_filled(rect, 12, if resp.hovered() { RAISED } else { PANEL });
-                            ui.painter().text(rect.left_center() + Vec2::new(16.0, -9.0), egui::Align2::LEFT_CENTER, &s.name, egui::FontId::proportional(16.0), TEXT);
-                            ui.painter().text(rect.left_center() + Vec2::new(16.0, 11.0), egui::Align2::LEFT_CENTER, &s.summary, egui::FontId::proportional(12.5), DIM);
-                            // The delete button sits on top of the row.
-                            let confirming = self.confirm_delete.as_ref() == Some(&s.path);
-                            let label = if confirming { "Really delete?" } else { "Delete" };
-                            let size = Vec2::new(if confirming { 128.0 } else { 76.0 }, 36.0);
-                            let del_rect = egui::Rect::from_center_size(rect.right_center() - Vec2::new(size.x / 2.0 + 12.0, 0.0), size);
-                            let color = if confirming { widgets::DANGER } else { DIM };
-                            let del = ui.put(del_rect, egui::Button::new(egui::RichText::new(label).color(color).size(13.0)).fill(RAISED));
-                            if del.clicked() {
-                                if confirming {
-                                    let _ = std::fs::remove_file(&s.path);
-                                    self.confirm_delete = None;
-                                    deleted = true;
-                                } else {
-                                    self.confirm_delete = Some(s.path.clone());
-                                }
-                            } else if resp.clicked() {
-                                open = Some(s.path.clone());
+                        for i in 0..self.saved.len() {
+                            if let Some(p) = self.row(ui, i) {
+                                open = Some(p);
                             }
-                        }
-                        if deleted {
-                            self.reload(shared);
                         }
                     });
                 });
             });
         });
+        let _ = shared;
         open
     }
+
+    /// One project in the phone list: picture, name, details and a menu.
+    fn row(&mut self, ui: &mut Ui, i: usize) -> Option<PathBuf> {
+        let ctx = ui.ctx().clone();
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::click());
+        let s = &self.saved[i];
+        ui.painter().rect_filled(rect, 12, if resp.hovered() { RAISED } else { PANEL });
+        let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(56.0, 56.0));
+        ui.painter().rect_filled(pic, 8, Color32::BLACK);
+        if let (Some((path, at)), Some(thumbs)) = (&s.picture, self.thumbs.as_mut()) {
+            let at = if is_image(path) { 0.0 } else { *at + 0.5 };
+            if let Some(tex) = thumbs.get(&ctx, path, at, thumbs::SMALL) {
+                widgets::rounded_image(ui.painter(), tex, pic, 8);
+            }
+        } else {
+            Icon::Film.paint(ui.painter(), pic.center(), DIM);
+        }
+        let text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(pic.right() + 8.0, rect.top()), pos2(rect.right() - 48.0, rect.bottom())));
+        text.text(pos2(pic.right() + 12.0, rect.center().y - 10.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), TEXT);
+        let detail = format!("{} · {} · {} · {}", s.settings.orientation.label(), s.settings.resolution.label(), widgets::fmt_time(s.duration), ago(s.modified));
+        text.text(pos2(pic.right() + 12.0, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.5), DIM);
+        let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(40.0, 40.0));
+        let (path, name) = (s.path.clone(), s.name.clone());
+        let more_resp = ui.put(more, |ui: &mut Ui| icon_button(ui, Icon::More, 40.0));
+        let mut action = None;
+        egui::Popup::menu(&more_resp).show(|ui| {
+            if ui.button("Rename…").clicked() {
+                action = Some(1);
+            }
+            if ui.button("Duplicate").clicked() {
+                action = Some(2);
+            }
+            if ui.button("Delete…").clicked() {
+                action = Some(3);
+            }
+        });
+        match action {
+            Some(1) => self.pending = Some(Pending::Rename(path.clone(), name)),
+            Some(2) => self.duplicate_at(&path),
+            Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
+            _ => {}
+        }
+        (resp.clicked() && !more_resp.hovered()).then_some(path)
+    }
+
+    /// The rename and delete windows.
+    fn pending_ui(&mut self, ctx: &egui::Context, shared: &Shared) {
+        if std::mem::take(&mut self.needs_reload) {
+            self.reload(shared);
+        }
+        let Some(pending) = &mut self.pending else { return };
+        let mut done = None;
+        egui::Modal::new(egui::Id::unique("home-pending")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
+            ui.set_width(340.0f32.min(ctx.content_rect().width() - 48.0));
+            match pending {
+                Pending::Rename(_, name) => {
+                    ui.heading("Rename");
+                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
+                    if !edit.has_focus() && !edit.lost_focus() {
+                        edit.request_focus();
+                    }
+                    if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                        done = Some(true);
+                    }
+                }
+                Pending::Delete(_, name) => {
+                    ui.heading("Delete this project?");
+                    ui.label(format!("\"{name}\" will be gone. Your video files stay where they are."));
+                }
+            }
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let label = if matches!(pending, Pending::Delete(..)) { "Delete" } else { "Rename" };
+                    if widgets::primary_button(ui, label).clicked() {
+                        done = Some(true);
+                    }
+                });
+            });
+        });
+        match done {
+            Some(true) => match self.pending.take() {
+                Some(Pending::Rename(path, name)) => self.rename(shared, &path, &name),
+                Some(Pending::Delete(path, _)) => {
+                    let _ = std::fs::remove_file(&path);
+                    self.reload(shared);
+                }
+                None => {}
+            },
+            Some(false) => self.pending = None,
+            None => {}
+        }
+    }
+}
+
+/// A free file name for a new project.
+fn new_file(shared: &Shared) -> PathBuf {
+    let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    let mut path = shared.dirs.projects.join(format!("{stamp}.json"));
+    let mut n = 1;
+    while path.exists() {
+        path = shared.dirs.projects.join(format!("{stamp}-{n}.json"));
+        n += 1;
+    }
+    path
 }
 
 fn tile(ui: &mut Ui, size: Vec2, selected: bool) -> (egui::Rect, egui::Response) {
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    ui.painter().rect(rect, 14, if selected { ACCENT.gamma_multiply(0.18) } else { PANEL }, Stroke::new(2.0, if selected { ACCENT } else { RAISED }), StrokeKind::Inside);
+    let fill = if selected { ACCENT.gamma_multiply(0.18) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.25) };
+    ui.painter().rect(rect, 14, fill, Stroke::new(2.0, if selected { ACCENT } else { RAISED }), StrokeKind::Inside);
     (rect, resp)
 }
 
-fn orientation_tile(ui: &mut Ui, width: f32, o: Orientation, caption: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = tile(ui, Vec2::new(width, 132.0), selected);
-    let shape = if o == Orientation::Portrait { Vec2::new(31.5, 56.0) } else { Vec2::new(72.0, 40.5) };
+fn orientation_tile(ui: &mut Ui, width: f32, height: f32, o: Orientation, caption: &str, selected: bool) -> egui::Response {
+    let (rect, resp) = tile(ui, Vec2::new(width, height), selected);
+    let k = height / 132.0;
+    let shape = if o == Orientation::Portrait { Vec2::new(31.5, 56.0) } else { Vec2::new(72.0, 40.5) } * k;
     let color = if selected { ACCENT } else { DIM };
-    ui.painter().rect_stroke(egui::Rect::from_center_size(rect.center() - Vec2::new(0.0, 20.0), shape), 5, Stroke::new(2.5, color), StrokeKind::Middle);
+    ui.painter().rect_stroke(egui::Rect::from_center_size(rect.center() - Vec2::new(0.0, 20.0 * k), shape), 5, Stroke::new(2.5, color), StrokeKind::Middle);
     ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 30.0), egui::Align2::CENTER_CENTER, o.label(), egui::FontId::proportional(18.0), TEXT);
-    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, caption, egui::FontId::proportional(12.0), DIM);
+    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, caption, egui::FontId::proportional(11.5), DIM);
     resp
 }
 
@@ -193,4 +567,19 @@ fn resolution_tile(ui: &mut Ui, width: f32, label: &str, pixels: &str, selected:
     ui.painter().text(rect.center() - Vec2::new(0.0, 9.0), egui::Align2::CENTER_CENTER, label, egui::FontId::proportional(20.0), TEXT);
     ui.painter().text(rect.center() + Vec2::new(0.0, 14.0), egui::Align2::CENTER_CENTER, pixels, egui::FontId::proportional(11.5), DIM);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(civil(0), (1970, 1, 1));
+        assert_eq!(civil(20_419), (2025, 11, 27));
+        assert_eq!(civil(11_016), (2000, 2, 29));
+        assert_eq!(ago(SystemTime::now()), "just now");
+        let week = SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        assert_eq!(ago(week), "3 days ago");
+    }
 }
