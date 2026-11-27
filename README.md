@@ -3,8 +3,11 @@
 A small, touch-first video editor written entirely in Rust. Android first; the
 same code also runs as a desktop window.
 
-It is deliberately much simpler than a full editor: one video track, text on
-top, music underneath.
+It is deliberately much simpler than a full editor: a main video track,
+layers, text and shapes on top, sounds underneath. Phones and computers run
+the same code and get the same features; the layout adapts (a phone layout
+for tall windows, a desktop layout with menus, a media library and an
+inspector for wide ones).
 
 ## What it does
 
@@ -24,7 +27,13 @@ top, music underneath.
   its layer is taken gets a new layer just above. "To layer" / "To main
   track", "Layer up" / "Layer down", or (on a computer) drag clips between
   the rows. The picker adds into the main track or onto a new layer.
-- **Desktop timeline** (landscape windows): time runs from the left edge and
+- **Desktop layout** (landscape windows): a start screen with the projects
+  as a grid of thumbnails (search, rename, duplicate, delete), and in the
+  editor a menu bar (File, Edit, Insert, View, Help), a media library on the
+  left (media, audio, text, shapes and filters tabs; drag anything from it
+  onto the timeline), and an inspector on the right with the
+  selected item's actions and settings as tabs
+- **Desktop timeline**: time runs from the left edge and
   the playhead moves across it, with named rows for texts, layers, the main
   track and sounds. Click to select, drag to move (also between rows), drag
   edges to trim; click or drag the ruler to move the playhead; the wheel
@@ -60,16 +69,45 @@ top, music underneath.
   the centre with one tap
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
   highlights, shadows
-- **Filters**: mono, sepia, warm, cool, vivid, faded
+- **Filters**: 21 looks in four groups, shown as live previews of the clip:
+  *Basic* (mono, sepia, warm, cool, vivid, faded), *Film* (film, vintage,
+  retro, matte, bleach), *Cinema* (cinematic, moody, dramatic, noir) and
+  *Mood* (golden, summer, pastel, arctic, sunset, neon). A strength slider
+  blends each one in, and "Apply to all clips" copies it everywhere
+- **My looks**: save the current filter, its strength and the colour
+  adjustments under a name, then put that look on any clip with one tap
+  (long press or right click one to delete it). Looks are kept between
+  projects
+- **Shapes**: rectangle, rounded box, circle, triangle, star, heart, arrow
+  and line, filled or as an outline, with colour, size, rotation, opacity and
+  timing. Drag, resize and turn them on the preview like texts; they sit on
+  the timeline with the texts
+- **Masks**: show a clip only inside a circle, box, rounded box, heart, star,
+  one side of a line (split screens) or a band, with soft edges and invert.
+  Drag the mask on the preview to place it
 - **Transitions** between clips: fade, dip to black, slide, wipe. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
 - **Text**: type, drag it on the preview, size, colour, background box, timing
-- **Audio**: clip volume / mute, background music with volume, fades, split.
-  The preview plays the sound, in step with the picture
+- **Audio**: clip volume / mute, music and sounds on their own rows, split,
+  speed (0.25x to 4x). The preview plays the sound, in step with the picture
+  - **Extract audio** from a video clip: its sound becomes a sound item of
+    its own (and the clip goes quiet), to move, cut or treat separately
+  - **Waveforms** on the timeline and behind the volume curve
+  - **Volume curve**: tap the graph to add points, drag them to shape the
+    loudness over time, double tap to remove; fade in, fade out and "dip in
+    the middle" (for voice overs) presets; normalize
+  - **Sound effects**: a 5-band equaliser you drag on a frequency graph
+    (presets: bass boost, clear voice, bright, warm, lo-fi), voice effects
+    (telephone, radio, megaphone, underwater, robot), echo and reverb. All of
+    it is heard in the preview and in the export
 - **Undo / redo**, projects saved automatically
-- **Export**: MP4, H.264 + AAC, 30 fps. On Android the video goes straight
-  into the phone's gallery (the camera roll, or an album of the app's own),
-  with Open and Share buttons when it is done
+- **Export settings**: the file's name; video (MP4, H.264 + AAC) or sound
+  only (M4A or WAV); resolution 720p, 1080p, 2K or 4K; 24, 25, 30, 50 or 60
+  fps; quality (smaller file, standard, high, best); with or without sound;
+  and where it goes, with the expected file size. On Android videos go
+  straight into the phone's gallery (the camera roll, or an album of the
+  app's own) and sounds into Music, with Open and Share buttons when done;
+  on a computer into the folder you choose, with Open and Show folder
 
 | Setting | 16:9 | 9:16 |
 | --- | --- | --- |
@@ -116,8 +154,11 @@ Keyboard: Space plays / pauses; Ctrl+C, Ctrl+X, Ctrl+V copy, cut and paste
 the selected item (pasted at the playhead); Ctrl+D duplicates it; Ctrl+B (or
 S) splits at the playhead; Delete / Backspace removes; Ctrl+Z and Ctrl+Shift+Z
 (or Ctrl+Y) undo / redo; Left / Right step one frame (with Shift, a second),
-Up / Down jump between cuts, Home / End go to the start / end. Ctrl + wheel
-zooms the timeline, the mouse wheel scrolls it.
+Up / Down jump between cuts, Home / End go to the start / end; Ctrl+I imports
+media, Ctrl+E exports, Ctrl+T adds text; Ctrl+= / Ctrl+- zoom the timeline
+and Ctrl+0 fits it; G toggles the grid, M the magnet. Ctrl + wheel zooms the
+timeline, the mouse wheel scrolls it. *Help → Keyboard shortcuts* lists them
+all.
 
 On Windows the window is drawn with Direct3D 12 / Vulkan (wgpu) and falls back
 to OpenGL by itself when those are missing; `EDITOR_RENDERER=glow` or `=wgpu`
@@ -152,7 +193,8 @@ cargo apk run --release --lib        # build, install and start on a connected p
 
 Requires Android 9 (API 28) or newer, arm64. Exports are added to the
 gallery through MediaStore: `DCIM/Camera` (the camera roll) by default, or
-`Movies/Video Editor`, chosen in the export dialog. CI builds the APK on every
+`Movies/Video Editor`, chosen in the export dialog; sound-only exports go to
+`Music/Video Editor`. CI builds the APK on every
 push (see the workflow's artifacts).
 
 The app name (`APP_NAME` in `crates/app/src/lib.rs`) and the Android package id
@@ -172,6 +214,8 @@ export every resolution / orientation combination, then check the result.
 - The preview's sound goes to the system's default output device; without
   one, the preview plays silently.
 - Speed changes shift the pitch of the clip's sound.
+- Voice effects, echo and reverb are simple built-in effects, not studio
+  quality processing.
 - The Android media backend compiles and packages, but has not been run on a
   device yet. Expect device-specific codec issues to shake out there first
   (4K encoding in particular depends on the phone).

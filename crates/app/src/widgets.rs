@@ -172,6 +172,19 @@ pub enum Icon {
     Warning,
     /// A strip of film: the main track.
     Film,
+    /// A square and a circle: shapes.
+    Shape,
+    Paste,
+    /// A copy of something kept aside.
+    Clipboard,
+    /// A picture with a round window: masks.
+    Mask,
+    /// Sliders of an equaliser.
+    Equaliser,
+    /// A sound wave leaving a film strip: extract audio.
+    Extract,
+    /// Three dots: more actions.
+    More,
 }
 
 impl Icon {
@@ -351,6 +364,46 @@ impl Icon {
             }
             Icon::Play => {
                 p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));
+            }
+            Icon::Shape => {
+                p.rect_stroke(egui::Rect::from_min_max(v(-9.0, -9.0), v(2.0, 2.0)), 1, s, StrokeKind::Middle);
+                p.circle_filled(v(4.0, 4.0), 5.5, color);
+            }
+            Icon::Paste => {
+                rect(-7.0, -6.0, 7.0, 9.0);
+                p.rect_filled(egui::Rect::from_min_max(v(-3.5, -9.0), v(3.5, -5.0)), 1, color);
+                line((-3.5, 0.0), (3.5, 0.0));
+                line((-3.5, 4.0), (3.5, 4.0));
+            }
+            Icon::Clipboard => {
+                rect(-6.0, -8.0, 6.0, 8.0);
+                line((-3.0, -3.0), (3.0, -3.0));
+                line((-3.0, 1.0), (3.0, 1.0));
+                line((-3.0, 5.0), (1.0, 5.0));
+            }
+            Icon::Mask => {
+                rect(-9.0, -8.0, 9.0, 8.0);
+                p.circle_filled(c, 5.0, color);
+            }
+            Icon::Equaliser => {
+                for (x, top, knob) in [(-6.0, -8.0, 2.0), (0.0, -8.0, -4.0), (6.0, -8.0, 4.0)] {
+                    line((x, top), (x, 8.0));
+                    p.rect_filled(egui::Rect::from_center_size(v(x, knob), Vec2::new(6.0, 3.0)), 1, color);
+                }
+            }
+            Icon::Extract => {
+                // A film frame with a wave coming out of it.
+                rect(-9.0, -7.0, -1.0, 7.0);
+                let wave: Vec<egui::Pos2> = (0..=12).map(|k| {
+                    let x = 1.0 + k as f32 * 0.7;
+                    v(x, (k as f32 * 1.1).sin() * 4.0)
+                }).collect();
+                p.add(egui::Shape::line(wave, s));
+            }
+            Icon::More => {
+                for x in [-6.0, 0.0, 6.0] {
+                    p.circle_filled(v(x, 0.0), 2.0, color);
+                }
             }
             Icon::Pause => {
                 p.rect_filled(egui::Rect::from_min_max(v(-7.0, -9.0), v(-2.0, 9.0)), 1, color);

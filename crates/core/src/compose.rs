@@ -4,7 +4,8 @@
 //! so what you see while editing is what gets written.
 
 use crate::media::Frame;
-use crate::model::{Adjust, Clip, Filter, Fit, Project, TextOverlay, TransitionKind};
+use crate::look::Grade;
+use crate::model::{Clip, Fit, Project, ShapeItem, TextOverlay, TransitionKind};
 use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont};
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ impl Compositor {
             let c = &project.clips[i];
             (c.start + (t_video - spans[i].start) * c.speed).clamp(c.start, c.end)
         };
+        // Film grain moves 24 times a second.
+        let seed = (t * 24.0).max(0.0) as u32;
         match spans.iter().rposition(|s| t_video >= s.start && t_video < s.end) {
             None => clear(out),
             Some(i) => {
@@ -61,12 +64,12 @@ impl Compositor {
                     resize(&mut self.a, out.width, out.height);
                     resize(&mut self.b, out.width, out.height);
                     let (prev, cur) = (&project.clips[i - 1], &project.clips[i]);
-                    draw_clip(provider.frame(prev, src_time(i - 1)).as_deref(), prev, &mut self.a);
-                    draw_clip(provider.frame(cur, src_time(i)).as_deref(), cur, &mut self.b);
+                    draw_clip(provider.frame(prev, src_time(i - 1)).as_deref(), prev, &mut self.a, seed);
+                    draw_clip(provider.frame(cur, src_time(i)).as_deref(), cur, &mut self.b, seed);
                     blend(cur.transition.kind, p, &self.a, &self.b, out);
                 } else {
                     let clip = &project.clips[i];
-                    draw_clip(provider.frame(clip, src_time(i)).as_deref(), clip, out);
+                    draw_clip(provider.frame(clip, src_time(i)).as_deref(), clip, out, seed);
                 }
             }
         }
@@ -75,8 +78,13 @@ impl Compositor {
             if t >= overlay.start && t < overlay.start + clip.duration() {
                 let src_time = (clip.start + (t - overlay.start) * clip.speed).clamp(clip.start, clip.end);
                 if let Some(frame) = provider.frame(clip, src_time) {
-                    draw_overlay(&frame, clip, out);
+                    draw_overlay(&frame, clip, out, seed);
                 }
+            }
+        }
+        for shape in &project.shapes {
+            if t >= shape.start && t < shape.start + shape.duration {
+                draw_shape(shape, out);
             }
         }
         for text in &project.texts {
@@ -203,89 +211,6 @@ fn fill_rect(out: &mut Frame, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3]
         for x in x0..x1 {
             blend_pixel(out, x, y, color, alpha);
         }
-    }
-}
-
-/// An affine colour transform: three rows of `[r, g, b, offset]`, with the
-/// offset in 0..255 units.
-type Affine = [[f32; 4]; 3];
-
-const IDENTITY: Affine = [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0], [0.0, 0.0, 1.0, 0.0]];
-
-/// Saturation `s`, then contrast `c` around mid grey, then per channel gain,
-/// then a constant lift.
-fn affine(s: f32, c: f32, gain: [f32; 3], lift: f32) -> Affine {
-    const LUMA: [f32; 3] = [0.2126, 0.7152, 0.0722];
-    let mut m = [[0f32; 4]; 3];
-    for (i, row) in m.iter_mut().enumerate() {
-        for j in 0..3 {
-            row[j] = (LUMA[j] * (1.0 - s) + if i == j { s } else { 0.0 }) * c * gain[i];
-        }
-        row[3] = 128.0 * (1.0 - c) * gain[i] + lift;
-    }
-    m
-}
-
-fn filter_affine(filter: Filter) -> Affine {
-    match filter {
-        Filter::None => IDENTITY,
-        Filter::Mono => affine(0.0, 1.05, [1.0; 3], 0.0),
-        Filter::Sepia => [[0.393, 0.769, 0.189, 0.0], [0.349, 0.686, 0.168, 0.0], [0.272, 0.534, 0.131, 0.0]],
-        Filter::Warm => affine(1.05, 1.0, [1.10, 1.0, 0.86], 0.0),
-        Filter::Cool => affine(1.0, 1.0, [0.88, 1.0, 1.12], 0.0),
-        Filter::Vivid => affine(1.45, 1.1, [1.0; 3], 0.0),
-        Filter::Faded => affine(0.7, 0.8, [1.0; 3], 14.0),
-    }
-}
-
-/// The colour treatment of a clip: its filter and grading folded into one
-/// matrix (8.8 fixed point), plus a tone curve for highlights / shadows.
-struct Grade {
-    matrix: Option<[[i32; 4]; 3]>,
-    curve: Option<Box<[u8; 256]>>,
-}
-
-impl Grade {
-    fn new(filter: Filter, a: &Adjust) -> Self {
-        let f = filter_affine(filter);
-        let gain = [1.0 + 0.18 * a.warmth + 0.06 * a.tint, 1.0 - 0.12 * a.tint, 1.0 - 0.18 * a.warmth + 0.06 * a.tint];
-        let g = affine(1.0 + a.saturation, 1.0 + 0.5 * a.contrast, gain, a.brightness * 64.0);
-        // Grading is applied after the filter: m = g * f.
-        let mut m = [[0f32; 4]; 3];
-        for i in 0..3 {
-            for j in 0..4 {
-                m[i][j] = (0..3).map(|k| g[i][k] * f[k][j]).sum::<f32>() + if j == 3 { g[i][3] } else { 0.0 };
-            }
-        }
-        let matrix = (m != IDENTITY).then(|| {
-            m.map(|row| [0, 1, 2, 3].map(|j| (row[j] * 256.0).round() as i32))
-        });
-        let curve = (a.highlights != 0.0 || a.shadows != 0.0).then(|| {
-            let mut lut = Box::new([0u8; 256]);
-            for (i, o) in lut.iter_mut().enumerate() {
-                let v = i as f32 / 255.0;
-                // Bumps centred on the dark and the bright third of the range.
-                let v = v + a.shadows * 1.2 * v * (1.0 - v) * (1.0 - v) + a.highlights * 1.2 * v * v * (1.0 - v);
-                *o = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
-            lut
-        });
-        Grade { matrix, curve }
-    }
-
-    #[inline]
-    fn apply(&self, p: [u32; 3]) -> [u8; 3] {
-        let mut out = [p[0] as u8, p[1] as u8, p[2] as u8];
-        if let Some(m) = &self.matrix {
-            for i in 0..3 {
-                let v = m[i][0] * p[0] as i32 + m[i][1] * p[1] as i32 + m[i][2] * p[2] as i32 + m[i][3];
-                out[i] = (v >> 8).clamp(0, 255) as u8;
-            }
-        }
-        if let Some(lut) = &self.curve {
-            out = out.map(|v| lut[v as usize]);
-        }
-        out
     }
 }
 
@@ -442,14 +367,79 @@ fn blurred(src: &Frame) -> Frame {
     out
 }
 
-/// Draws a clip's picture into `dst` with its fit mode and colour filter.
-fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
+/// How a clip's picture is painted at each of its pixels: the colour
+/// treatment, plus opacity, background removal and the mask.
+struct Paint<'a> {
+    grade: Grade,
+    /// 0..=256.
+    opacity: u32,
+    key: Option<&'a crate::model::ChromaKey>,
+    mask: Option<&'a crate::model::Mask>,
+    /// Size of the source picture, for the mask and the vignette.
+    sw: f32,
+    sh: f32,
+}
+
+impl<'a> Paint<'a> {
+    fn new(clip: &'a Clip, src: &Frame, seed: u32) -> Self {
+        Paint {
+            grade: Grade::new(clip.filter, clip.filter_strength, &clip.adjust, seed),
+            opacity: (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32,
+            key: clip.key.as_ref(),
+            mask: clip.mask.as_ref(),
+            sw: src.width as f32,
+            sh: src.height as f32,
+        }
+    }
+
+    /// Colour of the source pixel `raw` found at source position `(sx, sy)`
+    /// (pixel centres at whole numbers), and how much of it shows (0..=256).
+    #[inline]
+    fn pixel(&self, raw: [u32; 3], sx: f32, sy: f32) -> ([u8; 3], u32) {
+        let c = if self.grade.spatial() { self.grade.apply_at(raw, sx, sy, self.sw, self.sh) } else { self.grade.apply(raw) };
+        let mut a = self.opacity;
+        if let Some(key) = self.key {
+            a = (a * key_alpha(key, raw)) >> 8;
+        }
+        if let Some(mask) = self.mask {
+            if a > 0 {
+                a = (a as f32 * mask.coverage(sx + 0.5, sy + 0.5, self.sw, self.sh)) as u32;
+            }
+        }
+        (c, a)
+    }
+
+    /// The opacity alone (for the blurred background).
+    #[inline]
+    fn fade(&self, p: [u8; 3]) -> [u8; 3] {
+        if self.opacity >= 256 {
+            p
+        } else {
+            p.map(|c| ((c as u32 * self.opacity) >> 8) as u8)
+        }
+    }
+}
+
+/// `c` shown at `a` (0..=256) over black.
+#[inline]
+fn over_black(c: [u8; 3], a: u32) -> [u8; 3] {
+    if a >= 256 {
+        c
+    } else {
+        c.map(|v| ((v as u32 * a) >> 8) as u8)
+    }
+}
+
+/// Draws a clip's picture into `dst` with its fit mode, colour treatment,
+/// opacity, background removal and mask; the main track has only black
+/// behind it.
+fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
     let Some(src) = src.filter(|s| s.width > 0 && s.height > 0) else {
         clear(dst);
         return;
     };
     if !clip.xform.is_identity() {
-        return draw_clip_transformed(src, clip, dst);
+        return draw_clip_transformed(src, clip, dst, seed);
     }
     let (w, h) = (dst.width, dst.height);
     let fit = (w as f64 / src.width as f64).min(h as f64 / src.height as f64);
@@ -459,14 +449,14 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
     let ys = axis(h, src.height, scale);
     let covers = xs.range.len() == w as usize && ys.range.len() == h as usize;
 
-    let bg = (clip.fit == Fit::Blur && !covers).then(|| blurred(src));
+    // A masked picture shows black around it, not its blurred copy.
+    let bg = (clip.fit == Fit::Blur && !covers && clip.mask.is_none()).then(|| blurred(src));
     let bg_axes = bg.as_ref().map(|b| {
         let s = (w as f64 / b.width as f64).max(h as f64 / b.height as f64);
         (axis(w, b.width, s), axis(h, b.height, s))
     });
 
-    let grade = Grade::new(clip.filter, &clip.adjust);
-    let see_through = SeeThrough::new(clip);
+    let look = Paint::new(clip, src, seed);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let in_y = ys.range.contains(&y);
@@ -481,7 +471,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
                             continue;
                         }
                         let p = sample(&bg.data, bstride, bx.taps[x - bx.range.start], ty);
-                        let p = see_through.fade(grade.apply(p));
+                        let p = look.fade(look.grade.apply(p));
                         px.copy_from_slice(&[p[0], p[1], p[2], 255]);
                     }
                 }
@@ -496,10 +486,12 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
         }
         if in_y {
             let ty = ys.taps[y - ys.range.start];
+            let sy = ty.0 as f32 + ty.2 as f32 / 256.0;
             let out = &mut row[xs.range.start * 4..xs.range.end * 4];
             for (px, tx) in out.chunks_exact_mut(4).zip(&xs.taps) {
                 let raw = sample(&src.data, stride, *tx, ty);
-                let p = see_through.apply(raw, grade.apply(raw));
+                let (c, a) = look.pixel(raw, tx.0 as f32 + tx.2 as f32 / 256.0, sy);
+                let p = over_black(c, a);
                 px.copy_from_slice(&[p[0], p[1], p[2], 255]);
             }
         }
@@ -508,7 +500,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame) {
 
 /// The general path for a moved, scaled, rotated or mirrored clip: every
 /// output pixel is mapped back into the source picture.
-fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
+fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
     let (w, h) = (dst.width, dst.height);
     let (sw, sh) = (src.width as f32, src.height as f32);
     let p = placement(clip, sw, sh, w as f32, h as f32);
@@ -516,13 +508,12 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
     let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
     let (max_x, max_y) = (sw - 1.0, sh - 1.0);
 
-    let bg = (clip.fit == Fit::Blur).then(|| blurred(src));
+    let bg = (clip.fit == Fit::Blur && clip.mask.is_none()).then(|| blurred(src));
     let bg_axes = bg.as_ref().map(|b| {
         let s = (w as f64 / b.width as f64).max(h as f64 / b.height as f64);
         (axis(w, b.width, s), axis(h, b.height, s))
     });
-    let grade = Grade::new(clip.filter, &clip.adjust);
-    let see_through = SeeThrough::new(clip);
+    let look = Paint::new(clip, src, seed);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let dy = y as f32 + 0.5 - p.cy;
@@ -536,48 +527,17 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame) {
                 let tx = (x0 as u32, (x0 + 1.0).min(max_x) as u32, ((sx - x0) * 256.0) as u32);
                 let ty = (y0 as u32, (y0 + 1.0).min(max_y) as u32, ((sy - y0) * 256.0) as u32);
                 let raw = sample(&src.data, stride, tx, ty);
-                see_through.apply(raw, grade.apply(raw))
+                let (c, a) = look.pixel(raw, sx, sy);
+                over_black(c, a)
             } else if let (Some(bg), Some((bx, by))) = (&bg, &bg_axes) {
                 let t = sample(&bg.data, bg.width as usize * 4, bx.taps[x - bx.range.start], by.taps[y - by.range.start]);
-                see_through.fade(grade.apply(t))
+                look.fade(look.grade.apply(t))
             } else {
                 [0, 0, 0]
             };
             px.copy_from_slice(&[rgb[0], rgb[1], rgb[2], 255]);
         }
     });
-}
-
-/// Opacity and background removal for a main track clip, which has only
-/// black behind it.
-struct SeeThrough<'a> {
-    /// 0..=256.
-    opacity: u32,
-    key: Option<&'a crate::model::ChromaKey>,
-}
-
-impl<'a> SeeThrough<'a> {
-    fn new(clip: &'a Clip) -> Self {
-        SeeThrough { opacity: (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32, key: clip.key.as_ref() }
-    }
-
-    /// The opacity alone (for the blurred background).
-    #[inline]
-    fn fade(&self, p: [u8; 3]) -> [u8; 3] {
-        if self.opacity >= 256 {
-            p
-        } else {
-            p.map(|c| ((c as u32 * self.opacity) >> 8) as u8)
-        }
-    }
-
-    /// The picture's pixel `p`, graded from source pixel `raw`.
-    #[inline]
-    fn apply(&self, raw: [u32; 3], p: [u8; 3]) -> [u8; 3] {
-        let Some(key) = self.key else { return self.fade(p) };
-        let a = (self.opacity * key_alpha(key, raw)) >> 8;
-        p.map(|c| ((c as u32 * a) >> 8) as u8)
-    }
 }
 
 /// How visible a pixel is after background removal, 0..=256.
@@ -589,7 +549,7 @@ fn key_alpha(key: &crate::model::ChromaKey, p: [u32; 3]) -> u32 {
 }
 
 /// Blends an overlay's picture over what is already in `dst`.
-fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame) {
+fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
     if src.width == 0 || src.height == 0 {
         return;
     }
@@ -599,8 +559,7 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame) {
     let inv = 1.0 / p.scale;
     let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
     let (max_x, max_y) = (sw - 1.0, sh - 1.0);
-    let opacity = (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32;
-    let grade = Grade::new(clip.filter, &clip.adjust);
+    let look = Paint::new(clip, src, seed);
     let stride = src.width as usize * 4;
     // Only the rows the picture can reach need any work.
     let reach = (sw.hypot(sh) * p.scale / 2.0).ceil();
@@ -623,18 +582,69 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame) {
             let tx = (fx as u32, (fx + 1.0).min(max_x) as u32, ((sx - fx) * 256.0) as u32);
             let ty = (fy as u32, (fy + 1.0).min(max_y) as u32, ((sy - fy) * 256.0) as u32);
             let raw = sample(&src.data, stride, tx, ty);
+            let (c, a) = look.pixel(raw, sx, sy);
             // Transparent parts of PNG logos stay transparent.
             let i = fy as usize * stride + fx as usize * 4 + 3;
-            let mut a = opacity * src.data[i] as u32 / 255;
-            if let Some(key) = &clip.key {
-                a = a * key_alpha(key, raw) >> 8;
-            }
+            let a = a * src.data[i] as u32 / 255;
             if a == 0 {
                 continue;
             }
-            let c = grade.apply(raw);
             for k in 0..3 {
                 px[k] = ((px[k] as u32 * (256 - a) + c[k] as u32 * a) >> 8) as u8;
+            }
+        }
+    });
+}
+
+/// Corners of a shape (top-left, top-right, bottom-right, bottom-left of
+/// its own box) in a frame of the given size.
+pub fn shape_quad(s: &ShapeItem, width: f32, height: f32) -> [[f32; 2]; 4] {
+    let (cx, cy) = (s.x * width, s.y * height);
+    let (hw, hh) = (s.w * height / 2.0, s.h * height / 2.0);
+    let (sin, cos) = s.rotation.to_radians().sin_cos();
+    [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [cx + x * cos - y * sin, cy + x * sin + y * cos])
+}
+
+/// Draws a shape layer over `dst`.
+fn draw_shape(s: &ShapeItem, dst: &mut Frame) {
+    let (w, h) = (dst.width as f32, dst.height as f32);
+    let (cx, cy) = (s.x * w, s.y * h);
+    let half = [(s.w * h / 2.0).max(0.5), (s.h * h / 2.0).max(0.5)];
+    let stroke = (s.stroke * h).max(0.0);
+    let line = s.kind == crate::model::ShapeKind::Line;
+    let opacity = s.opacity.clamp(0.0, 1.0);
+    if opacity <= 0.0 || (!s.filled && stroke <= 0.0 && !line) {
+        return;
+    }
+    let (sin, cos) = s.rotation.to_radians().sin_cos();
+    let reach = half[0].hypot(half[1]) + stroke + 2.0;
+    let (y0, y1) = ((cy - reach).floor().max(0.0) as usize, ((cy + reach).ceil().max(0.0) as usize).min(dst.height as usize));
+    let (x0, x1) = ((cx - reach).floor().max(0.0) as usize, ((cx + reach).ceil().max(0.0) as usize).min(dst.width as usize));
+    if y0 >= y1 || x0 >= x1 {
+        return;
+    }
+    let width = dst.width as usize;
+    dst.data.par_chunks_exact_mut(width * 4).enumerate().skip(y0).take(y1 - y0).for_each(|(y, row)| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate().skip(x0).take(x1 - x0) {
+            let p = crate::sdf::unrotate([x as f32 + 0.5 - cx, y as f32 + 0.5 - cy], sin, cos);
+            let d = s.kind.distance(p, half, stroke);
+            // A line is all outline: it is drawn in the outline colour.
+            let (fill, edge) = if line {
+                (crate::sdf::coverage(d, 1.0), 0.0)
+            } else {
+                let fill = if s.filled { crate::sdf::coverage(d, 1.0) } else { 0.0 };
+                let edge = if stroke > 0.0 { crate::sdf::coverage(d.abs() - stroke / 2.0, 1.0) } else { 0.0 };
+                (fill, edge)
+            };
+            let fill_color = if line { s.stroke_color } else { s.fill };
+            for (cov, color) in [(fill, fill_color), (edge, s.stroke_color)] {
+                let a = (cov * opacity * 256.0) as u32;
+                if a == 0 {
+                    continue;
+                }
+                for k in 0..3 {
+                    px[k] = ((px[k] as u32 * (256 - a) + color[k] as u32 * a) >> 8) as u8;
+                }
             }
         }
     });
@@ -874,11 +884,11 @@ mod tests {
         p.clips[0].adjust = Adjust { warmth: -1.0, ..Default::default() };
         assert!(render(&p, 1.0, 160, 90).pixel(80, 45)[0] < 235);
         // Shadows lift dark tones, highlights leave them almost alone.
-        let dark = Grade::new(Filter::None, &Adjust { shadows: 1.0, ..Default::default() }).apply([60, 60, 60]);
+        let dark = Grade::new(Filter::None, 1.0, &Adjust { shadows: 1.0, ..Default::default() }, 0).apply([60, 60, 60]);
         assert!(dark[0] > 80, "{dark:?}");
-        let same = Grade::new(Filter::None, &Adjust { highlights: 1.0, ..Default::default() }).apply([20, 20, 20]);
+        let same = Grade::new(Filter::None, 1.0, &Adjust { highlights: 1.0, ..Default::default() }, 0).apply([20, 20, 20]);
         assert!(same[0] < 24, "{same:?}");
-        let id = Grade::new(Filter::None, &Adjust::default());
+        let id = Grade::new(Filter::None, 1.0, &Adjust::default(), 0);
         assert!(id.matrix.is_none() && id.curve.is_none());
     }
 
@@ -907,6 +917,86 @@ mod tests {
         assert!(!covers_frame(&q.clips[0], 1080.0, 1920.0));
         let s = cover_scale(&q.clips[0], 1080.0, 1920.0);
         assert!((s - 1920.0 / 607.5).abs() < 0.01, "{s}");
+    }
+
+    #[test]
+    fn masks_cut_out_part_of_a_picture() {
+        let mut p = project(Orientation::Landscape);
+        // A circle in the middle: red there, black in the corners.
+        p.clips[0].mask = Some(Mask::new(MaskShape::Circle));
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [255, 0, 0, 255]);
+        assert_eq!(f.pixel(3, 3), [0, 0, 0, 255]);
+        // Inverted: the other way round.
+        p.clips[0].mask.as_mut().unwrap().invert = true;
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [0, 0, 0, 255]);
+        assert_eq!(f.pixel(3, 3), [255, 0, 0, 255]);
+        // A split mask on a layer: its left half shows the clip below.
+        let info = MediaInfo { duration: 4.0, width: 160, height: 90, has_video: true, has_audio: false };
+        p.clips[0].mask = None;
+        let id = p.add_overlay("b".into(), ClipKind::Video, &info, 0.0);
+        let c = p.any_clip_mut(id).unwrap();
+        c.xform.scale = 1.0;
+        c.mask = Some(Mask { rotation: 90.0, ..Mask::new(MaskShape::Linear) });
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(140, 45), [0, 0, 255, 255], "right half: the layer");
+        assert_eq!(f.pixel(20, 45), [255, 0, 0, 255], "left half: the clip below");
+        // Feathered edges blend smoothly.
+        let c = p.any_clip_mut(id).unwrap();
+        c.mask = Some(Mask { rotation: 90.0, feather: 0.5, ..Mask::new(MaskShape::Linear) });
+        let mid = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!(mid[0] > 60 && mid[2] > 60, "{mid:?}");
+        // Mask positions follow the picture, not the frame.
+        let m = Mask { x: 0.3, ..Mask::new(MaskShape::Circle) };
+        assert!(m.coverage(100.0, 45.0, 160.0, 90.0) > 0.99);
+        assert!(m.coverage(20.0, 45.0, 160.0, 90.0) < 0.01);
+    }
+
+    #[test]
+    fn shapes_are_drawn_over_layers_and_under_text() {
+        let mut p = project(Orientation::Landscape);
+        let id = p.add_shape(ShapeKind::Rectangle, 0.0);
+        let s = p.shape_mut(id).unwrap();
+        (s.fill, s.w, s.h, s.filled) = ([0, 255, 0], 0.5, 0.5, true);
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [0, 255, 0, 255]);
+        assert_eq!(f.pixel(10, 10), [255, 0, 0, 255]);
+        // Half see-through.
+        p.shape_mut(id).unwrap().opacity = 0.5;
+        let m = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!((m[0] as i32 - 127).abs() <= 3 && (m[1] as i32 - 127).abs() <= 3, "{m:?}");
+        // An outline only: hollow in the middle, coloured on the edge.
+        let s = p.shape_mut(id).unwrap();
+        (s.opacity, s.filled, s.stroke, s.stroke_color) = (1.0, false, 0.05, [255, 255, 255]);
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [255, 0, 0, 255]);
+        let edge = f.pixel(80, 45 - 22);
+        assert!(edge[1] > 200 && edge[2] > 200, "{edge:?}");
+        // Gone after its time.
+        assert_eq!(render(&p, 3.5, 160, 90).pixel(80, 23), [255, 0, 0, 255]);
+        // The quad matches its size: half the frame's height square.
+        let q = shape_quad(p.shape(id).unwrap(), 160.0, 90.0);
+        assert!((q[1][0] - q[0][0] - 45.0).abs() < 1e-3 && (q[2][1] - q[1][1] - 45.0).abs() < 1e-3);
+        // A circle is round in either frame shape.
+        let c = p.add_shape(ShapeKind::Ellipse, 0.0);
+        let s = p.shape_mut(c).unwrap();
+        (s.filled, s.fill, s.stroke, s.w, s.h, s.x) = (true, [255, 255, 255], 0.0, 0.4, 0.4, 0.25);
+        let f = render(&p, 1.0, 160, 90);
+        assert_eq!(f.pixel(40, 45), [255, 255, 255, 255]);
+        assert_eq!(f.pixel(40 + 16, 45), [255, 255, 255, 255]);
+        assert_eq!(f.pixel(40 - 16, 45 - 16), [255, 0, 0, 255], "outside the circle's round edge");
+    }
+
+    #[test]
+    fn filter_strength_in_the_picture() {
+        let mut p = project(Orientation::Landscape);
+        p.clips[0].filter = Filter::Mono;
+        p.clips[0].filter_strength = 0.0;
+        assert_eq!(render(&p, 1.0, 160, 90).pixel(80, 45), [255, 0, 0, 255]);
+        p.clips[0].filter_strength = 1.0;
+        let m = render(&p, 1.0, 160, 90).pixel(80, 45);
+        assert!(m[0] == m[1] && m[1] == m[2]);
     }
 
     #[test]

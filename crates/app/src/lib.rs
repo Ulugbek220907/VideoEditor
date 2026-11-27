@@ -4,6 +4,7 @@
 mod browser;
 mod editor;
 mod home;
+mod looks;
 mod platform;
 mod player;
 mod prefs;
@@ -11,6 +12,7 @@ mod sound;
 mod thumbs;
 mod timeline;
 mod tracks;
+mod waveform;
 mod widgets;
 
 use editor_core::MediaBackend;
@@ -49,7 +51,7 @@ impl EditorApp {
         let mut screen = Screen::Home(home::Home::new(&shared));
         // `EDITOR_OPEN=<project.json>` jumps straight into a project.
         if let (Some(path), Ok(backend)) = (std::env::var_os("EDITOR_OPEN"), &shared.backend) {
-            match editor::Editor::open(path.as_ref(), backend.clone(), &cc.egui_ctx, shared.dirs.prefs_file()) {
+            match editor::Editor::open(path.as_ref(), backend.clone(), &cc.egui_ctx, &shared.dirs) {
                 Ok(e) => screen = Screen::Editor(Box::new(e)),
                 Err(e) => log::error!("EDITOR_OPEN: {e}"),
             }
@@ -69,13 +71,15 @@ impl eframe::App for EditorApp {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| match &mut self.screen {
                 Screen::Home(home) => {
                     let mut open = home.ui(ui, &self.shared);
-                    // Files dropped on the start screen begin a new video.
-                    let dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
+                    // Files dropped on the start screen (or picked with "Start
+                    // with media") begin a new video.
+                    let mut dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
+                    dropped.extend(std::mem::take(&mut home.files));
                     if open.is_none() && !dropped.is_empty() && self.shared.backend.is_ok() {
                         open = home.create(&self.shared);
                     }
                     if let (Some(path), Ok(backend)) = (open, &self.shared.backend) {
-                        match editor::Editor::open(&path, backend.clone(), ui.ctx(), self.shared.dirs.prefs_file()) {
+                        match editor::Editor::open(&path, backend.clone(), ui.ctx(), &self.shared.dirs) {
                             Ok(mut e) => {
                                 if !dropped.is_empty() {
                                     e.add_files(ui.ctx(), dropped);

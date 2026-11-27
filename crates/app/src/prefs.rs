@@ -1,7 +1,8 @@
 //! Choices remembered between sessions.
 
+use editor_core::export::{AudioFormat, Quality};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// Where exported videos go on a phone.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
@@ -12,7 +13,34 @@ pub enum SaveTo {
     Album,
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+/// What an export makes.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ExportKind {
+    Video,
+    Sound(AudioFormat),
+}
+
+/// The export settings used last time.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct ExportPrefs {
+    pub kind: ExportKind,
+    /// Short side of the video in pixels; `None`: the project's own.
+    pub short: Option<u32>,
+    pub fps: u32,
+    pub quality: Quality,
+    pub audio: bool,
+    /// Where videos are saved on a computer; `None`: the Videos folder.
+    pub folder: Option<PathBuf>,
+}
+
+impl Default for ExportPrefs {
+    fn default() -> Self {
+        ExportPrefs { kind: ExportKind::Video, short: None, fps: 30, quality: Quality::High, audio: true, folder: None }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Prefs {
     /// Snap moved and trimmed timeline items to nearby edges.
@@ -20,11 +48,14 @@ pub struct Prefs {
     pub save_to: SaveTo,
     /// The hint about dragging clips has been shown.
     pub tip_shown: bool,
+    pub export: ExportPrefs,
+    /// The media library on the left of the desktop layout.
+    pub show_library: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false }
+        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), show_library: true }
     }
 }
 
@@ -49,7 +80,9 @@ mod tests {
     fn round_trip_and_defaults() {
         let path = std::env::temp_dir().join(format!("prefs-{}.json", std::process::id()));
         assert_eq!(Prefs::load(&path), Prefs::default());
-        let p = Prefs { snap: false, save_to: SaveTo::Album, tip_shown: true };
+        let mut p = Prefs { snap: false, save_to: SaveTo::Album, tip_shown: true, ..Prefs::default() };
+        p.export.kind = ExportKind::Sound(AudioFormat::Wav);
+        p.export.folder = Some(PathBuf::from("/tmp/out"));
         p.save(&path);
         assert_eq!(Prefs::load(&path), p);
         // Older files without newer fields still load.

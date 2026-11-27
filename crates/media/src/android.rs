@@ -417,7 +417,8 @@ struct AudioTrack {
 struct AndroidEncoder {
     muxer: *mut ffi::AMediaMuxer,
     _file: File,
-    video: Codec,
+    /// None when only sound is written.
+    video: Option<Codec>,
     audio: Option<AudioTrack>,
     video_track: Option<usize>,
     video_eos: bool,
@@ -445,7 +446,8 @@ impl AndroidEncoder {
     /// Starts the muxer once every track is known, then flushes the backlog.
     fn try_start(&mut self) {
         let audio_ready = self.audio.as_ref().is_none_or(|a| a.track.is_some());
-        if self.started || self.video_track.is_none() || !audio_ready {
+        let video_ready = self.video.is_none() || self.video_track.is_some();
+        if self.started || !video_ready || !audio_ready {
             return;
         }
         if !ok(unsafe { ffi::AMediaMuxer_start(self.muxer) }) {
@@ -462,7 +464,10 @@ impl AndroidEncoder {
     /// anything happened.
     fn drain(&mut self, video: bool, wait: bool) -> bool {
         let codec = if video {
-            self.video.0
+            match &self.video {
+                Some(v) => v.0,
+                None => return false,
+            }
         } else {
             match &self.audio {
                 Some(a) => a.codec.0,
@@ -571,13 +576,14 @@ impl VideoEncoder for AndroidEncoder {
         let pts = (self.frame as f64 * 1e6 / self.fps as f64) as i64;
         let mut stalls = 0;
         loop {
-            if let Some((index, buf)) = self.video.input() {
+            let Some(video) = self.video.as_ref() else { return Err("This encoder writes sound only".into()) };
+            if let Some((index, buf)) = video.input() {
                 let (stride, slice) = (self.stride, self.slice_height);
                 let Some(size) = rgba_to_nv12(frame, stride, slice, buf) else {
-                    self.video.queue(index, 0, pts, 0);
+                    video.queue(index, 0, pts, 0);
                     return Err("The video encoder's buffer is too small for this resolution".into());
                 };
-                self.video.queue(index, size, pts, 0);
+                video.queue(index, size, pts, 0);
                 break;
             }
             // No free input buffer: make room by taking finished output.
@@ -598,11 +604,13 @@ impl VideoEncoder for AndroidEncoder {
         let pts = (self.frame as f64 * 1e6 / self.fps as f64) as i64;
         let mut stalls = 0;
         let mut signalled = false;
-        while !self.video_eos {
+        while self.video.is_some() && !self.video_eos {
             if !signalled {
-                if let Some((index, _)) = self.video.input() {
-                    self.video.queue(index, 0, pts, FLAG_END_OF_STREAM);
-                    signalled = true;
+                if let Some(video) = self.video.as_ref() {
+                    if let Some((index, _)) = video.input() {
+                        video.queue(index, 0, pts, FLAG_END_OF_STREAM);
+                        signalled = true;
+                    }
                 }
             }
             stalls = if self.drain(true, true) { 0 } else { stalls + 1 };
@@ -620,7 +628,7 @@ impl VideoEncoder for AndroidEncoder {
         }
         self.check()?;
         if !self.started {
-            return Err("The encoder produced no video".into());
+            return Err(if self.video.is_some() { "The encoder produced no video" } else { "The encoder produced no sound" }.into());
         }
         self.started = false;
         if !ok(unsafe { ffi::AMediaMuxer_stop(self.muxer) }) {
@@ -639,6 +647,21 @@ impl Drop for AndroidEncoder {
             ffi::AMediaMuxer_delete(self.muxer);
         }
     }
+}
+
+/// An AAC encoder fed from a raw PCM file.
+fn audio_track(pcm: &Path) -> Result<AudioTrack> {
+    let pcm = File::open(pcm).map_err(|e| format!("Can't read the mixed audio: {e}"))?;
+    let format = Format::new();
+    format.set_str(c"mime", c"audio/mp4a-latm");
+    format.set_i32(c"sample-rate", SAMPLE_RATE as i32);
+    format.set_i32(c"channel-count", CHANNELS as i32);
+    format.set_i32(c"bitrate", editor_core::export::AUDIO_BITRATE as i32);
+    format.set_i32(c"aac-profile", 2); // AAC LC
+    format.set_i32(c"max-input-size", 16_384);
+    let raw = unsafe { ffi::AMediaCodec_createEncoderByType(c"audio/mp4a-latm".as_ptr()) };
+    let codec = Codec::start(raw, &format, true, "AAC encoder")?;
+    Ok(AudioTrack { codec, pcm: std::io::BufReader::new(pcm), fed: 0, input_done: false, track: None, eos: false })
 }
 
 #[derive(Default)]
@@ -774,8 +797,8 @@ impl MediaBackend for AndroidBackend {
         format.set_i32(c"width", w);
         format.set_i32(c"height", h);
         format.set_i32(c"color-format", COLOR_YUV420_SEMI_PLANAR);
-        // About 12 Mbit/s at 1080p, 21 at 1440p, 47 at 4K.
-        format.set_i32(c"bitrate", (w as f64 * h as f64 * p.fps as f64 * 0.19) as i32);
+        // About 9 Mbit/s at 1080p30 for "High", up to 15 for "Best".
+        format.set_i32(c"bitrate", p.bitrate().min(i32::MAX as u32) as i32);
         format.set_i32(c"frame-rate", p.fps as i32);
         format.set_i32(c"i-frame-interval", 1);
         // BT.709, limited range, SDR.
@@ -798,7 +821,7 @@ impl MediaBackend for AndroidBackend {
         let mut encoder = AndroidEncoder {
             muxer,
             _file: file,
-            video,
+            video: Some(video),
             audio: None,
             video_track: None,
             video_eos: false,
@@ -811,25 +834,40 @@ impl MediaBackend for AndroidBackend {
             failed: None,
         };
         if let Some(pcm) = p.audio_pcm {
-            let pcm = File::open(pcm).map_err(|e| format!("Can't read the mixed audio: {e}"))?;
-            let format = Format::new();
-            format.set_str(c"mime", c"audio/mp4a-latm");
-            format.set_i32(c"sample-rate", SAMPLE_RATE as i32);
-            format.set_i32(c"channel-count", CHANNELS as i32);
-            format.set_i32(c"bitrate", 192_000);
-            format.set_i32(c"aac-profile", 2); // AAC LC
-            format.set_i32(c"max-input-size", 16_384);
-            let raw = unsafe { ffi::AMediaCodec_createEncoderByType(c"audio/mp4a-latm".as_ptr()) };
-            let codec = Codec::start(raw, &format, true, "AAC encoder")?;
-            encoder.audio = Some(AudioTrack {
-                codec,
-                pcm: std::io::BufReader::new(pcm),
-                fed: 0,
-                input_done: false,
-                track: None,
-                eos: false,
-            });
+            encoder.audio = Some(audio_track(pcm)?);
         }
         Ok(Box::new(encoder))
+    }
+
+    fn encode_audio(&self, pcm: &Path, output: &Path) -> Result<()> {
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(output)
+            .map_err(|e| format!("Can't create {}: {e}", output.display()))?;
+        let muxer = unsafe { ffi::AMediaMuxer_new(file.as_raw_fd(), ffi::OutputFormat::AMEDIAMUXER_OUTPUT_FORMAT_MPEG_4) };
+        if muxer.is_null() {
+            return Err("Could not create the M4A writer".into());
+        }
+        let encoder = AndroidEncoder {
+            muxer,
+            _file: file,
+            video: None,
+            audio: None,
+            video_track: None,
+            video_eos: true,
+            started: false,
+            pending: Vec::new(),
+            stride: 0,
+            slice_height: 0,
+            fps: 30,
+            frame: 0,
+            failed: None,
+        };
+        let mut encoder = Box::new(encoder);
+        encoder.audio = Some(audio_track(pcm)?);
+        encoder.finish()
     }
 }

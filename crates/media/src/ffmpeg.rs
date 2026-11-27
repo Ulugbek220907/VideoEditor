@@ -152,7 +152,7 @@ impl MediaBackend for FfmpegBackend {
         }
         c.args(["-vf", "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p"])
             .args(["-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709"])
-            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-profile:v", "high"])
+            .args(["-c:v", "libx264", "-preset", "veryfast", "-crf", &p.quality.crf().to_string(), "-profile:v", "high"])
             .args(["-movflags", "+faststart"])
             .arg(p.output)
             .stdin(Stdio::piped())
@@ -160,6 +160,23 @@ impl MediaBackend for FfmpegBackend {
         let mut child = c.spawn().map_err(|e| format!("Could not start ffmpeg: {e}"))?;
         let stdin = child.stdin.take();
         Ok(Box::new(PipeEncoder { child, stdin, len: p.width as usize * p.height as usize * 4 }))
+    }
+
+    fn encode_audio(&self, pcm: &Path, output: &Path) -> Result<()> {
+        let out = command(&self.ffmpeg)
+            .args(["-y", "-v", "error", "-f", "f32le", "-ar", &SAMPLE_RATE.to_string(), "-ac", &CHANNELS.to_string(), "-i"])
+            .arg(pcm)
+            .args(["-c:a", "aac", "-b:a", &editor_core::export::AUDIO_BITRATE.to_string(), "-movflags", "+faststart"])
+            .arg(output)
+            .stderr(Stdio::piped())
+            .output()
+            .map_err(|e| format!("Could not start ffmpeg: {e}"))?;
+        if out.status.success() {
+            Ok(())
+        } else {
+            let message = String::from_utf8_lossy(&out.stderr);
+            Err(format!("Encoding failed: {}", message.trim().lines().last().unwrap_or("ffmpeg exited")))
+        }
     }
 }
 

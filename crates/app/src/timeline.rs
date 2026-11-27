@@ -14,6 +14,7 @@
 
 use crate::editor::{Editor, Selection};
 use crate::thumbs::{self, Thumbs};
+use crate::waveform::{Peaks, Waveforms};
 use crate::widgets::{self, crop_uv, ACCENT, DIM, PANEL, TEXT};
 use editor_core::{Clip, ClipKind, Span, TransitionKind, MIN_CLIP};
 use egui::{pos2, vec2, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -24,6 +25,8 @@ const LANE_H: f32 = 26.0;
 const GAP: f32 = 5.0;
 /// Lanes shown at once; more scroll vertically.
 const MAX_LANES: usize = 5;
+/// Lanes shown while a settings sheet is open.
+const SHEET_LANES: usize = 3;
 /// How far outside an item's edge a finger still grabs its trim handle.
 const HANDLE_REACH: f32 = 22.0;
 /// Holding still this long (seconds) picks an item up.
@@ -52,6 +55,7 @@ pub enum Item {
     Overlay(u64),
     Text(u64),
     Audio(u64),
+    Shape(u64),
 }
 
 impl Item {
@@ -62,6 +66,7 @@ impl Item {
             Selection::Overlay(id) => Some(Item::Overlay(id)),
             Selection::Text(id) => Some(Item::Text(id)),
             Selection::Audio(id) => Some(Item::Audio(id)),
+            Selection::Shape(id) => Some(Item::Shape(id)),
         }
     }
 
@@ -71,6 +76,7 @@ impl Item {
             Item::Overlay(id) => Selection::Overlay(id),
             Item::Text(id) => Selection::Text(id),
             Item::Audio(id) => Selection::Audio(id),
+            Item::Shape(id) => Selection::Shape(id),
         }
     }
 }
@@ -155,11 +161,14 @@ pub struct TimelineState {
     /// The time the last move or trim snapped to, drawn as a guide.
     pub(crate) guide: Option<f64>,
     pointer: Pos2,
+    /// How many lanes show at once; fewer while a settings sheet is open,
+    /// so the picture keeps its room. The rest scroll.
+    lanes_shown: usize,
 }
 
 impl Default for TimelineState {
     fn default() -> Self {
-        TimelineState { drag: Drag::None, fling: 0.0, trail: Vec::new(), lane_scroll: 0.0, guide: None, pointer: Pos2::ZERO }
+        TimelineState { drag: Drag::None, fling: 0.0, trail: Vec::new(), lane_scroll: 0.0, guide: None, pointer: Pos2::ZERO, lanes_shown: MAX_LANES }
     }
 }
 
@@ -261,7 +270,8 @@ impl Editor {
         self.tl.guide = None;
 
         let lanes_total = self.lane_count();
-        let visible = lanes_total.min(MAX_LANES);
+        self.tl.lanes_shown = if self.sheet == crate::editor::Sheet::None { MAX_LANES } else { SHEET_LANES };
+        let visible = lanes_total.min(self.tl.lanes_shown);
         let height = RULER_H + GAP + VIDEO_H + GAP + visible as f32 * (LANE_H + GAP) + 2.0;
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
         let before = self.geometry(rect);
@@ -274,7 +284,7 @@ impl Editor {
             } else if resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta);
                 let over_lanes = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| before.lanes.contains(p));
-                if over_lanes && lanes_total > MAX_LANES && scroll.x == 0.0 && scroll.y != 0.0 {
+                if over_lanes && lanes_total > self.tl.lanes_shown && scroll.x == 0.0 && scroll.y != 0.0 {
                     self.tl.lane_scroll -= scroll.y;
                 } else if scroll != Vec2::ZERO {
                     let d = if scroll.x != 0.0 { scroll.x } else { scroll.y };
@@ -395,7 +405,7 @@ impl Editor {
         if let Some(at) = tap {
             action = self.tap(&before, at);
         }
-        let max_scroll = (lanes_total.saturating_sub(MAX_LANES)) as f32 * (LANE_H + GAP);
+        let max_scroll = (lanes_total.saturating_sub(self.tl.lanes_shown)) as f32 * (LANE_H + GAP);
         self.tl.lane_scroll = self.tl.lane_scroll.clamp(0.0, max_scroll);
 
         self.paint(ui, &ctx, rect);
@@ -480,7 +490,12 @@ impl Editor {
         let p = &self.project;
         let list: Vec<(Item, f64, f64)> = match track {
             Track::Overlay => p.overlays.iter().map(|o| (Item::Overlay(o.clip.id), o.start, o.start + o.clip.duration())).collect(),
-            Track::Text => p.texts.iter().map(|t| (Item::Text(t.id), t.start, t.start + t.duration)).collect(),
+            Track::Text => p
+                .texts
+                .iter()
+                .map(|t| (Item::Text(t.id), t.start, t.start + t.duration))
+                .chain(p.shapes.iter().map(|s| (Item::Shape(s.id), s.start, s.start + s.duration)))
+                .collect(),
             Track::Audio => p.audio.iter().map(|a| (Item::Audio(a.id), a.start, a.start + a.duration())).collect(),
         };
         list
@@ -615,7 +630,7 @@ impl Editor {
             _ => {
                 let d = pos - origin;
                 let vertical = d.y.abs() > d.x.abs() * 1.3;
-                if vertical && g.lanes.contains(origin) && g.lanes_total > MAX_LANES {
+                if vertical && g.lanes.contains(origin) && g.lanes_total > self.tl.lanes_shown {
                     Drag::Lanes { y0: origin.y, scroll0: self.tl.lane_scroll }
                 } else {
                     self.tl.trail.clear();
@@ -656,6 +671,7 @@ impl Editor {
             Item::Overlay(id) => p.overlays.iter().find(|o| o.clip.id == id).map(|o| (o.start, o.start + o.clip.duration())),
             Item::Text(id) => p.texts.iter().find(|t| t.id == id).map(|t| (t.start, t.start + t.duration)),
             Item::Audio(id) => p.audio.iter().find(|a| a.id == id).map(|a| (a.start, a.start + a.duration())),
+            Item::Shape(id) => p.shape(id).map(|s| (s.start, s.start + s.duration)),
         }
     }
 
@@ -757,6 +773,19 @@ impl Editor {
                     }
                 }
             }
+            (Item::Shape(id), edge) => {
+                let t = self.snapped(wanted, &points);
+                if let Some(s) = self.project.shape_mut(id) {
+                    let end = s.start + s.duration;
+                    if edge == Edge::Start {
+                        let start = t.clamp(0.0, end - MIN_CLIP);
+                        s.start = start;
+                        s.duration = end - start;
+                    } else {
+                        s.duration = (t - s.start).max(MIN_CLIP);
+                    }
+                }
+            }
             (Item::Overlay(id), edge) => {
                 // Never past the neighbours on its layer.
                 let (lo, hi) = self.layer_room(id);
@@ -778,12 +807,15 @@ impl Editor {
             (Item::Audio(id), edge) => {
                 let t = self.snapped(wanted, &points);
                 if let Some(a) = self.project.audio_mut(id) {
+                    let speed = a.speed.max(0.01);
                     if edge == Edge::Start {
-                        let d = (t - a.start).clamp((-a.src_in).max(-a.start), a.duration() - MIN_CLIP);
-                        a.src_in += d;
+                        // Timeline seconds `d` move the in point by `d * speed`.
+                        let d = (t - a.start).clamp((-a.src_in / speed).max(-a.start), a.duration() - MIN_CLIP);
+                        a.src_in += d * speed;
                         a.start += d;
                     } else {
-                        a.src_out = (a.src_in + t - a.start).clamp(a.src_in + MIN_CLIP, a.src_duration.max(a.src_in + MIN_CLIP));
+                        let min = a.src_in + MIN_CLIP * speed;
+                        a.src_out = (a.src_in + (t - a.start) * speed).clamp(min, a.src_duration.max(min));
                     }
                 }
             }
@@ -824,6 +856,11 @@ impl Editor {
             Item::Audio(id) => {
                 if let Some(a) = p.audio_mut(id) {
                     a.start = new_start;
+                }
+            }
+            Item::Shape(id) => {
+                if let Some(s) = p.shape_mut(id) {
+                    s.start = new_start;
                 }
             }
             Item::Clip(_) => {}
@@ -892,7 +929,7 @@ impl Editor {
             lanes.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], stroke, 4.0, 3.0));
             lanes.text(r.center(), Align2::CENTER_CENTER, track.hint(), FontId::proportional(12.0), track.color());
         }
-        if g.lanes_total > MAX_LANES {
+        if g.lanes_total > self.tl.lanes_shown {
             // Scroll bar.
             let total = g.lanes_total as f32 * (LANE_H + GAP);
             let frac = g.lanes.height() / total;
@@ -921,7 +958,8 @@ impl Editor {
                 if r.right() < rect.left() || r.left() > rect.right() {
                     continue;
                 }
-                paint_clip(&painter, ctx, &mut self.thumbs, clip, r, rect, zoom);
+                let peaks = clip_peaks(&mut self.waveforms, clip);
+                paint_clip(&painter, ctx, &mut self.thumbs, clip, r, rect, zoom, peaks.as_deref());
                 if clip.transition.kind != TransitionKind::None && span.overlap > 0.0 {
                     let band = Rect::from_min_max(r.left_top(), pos2(g.x(span.start + span.overlap), r.bottom()));
                     painter.rect_filled(band, 0, Color32::from_white_alpha(28));
@@ -984,7 +1022,23 @@ impl Editor {
                 }
                 file_name(&o.clip.path)
             }),
-            Item::Audio(id) => self.project.audio.iter().find(|a| a.id == id).map(|a| file_name(&a.path)),
+            Item::Audio(id) => self.project.audio.iter().find(|a| a.id == id).map(|a| {
+                // Its waveform behind the name.
+                if let Some(peaks) = self.waveforms.get(&a.path) {
+                    let (from, to) = (a.src_in, a.src_out);
+                    let sound = a.sound.clone();
+                    let volume = a.volume;
+                    crate::waveform::paint(&inner, r.shrink2(vec2(1.0, 3.0)), bounds, &peaks, from, to, Color32::from_white_alpha(70), &|t| volume * sound.gain_at(t));
+                }
+                file_name(&a.path)
+            }),
+            Item::Shape(id) => self.project.shape(id).map(|s| {
+                let pic = Rect::from_min_size(r.left_top() + vec2(3.0, 3.0), Vec2::splat(LANE_H - 6.0));
+                let c = if s.filled { s.fill } else { s.stroke_color };
+                crate::editor::paint_shape_icon(&inner, pic, s.kind, Color32::from_rgb(c[0], c[1], c[2]));
+                text_x = pic.right() + 5.0;
+                s.kind.label().to_owned()
+            }),
             Item::Clip(_) => None,
         };
         let label = label.unwrap_or_default();
@@ -1032,13 +1086,19 @@ impl Editor {
     }
 }
 
+/// The waveform to draw under a clip: its own sound, when it has one that
+/// is heard.
+pub(crate) fn clip_peaks(waveforms: &mut Waveforms, clip: &Clip) -> Option<std::sync::Arc<Peaks>> {
+    (clip.kind == ClipKind::Video && clip.has_audio && !clip.detached).then(|| waveforms.get(&clip.path)).flatten()
+}
+
 pub(crate) fn file_name(path: &std::path::Path) -> String {
     path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
 /// A main track clip: a strip of pictures from along the clip, its length,
 /// and its speed when changed.
-pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs, clip: &Clip, r: Rect, bounds: Rect, zoom: f32) {
+pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs, clip: &Clip, r: Rect, bounds: Rect, zoom: f32, peaks: Option<&Peaks>) {
     let inner = r.shrink2(vec2(1.0, 0.0));
     painter.rect_filled(inner, 6, Color32::from_rgb(52, 56, 66));
     let visible = inner.intersect(bounds);
@@ -1064,10 +1124,23 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
             }
         }
     }
+    // The clip's sound along its bottom edge.
+    if let Some(peaks) = peaks.filter(|_| inner.height() >= 40.0) {
+        let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 16.0), inner.right_bottom());
+        painter.with_clip_rect(strip.intersect(bounds)).rect_filled(strip, 0, Color32::from_black_alpha(120));
+        let (sound, volume) = (&clip.sound, clip.volume);
+        crate::waveform::paint(&painter.with_clip_rect(strip.intersect(bounds)), strip.shrink2(vec2(0.0, 1.0)), bounds, peaks, clip.start, clip.end, AUDIO_COLOR, &|t| volume * sound.gain_at(t));
+    }
     painter.rect_stroke(inner, 6, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
-    let label = format!("{:.1}s{}", clip.duration(), if clip.speed != 1.0 { format!("  {}x", clip.speed) } else { String::new() });
+    let label = format!(
+        "{:.1}s{}{}",
+        clip.duration(),
+        if clip.speed != 1.0 { format!("  {}x", clip.speed) } else { String::new() },
+        if clip.detached { "  · sound moved" } else if clip.has_audio && clip.volume == 0.0 { "  · muted" } else { "" }
+    );
     let labels = painter.with_clip_rect(inner.intersect(bounds));
-    let pos = pos2(inner.left().max(bounds.left()) + 5.0, inner.bottom() - 4.0);
+    let lift = if peaks.is_some() && inner.height() >= 40.0 { 16.0 } else { 0.0 };
+    let pos = pos2(inner.left().max(bounds.left()) + 5.0, inner.bottom() - 4.0 - lift);
     labels.text(pos + Vec2::splat(1.0), Align2::LEFT_BOTTOM, &label, FontId::proportional(10.5), Color32::BLACK);
     labels.text(pos, Align2::LEFT_BOTTOM, &label, FontId::proportional(10.5), Color32::WHITE);
 }
