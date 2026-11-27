@@ -1,0 +1,14 @@
+[package]
+name = "editor-media"
+description = "Media backends for the editor engine: FFmpeg (desktop) and MediaCodec (Android)"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+editor-core.workspace = true
+serde_json.workspace = true
+log.workspace = true
+rayon = "1"
+
+[target.'cfg(target_os = "android")'.dependencies]
+ndk-sys = { version = "0.6", features = ["media"] }
