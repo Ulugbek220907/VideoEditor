@@ -47,6 +47,8 @@ pub(crate) const TEXT_COLOR: Color32 = Color32::from_rgb(232, 121, 249);
 pub(crate) const AUDIO_COLOR: Color32 = Color32::from_rgb(96, 165, 250);
 pub(crate) const OVERLAY_COLOR: Color32 = Color32::from_rgb(251, 146, 60);
 pub(crate) const SNAP_COLOR: Color32 = Color32::from_rgb(250, 204, 21);
+/// Filters on the timeline.
+pub(crate) const FILTER_COLOR: Color32 = Color32::from_rgb(163, 230, 53);
 
 /// Something on the timeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -56,6 +58,8 @@ pub enum Item {
     Text(u64),
     Audio(u64),
     Shape(u64),
+    /// A filter on its own row (with the texts on phones).
+    Filter(u64),
 }
 
 impl Item {
@@ -67,6 +71,7 @@ impl Item {
             Selection::Text(id) => Some(Item::Text(id)),
             Selection::Audio(id) => Some(Item::Audio(id)),
             Selection::Shape(id) => Some(Item::Shape(id)),
+            Selection::Filter(id) => Some(Item::Filter(id)),
         }
     }
 
@@ -77,6 +82,7 @@ impl Item {
             Item::Text(id) => Selection::Text(id),
             Item::Audio(id) => Selection::Audio(id),
             Item::Shape(id) => Selection::Shape(id),
+            Item::Filter(id) => Selection::Filter(id),
         }
     }
 }
@@ -357,6 +363,10 @@ impl Editor {
             Drag::Trim { item, edge, grab, x0, value0, time0 } => {
                 if !down {
                     self.tl.drag = Drag::None;
+                    // A trimmed sound may now run into the next one on its row.
+                    if let Item::Audio(_) = item {
+                        self.project.tidy_audio();
+                    }
                 } else {
                     let main_start = matches!((item, edge), (Item::Clip(_), Edge::Start));
                     if !main_start {
@@ -368,8 +378,10 @@ impl Editor {
             Drag::Move { item, grab, .. } => {
                 if !down {
                     self.tl.drag = Drag::None;
-                    if let Item::Overlay(id) = item {
-                        self.settle_overlay(id);
+                    match item {
+                        Item::Overlay(id) => self.settle_overlay(id),
+                        Item::Audio(_) => self.project.tidy_audio(),
+                        _ => {}
                     }
                 } else {
                     self.auto_scroll(&ctx, pos.x, rect, dt, duration);
@@ -458,15 +470,14 @@ impl Editor {
     }
 
     /// The lane of every item on a track, and the track's lane count. Each
-    /// layer is a lane of its own; texts and sounds share lanes where they
-    /// do not overlap.
+    /// layer is a lane of its own, sounds keep the rows they were put on,
+    /// and texts share lanes where they do not overlap.
     fn lanes(&self, track: Track) -> (Vec<usize>, usize) {
+        let p = &self.project;
         match track {
-            Track::Overlay => {
-                let p = &self.project;
-                (p.overlays.iter().map(|o| o.layer as usize).collect(), (p.layer_count() as usize).max(1))
-            }
-            _ => pack(&self.intervals(track)),
+            Track::Overlay => (p.overlays.iter().map(|o| o.layer as usize).collect(), (p.layer_count() as usize).max(1)),
+            Track::Audio => (p.audio.iter().map(|a| a.lane as usize).collect(), (p.audio_lanes() as usize).max(1)),
+            Track::Text => pack(&self.intervals(track)),
         }
     }
 
@@ -495,6 +506,7 @@ impl Editor {
                 .iter()
                 .map(|t| (Item::Text(t.id), t.start, t.start + t.duration))
                 .chain(p.shapes.iter().map(|s| (Item::Shape(s.id), s.start, s.start + s.duration)))
+                .chain(p.filters.iter().map(|f| (Item::Filter(f.id), f.start, f.start + f.duration)))
                 .collect(),
             Track::Audio => p.audio.iter().map(|a| (Item::Audio(a.id), a.start, a.start + a.duration())).collect(),
         };
@@ -672,6 +684,7 @@ impl Editor {
             Item::Text(id) => p.texts.iter().find(|t| t.id == id).map(|t| (t.start, t.start + t.duration)),
             Item::Audio(id) => p.audio.iter().find(|a| a.id == id).map(|a| (a.start, a.start + a.duration())),
             Item::Shape(id) => p.shape(id).map(|s| (s.start, s.start + s.duration)),
+            Item::Filter(id) => p.filter_item(id).map(|f| (f.start, f.start + f.duration)),
         }
     }
 
@@ -786,6 +799,19 @@ impl Editor {
                     }
                 }
             }
+            (Item::Filter(id), edge) => {
+                let t = self.snapped(wanted, &points);
+                if let Some(f) = self.project.filter_item_mut(id) {
+                    let end = f.start + f.duration;
+                    if edge == Edge::Start {
+                        let start = t.clamp(0.0, end - MIN_CLIP);
+                        f.start = start;
+                        f.duration = end - start;
+                    } else {
+                        f.duration = (t - f.start).max(MIN_CLIP);
+                    }
+                }
+            }
             (Item::Overlay(id), edge) => {
                 // Never past the neighbours on its layer.
                 let (lo, hi) = self.layer_room(id);
@@ -861,6 +887,11 @@ impl Editor {
             Item::Shape(id) => {
                 if let Some(s) = p.shape_mut(id) {
                     s.start = new_start;
+                }
+            }
+            Item::Filter(id) => {
+                if let Some(f) = p.filter_item_mut(id) {
+                    f.start = new_start;
                 }
             }
             Item::Clip(_) => {}
@@ -1006,7 +1037,7 @@ impl Editor {
 
     fn paint_item(&mut self, painter: &egui::Painter, ctx: &egui::Context, p: &Placed, bounds: Rect) {
         let r = p.rect;
-        let color = p.track.color();
+        let color = if matches!(p.item, Item::Filter(_)) { FILTER_COLOR } else { p.track.color() };
         painter.rect_filled(r, 6, color.gamma_multiply(0.45));
         painter.rect_stroke(r, 6, Stroke::new(1.0, color), StrokeKind::Inside);
         let inner = painter.with_clip_rect(r.shrink(2.0).intersect(bounds));
@@ -1038,6 +1069,11 @@ impl Editor {
                 crate::editor::paint_shape_icon(&inner, pic, s.kind, Color32::from_rgb(c[0], c[1], c[2]));
                 text_x = pic.right() + 5.0;
                 s.kind.label().to_owned()
+            }),
+            Item::Filter(id) => self.project.filter_item(id).map(|f| {
+                widgets::Icon::Filter.paint(&inner, pos2(r.left() + 13.0, r.center().y), Color32::WHITE);
+                text_x = r.left() + 25.0;
+                f.filter.label().to_owned()
             }),
             Item::Clip(_) => None,
         };

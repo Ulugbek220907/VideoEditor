@@ -32,7 +32,8 @@ inspector for wide ones).
   editor a menu bar (File, Edit, Insert, View, Help), a media library on the
   left (media, audio, text, shapes and filters tabs; drag anything from it
   onto the timeline), and an inspector on the right with the
-  selected item's actions and settings as tabs
+  selected item's actions and settings as tabs. The timeline grows to show
+  all its rows (keeping room for the picture) until you drag its top edge
 - **Desktop timeline**: time runs from the left edge and
   the playhead moves across it, with named rows for texts, layers, the main
   track and sounds. Click to select, drag to move (also between rows), drag
@@ -74,6 +75,13 @@ inspector for wide ones).
   retro, matte, bleach), *Cinema* (cinematic, moody, dramatic, noir) and
   *Mood* (golden, summer, pastel, arctic, sunset, neon). A strength slider
   blends each one in, and "Apply to all clips" copies it everywhere
+- **Filters on the timeline**: drag a filter from the library onto a clip
+  to give that clip the filter, or onto empty timeline (or press *Filter*)
+  for a filter item on a "Filters" row of its own. Like an adjustment layer
+  it colours everything under it (the main track and the layers, not the
+  texts and shapes) for its stretch of time; move it, drag its ends, split,
+  copy or delete it like any other item, and set its filter, strength and
+  colour adjustments
 - **My looks**: save the current filter, its strength and the colour
   adjustments under a name, then put that look on any clip with one tap
   (long press or right click one to delete it). Looks are kept between
@@ -88,8 +96,11 @@ inspector for wide ones).
 - **Transitions** between clips: fade, dip to black, slide, wipe. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
 - **Text**: type, drag it on the preview, size, colour, background box, timing
-- **Audio**: clip volume / mute, music and sounds on their own rows, split,
-  speed (0.25x to 4x). The preview plays the sound, in step with the picture
+- **Audio**: clip volume / mute, split, speed (0.25x to 4x). Sounds keep the
+  rows you put them on: drag one in time or onto another sound row (on a
+  computer), or below the last row for a new one; a sound dropped where its
+  row is taken gets a new row just below. The preview plays the sound, in
+  step with the picture
   - **Extract audio** from a video clip: its sound becomes a sound item of
     its own (and the clip goes quiet), to move, cut or treat separately
   - **Waveforms** on the timeline and behind the volume curve

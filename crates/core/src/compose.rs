@@ -82,6 +82,13 @@ impl Compositor {
                 }
             }
         }
+        // Filters on the timeline colour the picture so far (main track and
+        // layers), not the shapes and texts drawn over it.
+        for f in &project.filters {
+            if t >= f.start && t < f.start + f.duration && !f.is_neutral() {
+                crate::look::grade_frame(out, f.filter, f.strength, &f.adjust, seed);
+            }
+        }
         for shape in &project.shapes {
             if t >= shape.start && t < shape.start + shape.duration {
                 draw_shape(shape, out);
@@ -986,6 +993,36 @@ mod tests {
         assert_eq!(f.pixel(40, 45), [255, 255, 255, 255]);
         assert_eq!(f.pixel(40 + 16, 45), [255, 255, 255, 255]);
         assert_eq!(f.pixel(40 - 16, 45 - 16), [255, 0, 0, 255], "outside the circle's round edge");
+    }
+
+    #[test]
+    fn timeline_filters_colour_what_is_under_them() {
+        let mut p = project(Orientation::Landscape);
+        let id = p.add_filter(Filter::Mono, 1.0);
+        let grey = |c: [u8; 4]| c[0] == c[1] && c[1] == c[2];
+        // Only during its time.
+        assert_eq!(render(&p, 0.5, 160, 90).pixel(80, 45), [255, 0, 0, 255]);
+        assert!(grey(render(&p, 2.0, 160, 90).pixel(80, 45)));
+        assert_eq!(render(&p, 4.5, 160, 90).pixel(80, 45), [0, 0, 255, 255]);
+        // Shapes on top keep their colour.
+        let s = p.add_shape(ShapeKind::Rectangle, 0.0);
+        let shape = p.shape_mut(s).unwrap();
+        (shape.fill, shape.w, shape.h, shape.filled) = ([0, 255, 0], 0.3, 0.3, true);
+        let f = render(&p, 2.0, 160, 90);
+        assert_eq!(f.pixel(80, 45), [0, 255, 0, 255]);
+        assert!(grey(f.pixel(5, 5)));
+        // No strength, no change; split halves both apply.
+        p.filter_item_mut(id).unwrap().strength = 0.0;
+        assert_eq!(render(&p, 2.0, 160, 90).pixel(5, 5), [255, 0, 0, 255]);
+        p.filter_item_mut(id).unwrap().strength = 1.0;
+        let second = p.split_filter(id, 2.5).unwrap();
+        assert!(grey(render(&p, 2.0, 160, 90).pixel(5, 5)) && grey(render(&p, 3.0, 160, 90).pixel(5, 5)));
+        assert_eq!(p.filter_item(second).unwrap().start, 2.5);
+        // Saved and loaded with the project; older projects have none.
+        let back = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(back.filters, p.filters);
+        let old = p.to_json().replace("\"filters\":", "\"unused\":");
+        assert!(Project::from_json(&old).unwrap().filters.is_empty());
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
 use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
-use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
+use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
@@ -48,11 +48,16 @@ const GRIP_H: f32 = 6.0;
 enum Row {
     /// Texts, in lanes where they overlap.
     Text(usize),
+    /// Filters on the timeline, in lanes where they overlap.
+    Filter(usize),
     NewLayer,
     Layer(u32),
     Main,
-    /// Sounds, in lanes where they overlap.
+    /// A sound row.
     Audio(usize),
+    /// Below the sounds: drop a sound here for a row of its own. Also keeps
+    /// the last sound row clear of the scroll bar.
+    NewSound,
 }
 
 impl Row {
@@ -61,7 +66,7 @@ impl Row {
             Row::Main => MAIN_H,
             Row::Layer(_) => LAYER_H,
             Row::NewLayer => NEW_LAYER_H,
-            Row::Text(_) | Row::Audio(_) => LANE_H,
+            Row::Text(_) | Row::Filter(_) | Row::Audio(_) | Row::NewSound => LANE_H,
         }
     }
 }
@@ -97,6 +102,11 @@ enum DropAt {
     Layer(u32),
     /// On a new layer on top of the others.
     NewTop,
+    /// A sound onto sound row `n` (a new row just below, if it has no room
+    /// there).
+    Sound(u32),
+    /// A sound onto a new row below the others.
+    NewSound,
 }
 
 /// Desktop timeline state kept between frames.
@@ -112,11 +122,16 @@ pub struct DeskState {
     fitted: bool,
     /// Asked (menu, Ctrl+0) to show the whole project.
     pub(crate) fit: bool,
+    /// The height the timeline needs to show all its rows, ruler and
+    /// scroll bar included.
+    pub(crate) wanted: f32,
+    /// The rows were scrolled to the main track once, on opening.
+    scrolled: bool,
 }
 
 impl Default for DeskState {
     fn default() -> Self {
-        DeskState { view: 0.0, scroll: 0.0, drag: DeskDrag::None, last_zoom: 0.0, last_time: 0.0, fitted: false, fit: false }
+        DeskState { view: 0.0, scroll: 0.0, drag: DeskDrag::None, last_zoom: 0.0, last_time: 0.0, fitted: false, fit: false, wanted: 0.0, scrolled: false }
     }
 }
 
@@ -226,14 +241,19 @@ impl Editor {
         // Texts and shapes share the rows at the top.
         let text_spans: Vec<(f64, f64)> =
             p.texts.iter().map(|t| (t.start, t.start + t.duration)).chain(p.shapes.iter().map(|s| (s.start, s.start + s.duration))).collect();
-        let audio_spans: Vec<(f64, f64)> = p.audio.iter().map(|a| (a.start, a.start + a.duration())).collect();
         let (text_lanes, texts) = if text_spans.is_empty() { (Vec::new(), 0) } else { pack(&text_spans) };
-        let (audio_lanes, sounds) = if audio_spans.is_empty() { (Vec::new(), 0) } else { pack(&audio_spans) };
+        let filter_spans: Vec<(f64, f64)> = p.filters.iter().map(|f| (f.start, f.start + f.duration)).collect();
+        let (filter_lanes, filter_rows) = if filter_spans.is_empty() { (Vec::new(), 0) } else { pack(&filter_spans) };
+        // Sounds keep the rows they were put on.
+        let audio_lanes: Vec<usize> = p.audio.iter().map(|a| a.lane as usize).collect();
+        let sounds = p.audio_lanes() as usize;
         let mut order: Vec<Row> = (0..texts).map(Row::Text).collect();
+        order.extend((0..filter_rows).map(Row::Filter));
         order.push(Row::NewLayer);
         order.extend((0..p.layer_count()).rev().map(Row::Layer));
         order.push(Row::Main);
         order.extend((0..sounds).map(Row::Audio));
+        order.push(Row::NewSound);
         let content_h = order.iter().map(|r| r.height() + ROW_GAP).sum::<f32>() + ROW_GAP;
         let mut y = rows_rect.top() + ROW_GAP - self.desk.scroll;
         let rows: Vec<(Row, Rect)> = order
@@ -281,6 +301,11 @@ impl Editor {
             let r = row_rect(Row::Text(lane));
             extent = extent.max(start + length);
             items.push((item, Row::Text(lane), Rect::from_min_max(pos2(x(start), r.top()), pos2(x(start + length), r.bottom()))));
+        }
+        for (f, lane) in p.filters.iter().zip(filter_lanes) {
+            let r = row_rect(Row::Filter(lane));
+            extent = extent.max(f.start + f.duration);
+            items.push((Item::Filter(f.id), Row::Filter(lane), Rect::from_min_max(pos2(x(f.start), r.top()), pos2(x(f.start + f.duration), r.bottom()))));
         }
         for (a, lane) in p.audio.iter().zip(audio_lanes) {
             let r = row_rect(Row::Audio(lane));
@@ -345,6 +370,8 @@ impl Editor {
         if grip_resp.dragged() && self.layout_height > 0.0 {
             let size = full.height() - grip_resp.drag_delta().y;
             self.timeline_share = (size / self.layout_height).clamp(0.15, 0.7);
+            // From now on it keeps the size it was given.
+            self.timeline_auto = false;
         }
         ui.painter().rect_filled(grip, 0, if grip_resp.hovered() || grip_resp.dragged() { ACCENT.gamma_multiply(0.5) } else { Color32::from_black_alpha(90) });
         let rect = Rect::from_min_max(full.min + vec2(0.0, GRIP_H), full.max);
@@ -375,6 +402,19 @@ impl Editor {
         }
 
         let mut v = self.desk_view(rect);
+        // When not every row fits, open with the main track and the sounds
+        // in view (the texts above scroll).
+        if !self.desk.scrolled && v.content_h > v.rows_rect.height() + 1.0 {
+            self.desk.scrolled = true;
+            if let Some(main) = v.row_rect(Row::Main) {
+                let below = v.rows_rect.bottom() - main.bottom();
+                let needed = v.content_h - (main.bottom() - v.rows_rect.top() + self.desk.scroll);
+                if needed > below {
+                    self.desk.scroll = (self.desk.scroll + needed - below).min(v.content_h - v.rows_rect.height()).max(0.0);
+                    v = self.desk_view(rect);
+                }
+            }
+        }
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
         let dragging = !matches!(self.desk.drag, DeskDrag::None | DeskDrag::Press { .. });
 
@@ -455,7 +495,13 @@ impl Editor {
                 self.desk_drop(item, at, start);
                 self.desk.drag = DeskDrag::None;
             }
-            _ if !down => self.desk.drag = DeskDrag::None,
+            _ if !down => {
+                // A trimmed sound may now run into the next one on its row.
+                if let DeskDrag::Trim { item: Item::Audio(_), .. } = self.desk.drag {
+                    self.project.tidy_audio();
+                }
+                self.desk.drag = DeskDrag::None;
+            }
             DeskDrag::Press { origin, item } => {
                 if (pos - origin).length() >= DRAG_SLOP {
                     self.playing = false;
@@ -529,6 +575,7 @@ impl Editor {
             }
         }
         let v = self.desk_view(rect);
+        self.desk.wanted = GRIP_H + (rect.height() - v.rows_rect.height()) + v.content_h;
         let hit = hover.map(|h| self.desk_hit(&v, h));
         let cursor = match (self.desk.drag, hit) {
             (DeskDrag::Move { .. }, _) => Some(CursorIcon::Grabbing),
@@ -571,6 +618,14 @@ impl Editor {
         let file = match drag {
             LibraryDrag::File(path) => path,
             LibraryDrag::Shape(_) | LibraryDrag::Text(_) => return LibraryDrop::Graphics(t),
+            // A filter onto a clip colours that clip; anywhere else it gets a
+            // place of its own on the timeline.
+            LibraryDrag::Filter(..) => {
+                return match v.items.iter().find(|(_, _, r)| r.contains(pos)) {
+                    Some((Item::Clip(id) | Item::Overlay(id), _, _)) => LibraryDrop::OnClip(*id),
+                    _ => LibraryDrop::FilterRow(t),
+                };
+            }
         };
         if editor_core::media::is_audio(file) {
             return LibraryDrop::Audio(t);
@@ -597,6 +652,17 @@ impl Editor {
             LibraryDrop::Layer(None, t) => (v.x(t), v.row_rect(Row::NewLayer)),
             LibraryDrop::Audio(t) => (v.x(t), v.row_rect(Row::Audio(0)).or_else(|| v.row_rect(Row::Main))),
             LibraryDrop::Graphics(t) => (v.x(t), v.row_rect(Row::Text(0)).or_else(|| v.row_rect(Row::NewLayer))),
+            LibraryDrop::FilterRow(t) => (v.x(t), v.row_rect(Row::Filter(0)).or_else(|| v.row_rect(Row::NewLayer))),
+            LibraryDrop::OnClip(id) => {
+                // The clip itself lights up.
+                let r = v.items.iter().find(|(i, _, _)| matches!(i, Item::Clip(c) | Item::Overlay(c) if *c == id)).map(|(_, _, r)| *r);
+                if let Some(r) = r {
+                    p.rect_filled(r, 6, FILTER_COLOR.gamma_multiply(0.25));
+                    p.rect_stroke(r, 6, Stroke::new(2.5, FILTER_COLOR), StrokeKind::Inside);
+                    p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, "On this clip", FontId::proportional(12.0), Color32::BLACK);
+                }
+                return;
+            }
         };
         if let Some(r) = band {
             p.rect_filled(r, 4, ACCENT.gamma_multiply(0.12));
@@ -609,6 +675,8 @@ impl Editor {
             LibraryDrop::Layer(None, _) => "On a new layer",
             LibraryDrop::Audio(_) => "As a sound",
             LibraryDrop::Graphics(_) => "Here",
+            LibraryDrop::FilterRow(_) => "A filter over everything under it",
+            LibraryDrop::OnClip(_) => "",
         };
         p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), ACCENT);
     }
@@ -663,7 +731,14 @@ impl Editor {
         let length = end - start;
         let mut new_start = (v.t(pos.x) - grab).max(0.0);
         let at = match item {
-            Item::Text(_) | Item::Audio(_) | Item::Shape(_) => DropAt::Time,
+            Item::Text(_) | Item::Shape(_) | Item::Filter(_) => DropAt::Time,
+            // Sounds go onto the sound row under the pointer, or stay on
+            // their own row when it is elsewhere.
+            Item::Audio(id) => match v.row_at(pos.y) {
+                Some(Row::Audio(l)) => DropAt::Sound(l as u32),
+                Some(Row::NewSound) => DropAt::NewSound,
+                _ => DropAt::Sound(self.project.audio.iter().find(|a| a.id == id).map_or(0, |a| a.lane)),
+            },
             Item::Clip(_) | Item::Overlay(_) => match v.row_at(pos.y) {
                 Some(Row::Layer(l)) => DropAt::Layer(l),
                 Some(Row::NewLayer | Row::Text(_)) => DropAt::NewTop,
@@ -696,14 +771,23 @@ impl Editor {
                     t.start = start;
                 }
             }
+            (Item::Audio(id), DropAt::Sound(lane)) => p.move_audio(id, start, lane),
+            (Item::Audio(id), DropAt::NewSound) => {
+                let lane = p.audio_lanes();
+                p.move_audio(id, start, lane);
+            }
             (Item::Audio(id), _) => {
-                if let Some(a) = p.audio_mut(id) {
-                    a.start = start;
-                }
+                let lane = p.audio.iter().find(|a| a.id == id).map_or(0, |a| a.lane);
+                p.move_audio(id, start, lane);
             }
             (Item::Shape(id), _) => {
                 if let Some(s) = p.shape_mut(id) {
                     s.start = start;
+                }
+            }
+            (Item::Filter(id), _) => {
+                if let Some(f) = p.filter_item_mut(id) {
+                    f.start = start;
                 }
             }
             (Item::Clip(id), DropAt::Main(slot)) => {
@@ -722,7 +806,7 @@ impl Editor {
                     self.selection = Selection::Overlay(id);
                 }
             }
-            (Item::Clip(id), DropAt::NewTop | DropAt::Time) => {
+            (Item::Clip(id), DropAt::NewTop | DropAt::Time | DropAt::Sound(_) | DropAt::NewSound) => {
                 let top = p.layer_count();
                 if p.clip_to_layer(id, start, top, false) {
                     self.selection = Selection::Overlay(id);
@@ -740,7 +824,7 @@ impl Editor {
                 }
                 self.settle_overlay(id);
             }
-            (Item::Overlay(id), DropAt::NewTop | DropAt::Time) => {
+            (Item::Overlay(id), DropAt::NewTop | DropAt::Time | DropAt::Sound(_) | DropAt::NewSound) => {
                 let top = p.layer_count();
                 if let Some(o) = p.overlay_mut(id) {
                     o.start = start;
@@ -824,15 +908,36 @@ impl Editor {
         };
         let visual = matches!(moving, Some(Item::Clip(_) | Item::Overlay(_)));
 
-        // Rows and their names.
+        // Rows and their names. A group of rows (texts, filters, sounds) is
+        // named on its first row in view, so the name stays when the rows
+        // scroll.
+        let first_visible = |group: fn(&Row) -> bool| v.rows.iter().find(|(row, r)| group(row) && r.bottom() > v.rows_rect.top() + 4.0).map(|(row, _)| *row);
+        let text_head = first_visible(|r| matches!(r, Row::Text(_)));
+        let filter_head = first_visible(|r| matches!(r, Row::Filter(_)));
+        let audio_head = first_visible(|r| matches!(r, Row::Audio(_)));
         for (row, r) in &v.rows {
+            let named = |head: Option<Row>, name: &str| if head == Some(*row) { name.to_owned() } else { String::new() };
             let (tint, name, icon) = match *row {
-                Row::Text(lane) => (TEXT_COLOR, if lane == 0 { "Text & shapes".to_owned() } else { String::new() }, Some(Icon::Text)),
+                Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & shapes"), Some(Icon::Text)),
+                Row::Filter(_) => (FILTER_COLOR, named(filter_head, "Filters"), Some(Icon::Filter)),
                 Row::NewLayer => (ACCENT, String::new(), None),
                 Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
                 Row::Main => (Color32::WHITE, "Main track".to_owned(), Some(Icon::Film)),
-                Row::Audio(lane) => (AUDIO_COLOR, if lane == 0 { "Audio".to_owned() } else { String::new() }, Some(Icon::Music)),
+                Row::Audio(_) => (AUDIO_COLOR, named(audio_head, "Audio"), Some(Icon::Music)),
+                Row::NewSound => (AUDIO_COLOR, String::new(), None),
             };
+            if *row == Row::NewSound {
+                // Shown while a sound is dragged: drop here for a row of its own.
+                if matches!(moving, Some(Item::Audio(_))) {
+                    let lit = matches!(target, Some((_, (DropAt::NewSound, _))));
+                    let band = r.shrink2(vec2(0.0, 2.0));
+                    rows.rect_filled(band, 4, AUDIO_COLOR.gamma_multiply(if lit { 0.22 } else { 0.07 }));
+                    rows.rect_stroke(band, 4, Stroke::new(1.0, AUDIO_COLOR.gamma_multiply(0.6)), StrokeKind::Inside);
+                    let at = pos2(v.rows_rect.left() + 16.0, r.center().y);
+                    rows.text(at, Align2::LEFT_CENTER, "Drop here for a new sound row", FontId::proportional(12.0), AUDIO_COLOR);
+                }
+                continue;
+            }
             if *row == Row::NewLayer {
                 // Shown while a picture is dragged: drop here for a new layer.
                 if visual {
@@ -994,6 +1099,12 @@ impl Editor {
                     crate::editor::paint_shape_icon(&p.with_clip_rect(r.intersect(bounds)), pic, s.kind, color);
                 }
             }
+            Item::Filter(id) => {
+                if let Some(f) = self.project.filter_item(id) {
+                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", f.filter.label(), f.strength * 100.0) } else { f.filter.label().to_owned() };
+                    paint_box(p, r, bounds, FILTER_COLOR, Some(Icon::Filter), &label);
+                }
+            }
             Item::Audio(id) => {
                 if let Some(a) = self.project.audio.iter().find(|a| a.id == id) {
                     let label = file_name(&a.path);
@@ -1036,6 +1147,8 @@ impl Editor {
             DropAt::Time => v.items.iter().find(|(i, _, _)| *i == item).map(|(_, row, _)| *row),
             DropAt::Layer(l) => Some(Row::Layer(l)),
             DropAt::NewTop => Some(Row::NewLayer),
+            DropAt::Sound(l) => Some(Row::Audio(l as usize)),
+            DropAt::NewSound => Some(Row::NewSound),
         };
         let Some(r) = row.and_then(|row| v.row_rect(row)) else { return };
         let ghost = Rect::from_min_max(pos2(v.x(start), r.top()), pos2(v.x(start + length), r.bottom()));
@@ -1045,6 +1158,13 @@ impl Editor {
             if !self.project.layer_free(l, start, start + length, except) {
                 p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.top() - 3.0), pos2(v.rows_rect.right(), r.top() - 1.0)), 1, ACCENT);
                 p.text(pos2(ghost.left(), r.top() - 4.0), Align2::LEFT_BOTTOM, "New layer above", FontId::proportional(11.0), ACCENT);
+            }
+        }
+        // No room on that sound row: it goes on a new row just below it.
+        if let (DropAt::Sound(l), Item::Audio(id)) = (at, item) {
+            if !self.project.audio_lane_free(l, start, start + length, Some(id)) {
+                p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.bottom() + 1.0), pos2(v.rows_rect.right(), r.bottom() + 3.0)), 1, AUDIO_COLOR);
+                p.text(pos2(ghost.left(), r.bottom() + 4.0), Align2::LEFT_TOP, "New row below", FontId::proportional(11.0), AUDIO_COLOR);
             }
         }
         p.rect_filled(ghost.translate(vec2(0.0, 3.0)).expand(2.0), 8, Color32::from_black_alpha(110));

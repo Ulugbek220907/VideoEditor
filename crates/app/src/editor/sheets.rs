@@ -7,7 +7,7 @@ use crate::widgets::{self, chip, ACCENT, DIM, RAISED, TEXT};
 use editor_core::compose::clip_quad;
 use editor_core::{
     Adjust, Clip, ClipKind, Filter, FilterGroup, Fit, Mask, MaskShape, Orientation, Resolution, ShapeKind, SoundFx, TextOverlay, Transform,
-    TransitionKind, Voice,
+    TransitionKind, Voice, MIN_CLIP,
 };
 use egui::{Color32, Sense, Stroke, Ui, Vec2};
 
@@ -166,9 +166,64 @@ pub(crate) fn chip_rows(ui: &mut Ui, wrap: bool, id: &str, add: impl FnOnce(&mut
 fn labelled(ui: &mut Ui, label: &str, slider: egui::Slider<'_>) -> egui::Response {
     ui.horizontal(|ui| {
         ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
+        fit_rail(ui, true, 420.0);
         ui.add(slider)
     })
     .inner
+}
+
+/// Room kept for a slider's number box (wide enough for "-180°" or "100%").
+const NUMBER_W: f32 = 76.0;
+
+/// Makes the next slider's rail fill what is left of the row (at most
+/// `max`), keeping room for its number box when it shows one, so the row
+/// never sticks out of its panel.
+pub(crate) fn fit_rail(ui: &mut Ui, number: bool, max: f32) {
+    let keep = if number { ui.spacing().item_spacing.x + NUMBER_W } else { 0.0 };
+    ui.spacing_mut().slider_width = (ui.available_width() - keep).clamp(40.0, max);
+}
+
+/// A filter's strength, 0..100%.
+fn strength_ui(ui: &mut Ui, strength: &mut f32) {
+    ui.horizontal(|ui| {
+        ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new("Strength").color(DIM)));
+        let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
+        fit_rail(ui, true, 420.0);
+        ui.add(egui::Slider::new(strength, 0.0..=1.0).custom_formatter(pct));
+    });
+}
+
+/// Brightness, contrast and the other colour sliders, with a reset.
+fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool) {
+    let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}", v * 100.0);
+    // The side panel scrolls as a whole; the bottom sheet keeps it short.
+    let height = if wide { f32::INFINITY } else { 150.0 };
+    egui::ScrollArea::vertical().max_height(height).id_salt("adjust").show(ui, |ui| {
+        for (label, value) in [
+            ("Brightness", &mut a.brightness),
+            ("Contrast", &mut a.contrast),
+            ("Saturation", &mut a.saturation),
+            ("Warmth", &mut a.warmth),
+            ("Tint", &mut a.tint),
+            ("Highlights", &mut a.highlights),
+            ("Shadows", &mut a.shadows),
+        ] {
+            ui.horizontal(|ui| {
+                ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
+                fit_rail(ui, true, 420.0);
+                let r = ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(signed));
+                // Double tap puts a slider back to neutral.
+                if r.double_clicked() {
+                    *value = 0.0;
+                }
+            });
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        if ui.add_enabled(!a.is_identity(), |ui: &mut Ui| chip(ui, false, "Reset all")).clicked() {
+            *a = Adjust::default();
+        }
+    });
 }
 
 /// Draws a shape kind as a small filled icon.
@@ -312,12 +367,12 @@ impl Editor {
                         c.xform.y = place(row, half(1, out_h));
                     }
                     ui.vertical(|ui| {
-                        ui.spacing_mut().slider_width = (ui.available_width() - 80.0).clamp(60.0, 330.0);
                         for (label, value, span) in [("X", &mut c.xform.x, out_w), ("Y", &mut c.xform.y, out_h)] {
                             ui.horizontal(|ui| {
                                 ui.add_sized([22.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
                                 // Shown as the centre's position in output pixels.
                                 let pixels = move |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}", (0.5 + v) * span as f64);
+                                fit_rail(ui, true, 330.0);
                                 ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(pixels));
                             });
                         }
@@ -325,10 +380,12 @@ impl Editor {
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Size").color(DIM)));
+                    fit_rail(ui, true, 420.0);
                     ui.add(egui::Slider::new(&mut c.xform.scale, 0.1..=5.0).logarithmic(true).custom_formatter(percent));
                 });
                 ui.horizontal(|ui| {
                     ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Rotate").color(DIM)));
+                    fit_rail(ui, true, 420.0);
                     ui.add(egui::Slider::new(&mut c.xform.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
                 });
                 ui.horizontal_wrapped(|ui| {
@@ -348,38 +405,19 @@ impl Editor {
             }
             (Sheet::Adjust, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                let a = &mut c.adjust;
-                let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}", v * 100.0);
-                // The side panel scrolls as a whole; the bottom sheet keeps it short.
-                let height = if wide { f32::INFINITY } else { 150.0 };
-                egui::ScrollArea::vertical().max_height(height).id_salt("adjust").show(ui, |ui| {
-                    for (label, value) in [
-                        ("Brightness", &mut a.brightness),
-                        ("Contrast", &mut a.contrast),
-                        ("Saturation", &mut a.saturation),
-                        ("Warmth", &mut a.warmth),
-                        ("Tint", &mut a.tint),
-                        ("Highlights", &mut a.highlights),
-                        ("Shadows", &mut a.shadows),
-                    ] {
-                        ui.horizontal(|ui| {
-                            ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
-                            let r = ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(signed));
-                            // Double tap puts a slider back to neutral.
-                            if r.double_clicked() {
-                                *value = 0.0;
-                            }
-                        });
-                    }
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if ui.add_enabled(!a.is_identity(), |ui: &mut Ui| chip(ui, false, "Reset all")).clicked() {
-                        *a = Adjust::default();
-                    }
-                });
-                self.save_look_ui(ui, id);
+                adjust_ui(ui, &mut c.adjust, wide);
+                let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
+                self.save_look_ui(ui, look);
+            }
+            (Sheet::Adjust, Selection::Filter(id)) => {
+                let Some(f) = self.project.filter_item_mut(id) else { return };
+                ui.colored_label(DIM, "Changes the colours of everything under this filter");
+                adjust_ui(ui, &mut f.adjust, wide);
+                let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
+                self.save_look_ui(ui, look);
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => self.filter_ui(ui, id),
+            (Sheet::Filter, Selection::Filter(id)) => self.filter_item_ui(ui, id),
             (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let mut speed = self.project.any_clip(id).map_or(1.0, |c| c.speed);
                 if speed_ui(ui, &mut speed) {
@@ -437,6 +475,7 @@ impl Editor {
                         }
                     });
                     ui.horizontal_wrapped(|ui| {
+                        fit_rail(ui, true, 220.0);
                         ui.add_enabled(c.transition.kind != TransitionKind::None, egui::Slider::new(&mut c.transition.duration, 0.1..=2.0).fixed_decimals(1).suffix(" s"));
                         if chip(ui, false, "Apply to all").clicked() {
                             apply_all = Some(c.transition);
@@ -479,6 +518,7 @@ impl Editor {
                 });
                 ui.horizontal(|ui| {
                     ui.colored_label(DIM, "Size");
+                    fit_rail(ui, false, 420.0);
                     ui.add(egui::Slider::new(&mut t.size, 0.02..=0.25).show_value(false));
                 });
                 if let Some(color) = swatches(ui, t.color) {
@@ -493,15 +533,18 @@ impl Editor {
                 let Some(a) = self.project.audio_mut(id) else { return };
                 ui.horizontal(|ui| {
                     ui.colored_label(DIM, "In  ");
+                    fit_rail(ui, true, 420.0);
                     ui.add(egui::Slider::new(&mut a.fade_in, 0.0..=5.0).fixed_decimals(1).suffix(" s"));
                 });
                 ui.horizontal(|ui| {
                     ui.colored_label(DIM, "Out");
+                    fit_rail(ui, true, 420.0);
                     ui.add(egui::Slider::new(&mut a.fade_out, 0.0..=5.0).fixed_decimals(1).suffix(" s"));
                 });
             }
             (Sheet::Opacity, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = self.project.any_clip_mut(id) {
+                    fit_rail(ui, true, 420.0);
                     ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0).custom_formatter(percent));
                 }
             }
@@ -530,6 +573,7 @@ impl Editor {
                         ui.painter().circle_filled(swatch.center(), 11.0, col);
                         ui.painter().circle_stroke(swatch.center(), 12.0, Stroke::new(1.0, DIM));
                         ui.colored_label(DIM, "Strength");
+                        fit_rail(ui, false, 420.0);
                         ui.add(egui::Slider::new(&mut key.tolerance, 0.02..=0.7).show_value(false));
                     });
                 }
@@ -545,26 +589,31 @@ impl Editor {
     /// The project's shape, quality and frame rate.
     pub(crate) fn settings_ui(&mut self, ui: &mut Ui) {
         let p = &mut self.project;
+        // Each setting's name on its own line, so nothing breaks oddly in a
+        // narrow panel.
+        let heading = |ui: &mut Ui, text: String| {
+            ui.add_space(2.0);
+            ui.label(egui::RichText::new(text).size(12.5).color(DIM));
+        };
+        heading(ui, "Shape".into());
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(DIM, "Shape");
             for o in Orientation::ALL {
                 if chip(ui, p.settings.orientation == o, o.label()).clicked() {
                     p.settings.orientation = o;
                 }
             }
         });
+        let (w, h) = p.settings.size();
+        heading(ui, format!("Quality · {w} × {h} pixels"));
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(DIM, "Quality");
             for r in Resolution::ALL {
                 if chip(ui, p.settings.resolution == r, r.label()).clicked() {
                     p.settings.resolution = r;
                 }
             }
-            let (w, h) = p.settings.size();
-            ui.colored_label(DIM, format!("{w} × {h}"));
         });
+        heading(ui, "Frame rate (per second)".into());
         ui.horizontal_wrapped(|ui| {
-            ui.colored_label(DIM, "Frame rate");
             for fps in [24, 25, 30, 50, 60] {
                 if chip(ui, p.settings.fps == fps, &fps.to_string()).clicked() {
                     p.settings.fps = fps;
@@ -592,6 +641,7 @@ impl Editor {
         let curve_drag = &mut self.curve_drag;
         let Some(c) = self.project.any_clip_mut(id) else { return };
         ui.horizontal_wrapped(|ui| {
+            fit_rail(ui, true, 220.0);
             ui.add(egui::Slider::new(&mut c.volume, 0.0..=2.0).custom_formatter(percent));
             if chip(ui, c.volume == 0.0, "Mute").clicked() {
                 c.volume = if c.volume == 0.0 { 1.0 } else { 0.0 };
@@ -614,6 +664,7 @@ impl Editor {
         let curve_drag = &mut self.curve_drag;
         let Some(a) = self.project.audio_mut(id) else { return };
         ui.horizontal_wrapped(|ui| {
+            fit_rail(ui, true, 220.0);
             ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).custom_formatter(percent));
             if chip(ui, a.volume == 0.0, "Mute").clicked() {
                 a.volume = if a.volume == 0.0 { 1.0 } else { 0.0 };
@@ -634,17 +685,101 @@ impl Editor {
         let start = self.clip_start(id);
         let t = self.time;
         let Some(c) = self.project.any_clip(id) else { return };
-        let (path, src) = (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, start, t) });
-        let ctx = ui.ctx().clone();
-        self.previews.want(&ctx, &self.backend, &path, src, &self.looks.items);
-        let Some(c) = self.project.any_clip(id) else { return };
+        let source = (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, start, t) });
         let (current, strength, adjust) = (c.filter, c.filter_strength, c.adjust);
+        let choice = self.filter_grid(ui, Some(source), current, strength, adjust);
+        let mut all = false;
+        if let Some(c) = self.project.any_clip_mut(id) {
+            if let Some((f, s, a)) = choice {
+                c.filter = f;
+                c.filter_strength = s;
+                if let Some(a) = a {
+                    c.adjust = a;
+                }
+            }
+            if c.filter != Filter::None {
+                strength_ui(ui, &mut c.filter_strength);
+            }
+            ui.horizontal_wrapped(|ui| {
+                all = chip(ui, false, "Apply to all clips").on_hover_text("Give every clip this filter and these adjustments").clicked();
+            });
+        }
+        if all {
+            if let Some(c) = self.project.any_clip(id).cloned() {
+                for other in self.project.clips.iter_mut().chain(self.project.overlays.iter_mut().map(|o| &mut o.clip)) {
+                    (other.filter, other.filter_strength, other.adjust) = (c.filter, c.filter_strength, c.adjust);
+                }
+                let ctx = ui.ctx().clone();
+                self.say(&ctx, "Every clip has this look now");
+            }
+        }
+        if let Some(c) = self.project.any_clip(id) {
+            let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
+            self.save_look_ui(ui, look);
+        }
+    }
+
+    /// The settings of a filter on its own row of the timeline: which
+    /// filter, how strong, and how long.
+    fn filter_item_ui(&mut self, ui: &mut Ui, id: u64) {
+        // The previews show the main track's picture under the playhead.
+        let t = self.time;
+        let p = &self.project;
+        let source = p.clip_at(t).map(|i| {
+            let c = &p.clips[i];
+            (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, p.layout()[i].start, t) })
+        });
+        let Some(f) = self.project.filter_item(id) else { return };
+        let (current, strength, adjust) = (f.filter, f.strength, f.adjust);
+        ui.colored_label(DIM, "Colours everything under it on the timeline; drag its ends there to change when");
+        let choice = self.filter_grid(ui, source, current, strength, adjust);
+        let Some(f) = self.project.filter_item_mut(id) else { return };
+        if let Some((filter, s, a)) = choice {
+            f.filter = filter;
+            f.strength = s;
+            if let Some(a) = a {
+                f.adjust = a;
+            }
+        }
+        strength_ui(ui, &mut f.strength);
+        ui.horizontal(|ui| {
+            ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new("Length").color(DIM)));
+            fit_rail(ui, true, 420.0);
+            ui.add(egui::Slider::new(&mut f.duration, MIN_CLIP..=60.0).logarithmic(true).fixed_decimals(1).suffix(" s"));
+        });
+        let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
+        self.save_look_ui(ui, look);
+    }
+
+    /// The filter tiles, in groups, then the saved looks. Previews are made
+    /// from the picture at `source` (a file and a time in it). Returns the
+    /// filter, strength and (for saved looks) adjustments picked.
+    fn filter_grid(&mut self, ui: &mut Ui, source: Option<(std::path::PathBuf, f64)>, current: Filter, strength: f32, adjust: Adjust) -> Option<(Filter, f32, Option<Adjust>)> {
+        self.filter_grid_with(ui, source, current, strength, adjust, false)
+    }
+
+    /// [`Self::filter_grid`]; with `drag` the tiles can also be dragged onto
+    /// the timeline (the library).
+    pub(crate) fn filter_grid_with(
+        &mut self,
+        ui: &mut Ui,
+        source: Option<(std::path::PathBuf, f64)>,
+        current: Filter,
+        strength: f32,
+        adjust: Adjust,
+        drag: bool,
+    ) -> Option<(Filter, f32, Option<Adjust>)> {
+        let ctx = ui.ctx().clone();
+        if let Some((path, src)) = &source {
+            self.previews.want(&ctx, &self.backend, path, *src, &self.looks.items);
+        }
         let mut choice: Option<(Filter, f32, Option<Adjust>)> = None;
         let mut remove = None;
         let tile = Vec2::new(64.0, 64.0);
         let wide = self.wide;
+        let sense = if drag { Sense::click_and_drag() } else { Sense::click() };
         let show = |ui: &mut Ui, swatch: &Swatch, selected: bool, label: &str| -> egui::Response {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile.x, tile.y + 16.0), Sense::click());
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile.x, tile.y + 16.0), sense);
             let pic = egui::Rect::from_min_size(rect.min, tile);
             ui.painter().rect_filled(pic, 8, RAISED);
             if let Some(tex) = self.previews.tile(swatch) {
@@ -669,8 +804,15 @@ impl Editor {
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     for f in Filter::ALL.into_iter().filter(|f| f.group() == group) {
-                        if show(ui, &Swatch::Filter(f), current == f, f.label()).clicked() {
+                        let resp = show(ui, &Swatch::Filter(f), current == f, f.label());
+                        if resp.clicked() {
                             choice = Some((f, if f == current { strength } else { 1.0 }, None));
+                        }
+                        if drag {
+                            resp.dnd_set_drag_payload(super::LibraryDrag::Filter(f, 1.0, None));
+                            if resp.dragged() {
+                                super::library::drag_preview(&ctx, f.label());
+                            }
                         }
                     }
                 });
@@ -685,6 +827,12 @@ impl Editor {
                         if resp.clicked() {
                             choice = Some((look.filter, look.strength, Some(look.adjust)));
                         }
+                        if drag {
+                            resp.dnd_set_drag_payload(super::LibraryDrag::Filter(look.filter, look.strength, Some(look.adjust)));
+                            if resp.dragged() {
+                                super::library::drag_preview(&ctx, &look.name);
+                            }
+                        }
                         resp.context_menu(|ui| {
                             if ui.button("Delete this look").clicked() {
                                 remove = Some(i);
@@ -696,45 +844,14 @@ impl Editor {
                 ui.colored_label(DIM, egui::RichText::new("Right click or long press a look to delete it").small());
             }
         });
-        let mut all = false;
-        if let Some(c) = self.project.any_clip_mut(id) {
-            if let Some((f, s, a)) = choice {
-                c.filter = f;
-                c.filter_strength = s;
-                if let Some(a) = a {
-                    c.adjust = a;
-                }
-            }
-            if c.filter != Filter::None {
-                ui.horizontal(|ui| {
-                    ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new("Strength").color(DIM)));
-                    let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
-                    ui.add(egui::Slider::new(&mut c.filter_strength, 0.0..=1.0).custom_formatter(pct));
-                });
-            }
-            ui.horizontal_wrapped(|ui| {
-                all = chip(ui, false, "Apply to all clips").on_hover_text("Give every clip this filter and these adjustments").clicked();
-            });
-        }
         if let Some(i) = remove {
             self.looks.remove(i);
         }
-        if all {
-            if let Some(c) = self.project.any_clip(id).cloned() {
-                for other in self.project.clips.iter_mut().chain(self.project.overlays.iter_mut().map(|o| &mut o.clip)) {
-                    (other.filter, other.filter_strength, other.adjust) = (c.filter, c.filter_strength, c.adjust);
-                }
-                let ctx = ui.ctx().clone();
-                self.say(&ctx, "Every clip has this look now");
-            }
-        }
-        self.save_look_ui(ui, id);
+        choice
     }
 
-    /// "Save look": keeps the clip's filter and adjustments to use again.
-    fn save_look_ui(&mut self, ui: &mut Ui, id: u64) {
-        let Some(c) = self.project.any_clip(id) else { return };
-        let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
+    /// "Save look": keeps a filter and adjustments to use again.
+    fn save_look_ui(&mut self, ui: &mut Ui, look: SavedLook) {
         let plain = look.filter == Filter::None && look.adjust.is_identity();
         match &mut self.naming_look {
             None => {
@@ -853,6 +970,7 @@ fn speed_ui(ui: &mut Ui, speed: &mut f64) -> bool {
             }
         }
     });
+    fit_rail(ui, true, 420.0);
     ui.add(egui::Slider::new(speed, 0.25..=4.0).logarithmic(true).fixed_decimals(2).suffix("x"));
     *speed != before
 }

@@ -337,7 +337,7 @@ impl Home {
         let more = Rect::from_center_size(pos2(rect.right() - 22.0, pic.bottom() + 32.0), vec2(32.0, 32.0));
         let path = s.path.clone();
         let name = s.name.clone();
-        let more_resp = ui.put(more, |ui: &mut Ui| icon_button(ui, Icon::More, 30.0)).on_hover_text("Rename, duplicate or delete");
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 30.0)).on_hover_text("Rename, duplicate or delete");
         let mut action = None;
         egui::Popup::menu(&more_resp).show(|ui| {
             if ui.button("Open").clicked() {
@@ -457,7 +457,7 @@ impl Home {
         text.text(pos2(pic.right() + 12.0, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.5), DIM);
         let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(40.0, 40.0));
         let (path, name) = (s.path.clone(), s.name.clone());
-        let more_resp = ui.put(more, |ui: &mut Ui| icon_button(ui, Icon::More, 40.0));
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 40.0));
         let mut action = None;
         egui::Popup::menu(&more_resp).show(|ui| {
             if ui.button("Rename…").clicked() {
