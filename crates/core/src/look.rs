@@ -303,6 +303,25 @@ fn hash(x: u32, y: u32, seed: u32) -> u32 {
 
 /// A picture with a filter (at a strength) and adjustments applied, for
 /// filter previews.
+/// Grades a whole frame in place: a filter on the timeline over everything
+/// under it. `seed` moves the film grain from frame to frame.
+pub fn grade_frame(frame: &mut Frame, filter: Filter, strength: f32, adjust: &Adjust, seed: u32) {
+    use rayon::prelude::*;
+    let g = Grade::new(filter, strength, adjust, seed);
+    let (w, h) = (frame.width, frame.height);
+    if w == 0 || h == 0 {
+        return;
+    }
+    let spatial = g.spatial();
+    frame.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let raw = [px[0] as u32, px[1] as u32, px[2] as u32];
+            let c = if spatial { g.apply_at(raw, x as f32, y as f32, w as f32, h as f32) } else { g.apply(raw) };
+            px[..3].copy_from_slice(&c);
+        }
+    });
+}
+
 pub fn graded(frame: &Frame, filter: Filter, strength: f32, adjust: &Adjust) -> Frame {
     let g = Grade::new(filter, strength, adjust, 7);
     let (w, h) = (frame.width as f32, frame.height as f32);

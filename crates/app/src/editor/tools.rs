@@ -14,6 +14,7 @@ use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Act {
     AddMedia,
+    AddFilter,
     AddLayer,
     AddText,
     AddAudio,
@@ -65,6 +66,7 @@ impl Editor {
                 t.push(act(Icon::Layers, "Layer", Act::AddLayer, true, "Add a picture or video over the main track"));
                 t.push(act(Icon::Text, "Text", Act::AddText, true, "Add text at the playhead"));
                 t.push(sheet(Icon::Shape, "Shape", Sheet::AddShape, true));
+                t.push(act(Icon::Filter, "Filter", Act::AddFilter, true, "Put a filter on the timeline at the playhead"));
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, "Add music or sounds"));
                 t.push(act(Icon::Split, "Split", Act::Split, !p.clips.is_empty(), "Split the clip under the playhead (Ctrl+B)"));
                 if self.has_clipboard() {
@@ -120,6 +122,14 @@ impl Editor {
                 t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
                 t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
             }
+            Selection::Filter(_) => {
+                t.push(sheet(Icon::Filter, "Filter", Sheet::Filter, true));
+                t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
+                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            }
             Selection::Audio(_) => {
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, true));
                 t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
@@ -137,6 +147,9 @@ impl Editor {
     pub(crate) fn run_act(&mut self, ctx: &egui::Context, shared: &Shared, a: Act) {
         match a {
             Act::AddMedia => self.open_browser(Pick::Media, shared),
+            Act::AddFilter => {
+                self.add_filter_item(editor_core::Filter::Film, self.time);
+            }
             Act::AddLayer => self.open_browser(Pick::Overlay, shared),
             Act::AddAudio => self.open_browser(Pick::Audio, shared),
             Act::AddText => self.add_text(),
@@ -203,23 +216,32 @@ impl Editor {
 
     /// The inspector on the right of the desktop layout.
     pub(crate) fn inspector(&mut self, ui: &mut Ui, shared: &Shared) {
+        egui::ScrollArea::vertical().id_salt("inspector").auto_shrink(false).show(ui, |ui| {
+            let room = ui.max_rect().width();
+            self.inspector_body(ui, shared);
+            self.overflow = (ui.min_rect().width() - room).max(0.0);
+        });
+    }
+
+    fn inspector_body(&mut self, ui: &mut Ui, shared: &Shared) {
         let ctx = ui.ctx().clone();
         let tools = self.tool_list();
-        egui::ScrollArea::vertical().id_salt("inspector").auto_shrink(false).show(ui, |ui| {
+        {
             let (title, detail) = self.selection_title();
             ui.horizontal(|ui| {
-                ui.vertical(|ui| {
-                    ui.label(egui::RichText::new(title).size(17.0).color(TEXT));
+                // The close button gets its room first; long names are cut
+                // short in what is left.
+                let selected = self.selection != Selection::None;
+                let room = ui.available_width() - if selected { 30.0 + ui.spacing().item_spacing.x } else { 0.0 };
+                ui.allocate_ui_with_layout(Vec2::new(room.max(40.0), 0.0), Layout::top_down(Align::Min), |ui| {
+                    ui.set_width(room.max(40.0));
+                    ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).color(TEXT)).truncate());
                     if !detail.is_empty() {
                         ui.add(egui::Label::new(egui::RichText::new(detail).size(12.0).color(DIM)).truncate());
                     }
                 });
-                if self.selection != Selection::None {
-                    ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                        if icon_button(ui, Icon::Close, 30.0).on_hover_text("Deselect (Esc)").clicked() {
-                            self.select(Selection::None);
-                        }
-                    });
+                if selected && icon_button(ui, Icon::Close, 30.0).on_hover_text("Deselect (Esc)").clicked() {
+                    self.select(Selection::None);
                 }
             });
             ui.add_space(4.0);
@@ -252,12 +274,15 @@ impl Editor {
                 ui.label(egui::RichText::new(tip).color(DIM).size(12.5));
                 return;
             }
-            // Actions as small buttons.
+            // Actions as small buttons, sized to fit on one row.
+            let acts: Vec<&Tool> = tools.iter().filter(|t| matches!(t.kind, Kind::Act(_))).collect();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                for tool in tools.iter().filter(|t| matches!(t.kind, Kind::Act(_))) {
+                let n = acts.len().max(1) as f32;
+                let size = ((ui.available_width() - 4.0 * (n - 1.0)) / n).floor().clamp(28.0, 38.0);
+                for tool in acts {
                     let Kind::Act(a) = tool.kind else { continue };
-                    let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon));
+                    let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon, size));
                     let hint = if tool.hint.is_empty() { tool.label } else { tool.hint };
                     if resp.on_hover_text(format!("{}\n{hint}", tool.label)).clicked() {
                         self.run_act(&ctx, shared, a);
@@ -273,25 +298,38 @@ impl Editor {
                     self.sheet = s;
                 }
             }
+            // Named tabs when they fit on one row; otherwise compact icons
+            // (named when the pointer rests on them) with the open one's
+            // name under them.
+            let gap = 4.0;
+            let named_w: f32 = tabs.iter().map(|t| tab_width(ui, t.label) + gap).sum::<f32>() - gap;
+            let named = named_w <= ui.available_width();
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(4.0, 6.0);
+                ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
                 for tool in &tabs {
                     let Kind::Sheet(s) = tool.kind else { continue };
-                    if tab(ui, self.sheet == s, tool.icon, tool.label).clicked() {
+                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon).on_hover_text(tool.label) };
+                    if resp.clicked() {
                         self.sheet = s;
                     }
                 }
             });
+            if !named {
+                if let Some(t) = tabs.iter().find(|t| t.kind == Kind::Sheet(self.sheet)) {
+                    ui.add_space(2.0);
+                    ui.label(egui::RichText::new(t.label).size(15.0).color(TEXT));
+                }
+            }
             ui.add_space(2.0);
             ui.separator();
             if self.sheet != Sheet::None {
                 self.sheet_ui(ui);
             }
-        });
+        }
     }
 
     /// What the inspector calls the selection, and a detail line.
-    fn selection_title(&self) -> (String, String) {
+    pub(crate) fn selection_title(&self) -> (String, String) {
         let p = &self.project;
         let name = |path: &std::path::Path| crate::timeline::file_name(path);
         match self.selection {
@@ -307,6 +345,7 @@ impl Editor {
             }
             Selection::Text(id) => ("Text".into(), p.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default()),
             Selection::Shape(id) => ("Shape".into(), p.shape(id).map(|s| format!("{} · {:.1} s", s.kind.label(), s.duration)).unwrap_or_default()),
+            Selection::Filter(id) => ("Filter".into(), p.filter_item(id).map(|f| format!("{} · {:.1} s", f.filter.label(), f.duration)).unwrap_or_default()),
             Selection::Audio(id) => {
                 let detail = p.audio.iter().find(|a| a.id == id).map(|a| format!("{} · {:.1} s", name(&a.path), a.duration())).unwrap_or_default();
                 ("Sound".into(), detail)
@@ -316,11 +355,28 @@ impl Editor {
 }
 
 /// A small square action button with an icon (its name is in the tooltip).
-fn small_action(ui: &mut Ui, icon: Icon) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(38.0), Sense::click());
+fn small_action(ui: &mut Ui, icon: Icon, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let color = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.5) };
     ui.painter().rect_filled(rect, 8, if resp.hovered() { RAISED.gamma_multiply(1.4) } else { RAISED });
     icon.paint(ui.painter(), rect.center(), color);
+    resp
+}
+
+/// Width of a named tab.
+fn tab_width(ui: &Ui, label: &str) -> f32 {
+    ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 40.0
+}
+
+/// A compact tab of the inspector: just its icon, lit when open.
+fn icon_tab(ui: &mut Ui, open: bool, icon: Icon) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 34.0), Sense::click());
+    let fill = if open { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.3) };
+    ui.painter().rect_filled(rect, 10, fill);
+    if open {
+        ui.painter().rect_stroke(rect, 10, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
+    }
+    icon.paint(ui.painter(), rect.center(), if open { ACCENT } else { TEXT });
     resp
 }
 

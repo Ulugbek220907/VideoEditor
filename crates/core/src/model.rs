@@ -775,6 +775,10 @@ pub struct AudioClip {
     pub speed: f64,
     #[serde(default)]
     pub sound: SoundFx,
+    /// The sound row it sits on (0 is the top one). Sounds on one row never
+    /// overlap.
+    #[serde(default)]
+    pub lane: u32,
 }
 
 impl AudioClip {
@@ -809,6 +813,37 @@ pub struct Span {
     pub overlap: f64,
 }
 
+/// How long a filter put on the timeline lasts at first, in seconds.
+pub const FILTER_DURATION: f64 = 3.0;
+
+/// A filter with a place of its own on the timeline: for its stretch of
+/// time it colours everything under it (the main track and the layers), the
+/// way an adjustment layer does. Shapes and texts keep their colours.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct FilterItem {
+    pub id: u64,
+    pub filter: Filter,
+    /// How strongly the filter shows, 0..1.
+    #[serde(default = "one")]
+    pub strength: f32,
+    /// Colour adjustments on top of the filter.
+    #[serde(default)]
+    pub adjust: Adjust,
+    pub start: f64,
+    pub duration: f64,
+}
+
+impl FilterItem {
+    pub fn new(filter: Filter, start: f64) -> Self {
+        FilterItem { id: 0, filter, strength: 1.0, adjust: Adjust::default(), start, duration: FILTER_DURATION }
+    }
+
+    /// Whether it changes the picture at all.
+    pub fn is_neutral(&self) -> bool {
+        (self.filter == Filter::None || self.strength <= 0.0) && self.adjust.is_identity()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct Project {
     pub name: String,
@@ -822,6 +857,10 @@ pub struct Project {
     /// Shapes, drawn over the layers and under the texts.
     #[serde(default)]
     pub shapes: Vec<ShapeItem>,
+    /// Filters with a place of their own on the timeline, applied to the
+    /// main track and the layers under them.
+    #[serde(default)]
+    pub filters: Vec<FilterItem>,
     /// Media brought into the project, whether or not it is on the timeline
     /// (the desktop's media library).
     #[serde(default)]
@@ -839,6 +878,7 @@ impl Project {
             audio: Vec::new(),
             overlays: Vec::new(),
             shapes: Vec::new(),
+            filters: Vec::new(),
             library: Vec::new(),
             next_id: 1,
         }
@@ -851,6 +891,7 @@ impl Project {
     pub fn from_json(s: &str) -> Result<Self, String> {
         let mut p: Project = serde_json::from_str(s).map_err(|e| e.to_string())?;
         p.migrate_layers();
+        p.migrate_audio_lanes();
         if p.library.is_empty() {
             p.library = p.media_paths();
         }
@@ -939,7 +980,8 @@ impl Project {
         let audio = self.audio.iter().map(|a| a.start + a.duration());
         let overlays = self.overlays.iter().map(|o| o.start + o.clip.duration());
         let shapes = self.shapes.iter().map(|s| s.start + s.duration);
-        texts.chain(audio).chain(overlays).chain(shapes).fold(0.0, f64::max)
+        let filters = self.filters.iter().map(|f| f.start + f.duration);
+        texts.chain(audio).chain(overlays).chain(shapes).chain(filters).fold(0.0, f64::max)
     }
 
     pub fn total_frames(&self) -> u64 {
@@ -1283,12 +1325,106 @@ impl Project {
         id
     }
 
+    /// Adds a sound (a copy, or one taken from a clip) on its own row if
+    /// that stretch is free there, else on the first row where it is.
     pub fn insert_audio(&mut self, mut audio: AudioClip) -> u64 {
         audio.id = self.new_id();
         audio.start = audio.start.max(0.0);
+        let end = audio.start + audio.duration();
+        if !self.audio_lane_free(audio.lane, audio.start, end, None) {
+            audio.lane = self.free_audio_lane(audio.start, end);
+        }
         let id = audio.id;
         self.audio.push(audio);
         id
+    }
+
+    /// Number of sound rows in use.
+    pub fn audio_lanes(&self) -> u32 {
+        self.audio.iter().map(|a| a.lane + 1).max().unwrap_or(0)
+    }
+
+    /// Whether sound row `lane` is free between `start` and `end`,
+    /// leaving out the sound `except`.
+    pub fn audio_lane_free(&self, lane: u32, start: f64, end: f64, except: Option<u64>) -> bool {
+        self.audio.iter().filter(|a| a.lane == lane && Some(a.id) != except).all(|a| !overlap((a.start, a.start + a.duration()), (start, end)))
+    }
+
+    /// The first sound row that is free between `start` and `end`.
+    pub fn free_audio_lane(&self, start: f64, end: f64) -> u32 {
+        (0..).find(|&l| self.audio_lane_free(l, start, end, None)).unwrap_or(0)
+    }
+
+    /// Moves a sound to timeline time `start` on row `lane`. Where that
+    /// stretch of the row is taken it gets a new row of its own just below.
+    pub fn move_audio(&mut self, id: u64, start: f64, lane: u32) {
+        let Some(length) = self.audio.iter().find(|a| a.id == id).map(|a| a.duration()) else { return };
+        let start = start.max(0.0);
+        let lane = if self.audio_lane_free(lane, start, start + length, Some(id)) {
+            lane
+        } else {
+            for a in self.audio.iter_mut().filter(|a| a.id != id && a.lane > lane) {
+                a.lane += 1;
+            }
+            lane + 1
+        };
+        if let Some(a) = self.audio_mut(id) {
+            a.start = start;
+            a.lane = lane;
+        }
+        self.tidy_audio();
+    }
+
+    /// Sounds saved before they had rows of their own all say row 0: put
+    /// each on the first row where it fits, the way they used to be shown.
+    fn migrate_audio_lanes(&mut self) {
+        if self.audio.iter().any(|a| a.lane != 0) {
+            self.tidy_audio();
+            return;
+        }
+        let mut order: Vec<usize> = (0..self.audio.len()).collect();
+        order.sort_by(|&a, &b| self.audio[a].start.total_cmp(&self.audio[b].start).then(a.cmp(&b)));
+        let mut ends: Vec<f64> = Vec::new();
+        for i in order {
+            let (start, end) = (self.audio[i].start, self.audio[i].start + self.audio[i].duration());
+            let lane = ends.iter().position(|e| *e <= start + 1e-6).unwrap_or(ends.len());
+            if lane == ends.len() {
+                ends.push(end);
+            } else {
+                ends[lane] = end;
+            }
+            self.audio[i].lane = lane as u32;
+        }
+    }
+
+    /// After edits that change where sounds end: a sound overlapping
+    /// another on its row moves to a new row just below it, and empty rows
+    /// close up.
+    pub fn tidy_audio(&mut self) {
+        'again: loop {
+            for j in 0..self.audio.len() {
+                for i in 0..self.audio.len() {
+                    let (a, b) = (&self.audio[i], &self.audio[j]);
+                    let later = (b.start, j) > (a.start, i);
+                    if i != j && a.lane == b.lane && later && overlap((a.start, a.start + a.duration()), (b.start, b.start + b.duration())) {
+                        // A new row just below for the later one.
+                        let lane = a.lane;
+                        for c in self.audio.iter_mut().filter(|c| c.lane > lane) {
+                            c.lane += 1;
+                        }
+                        self.audio[j].lane = lane + 1;
+                        continue 'again;
+                    }
+                }
+            }
+            break;
+        }
+        let mut used: Vec<u32> = self.audio.iter().map(|a| a.lane).collect();
+        used.sort_unstable();
+        used.dedup();
+        for a in &mut self.audio {
+            a.lane = used.binary_search(&a.lane).unwrap_or(0) as u32;
+        }
     }
 
     pub fn set_speed(&mut self, id: u64, speed: f64) {
@@ -1331,6 +1467,7 @@ impl Project {
     pub fn add_audio(&mut self, path: PathBuf, src_duration: f64, start: f64) -> u64 {
         let id = self.new_id();
         self.library_add(path.clone());
+        let lane = self.free_audio_lane(start, start + src_duration);
         self.audio.push(AudioClip {
             id,
             path,
@@ -1343,6 +1480,7 @@ impl Project {
             fade_out: 0.0,
             speed: 1.0,
             sound: SoundFx::default(),
+            lane,
         });
         id
     }
@@ -1371,6 +1509,7 @@ impl Project {
             fade_out: 0.0,
             speed: c.speed,
             sound: c.sound.clone(),
+            lane: 0,
         };
         let id = self.insert_audio(audio);
         if let Some(c) = self.any_clip_mut(clip_id) {
@@ -1427,6 +1566,54 @@ impl Project {
         Some(new_id)
     }
 
+    /// Puts a filter on the timeline at `start` for [`FILTER_DURATION`]
+    /// seconds and returns its id.
+    pub fn add_filter(&mut self, filter: Filter, start: f64) -> u64 {
+        self.insert_filter(FilterItem::new(filter, start))
+    }
+
+    /// Adds a filter item (a copy, or a new one) and returns its new id.
+    pub fn insert_filter(&mut self, mut item: FilterItem) -> u64 {
+        item.id = self.new_id();
+        item.start = item.start.max(0.0);
+        item.duration = item.duration.max(MIN_CLIP);
+        let id = item.id;
+        self.filters.push(item);
+        id
+    }
+
+    pub fn filter_item(&self, id: u64) -> Option<&FilterItem> {
+        self.filters.iter().find(|f| f.id == id)
+    }
+
+    pub fn filter_item_mut(&mut self, id: u64) -> Option<&mut FilterItem> {
+        self.filters.iter_mut().find(|f| f.id == id)
+    }
+
+    pub fn remove_filter(&mut self, id: u64) -> bool {
+        let before = self.filters.len();
+        self.filters.retain(|f| f.id != id);
+        self.filters.len() != before
+    }
+
+    /// Splits the filter item with this id at timeline time `t`.
+    pub fn split_filter(&mut self, id: u64, t: f64) -> Option<u64> {
+        let index = self.filters.iter().position(|f| f.id == id)?;
+        let f = &self.filters[index];
+        let local = t - f.start;
+        if local < MIN_CLIP || f.duration - local < MIN_CLIP {
+            return None;
+        }
+        let mut second = f.clone();
+        second.start = t;
+        second.duration = f.duration - local;
+        second.id = self.new_id();
+        let new_id = second.id;
+        self.filters[index].duration = local;
+        self.filters.insert(index + 1, second);
+        Some(new_id)
+    }
+
     pub fn audio_mut(&mut self, id: u64) -> Option<&mut AudioClip> {
         self.audio.iter_mut().find(|a| a.id == id)
     }
@@ -1434,6 +1621,7 @@ impl Project {
     pub fn remove_audio(&mut self, id: u64) -> bool {
         let before = self.audio.len();
         self.audio.retain(|a| a.id != id);
+        self.tidy_audio();
         self.audio.len() != before
     }
 
@@ -1467,12 +1655,58 @@ impl Project {
                 a.speed = (a.src_out - a.src_in) / MIN_CLIP;
             }
         }
+        self.tidy_audio();
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sounds_keep_their_rows() {
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Landscape));
+        let row = |p: &Project, id: u64| p.audio.iter().find(|a| a.id == id).unwrap().lane;
+        let a = p.add_audio("a.mp3".into(), 10.0, 0.0);
+        let b = p.add_audio("b.mp3".into(), 5.0, 2.0);
+        // Overlapping sounds get rows of their own.
+        assert_eq!((row(&p, a), row(&p, b)), (0, 1));
+        // Dragged onto the first row where it fits: it stays there, and the
+        // empty row closes up.
+        p.move_audio(b, 12.0, 0);
+        assert_eq!((row(&p, b), p.audio_lanes()), (0, 1));
+        assert_eq!(p.audio.iter().find(|x| x.id == b).unwrap().start, 12.0);
+        // Dropped where the row is taken: a new row just below.
+        p.move_audio(b, 3.0, 0);
+        assert_eq!(row(&p, b), 1);
+        let c = p.add_audio("c.mp3".into(), 4.0, 0.0);
+        assert_eq!(row(&p, c), 2);
+        // Onto the taken first row again: rows below make room.
+        p.move_audio(c, 0.0, 0);
+        assert_eq!((row(&p, a), row(&p, c), row(&p, b)), (0, 1, 2));
+        // Dropped below the last row: a new row of its own at the bottom,
+        // and the row it left closes up.
+        p.move_audio(c, 20.0, p.audio_lanes());
+        assert_eq!((row(&p, a), row(&p, b), row(&p, c), p.audio_lanes()), (0, 1, 2, 3));
+        // Removing a sound closes its row.
+        p.move_audio(c, 0.0, 2);
+        p.remove_audio(b);
+        assert_eq!((row(&p, a), row(&p, c), p.audio_lanes()), (0, 1, 2));
+        // Slowing a sound down can make it run into the next one: it moves
+        // to a new row instead of overlapping.
+        let d = p.add_audio("d.mp3".into(), 4.0, 11.0);
+        assert_eq!(row(&p, d), 0);
+        p.set_audio_speed(a, 0.5);
+        assert_eq!((row(&p, a), row(&p, d)), (0, 1));
+        // Projects saved before sounds had rows: spread out like before.
+        let mut old = Project::new("old", Settings::new(Resolution::K1, Orientation::Landscape));
+        old.add_audio("x.mp3".into(), 10.0, 0.0);
+        old.add_audio("y.mp3".into(), 10.0, 5.0);
+        old.add_audio("z.mp3".into(), 3.0, 11.0);
+        let json = old.to_json().replace("\"lane\":1", "\"lane\":0");
+        let loaded = Project::from_json(&json).unwrap();
+        assert_eq!(loaded.audio.iter().map(|a| a.lane).collect::<Vec<_>>(), vec![0, 1, 0]);
+    }
 
     fn info(d: f64) -> MediaInfo {
         MediaInfo { duration: d, width: 1920, height: 1080, has_video: true, has_audio: true }

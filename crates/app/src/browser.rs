@@ -547,7 +547,7 @@ impl Browser {
         let n = self.picked.len();
         let add = Rect::from_min_size(pos2(rect.right() - 112.0, rect.center().y - 22.0), vec2(104.0, 44.0));
         let label = if n > 0 { format!("Add ({n})") } else { "Add".to_owned() };
-        let resp = ui.put(add, |ui: &mut Ui| ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner);
+        let resp = ui.place(add, |ui: &mut Ui| ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner);
         if resp.clicked() && n > 0 {
             return Some(BrowserEvent::Add(self.picked.clone()));
         }

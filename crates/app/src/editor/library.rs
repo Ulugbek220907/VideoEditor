@@ -52,6 +52,8 @@ pub(crate) enum LibraryDrag {
     File(PathBuf),
     Shape(ShapeKind),
     Text(TextStyle),
+    /// A filter (or a saved look: filter, strength and adjustments).
+    Filter(editor_core::Filter, f32, Option<editor_core::Adjust>),
 }
 
 /// Where on the timeline a library item was dropped.
@@ -65,6 +67,10 @@ pub(crate) enum LibraryDrop {
     Audio(f64),
     /// Onto the text and shape rows at a time.
     Graphics(f64),
+    /// A filter onto this clip (main track or layer).
+    OnClip(u64),
+    /// A filter onto the timeline at a time: a filter item of its own.
+    FilterRow(f64),
 }
 
 /// Width of the library panel for `width` points of room.
@@ -376,22 +382,67 @@ impl Editor {
         });
     }
 
+    /// Every filter and saved look. Drag one onto a clip to colour that
+    /// clip, or onto empty timeline for a filter over everything under it.
+    /// A click gives it to the selected clip or filter, or puts a filter on
+    /// the timeline at the playhead.
     fn filters_tab(&mut self, ui: &mut Ui) {
-        match self.selection {
-            Selection::Clip(_) | Selection::Overlay(_) => {
-                self.sheet = Sheet::Filter;
-                let saved = self.sheet;
-                self.sheet_ui(ui);
-                self.sheet = saved;
+        ui.label(egui::RichText::new("Drag onto a clip to colour it, or onto the timeline for a filter over everything under it").color(DIM).size(12.0));
+        let t = self.time;
+        let p = &self.project;
+        // Previews from the selected clip, else the main track under the playhead.
+        let selected_clip = match self.selection {
+            Selection::Clip(id) | Selection::Overlay(id) => Some(id),
+            _ => None,
+        };
+        let source = match selected_clip.and_then(|id| p.any_clip(id).map(|c| (id, c))) {
+            Some((id, c)) => {
+                let start = match p.clip_index(id) {
+                    Some(i) => p.layout()[i].start,
+                    None => p.overlay(id).map_or(0.0, |o| o.start),
+                };
+                Some((c.path.clone(), if c.kind == editor_core::ClipKind::Image { 0.0 } else { (c.start + (t - start) * c.speed).clamp(c.start, (c.end - 0.05).max(c.start)) }))
             }
-            _ => {
-                ui.add_space(8.0);
-                ui.label(egui::RichText::new("Select a clip (on the timeline or the picture) to give it a filter.").color(DIM).size(12.5));
-                if !self.looks.items.is_empty() {
-                    ui.add_space(6.0);
-                    ui.label(egui::RichText::new(format!("You have {} saved look{}.", self.looks.items.len(), if self.looks.items.len() == 1 { "" } else { "s" })).color(DIM).size(12.5));
+            None => p.clip_at(t).map(|i| {
+                let c = &p.clips[i];
+                let start = p.layout()[i].start;
+                (c.path.clone(), if c.kind == editor_core::ClipKind::Image { 0.0 } else { (c.start + (t - start) * c.speed).clamp(c.start, (c.end - 0.05).max(c.start)) })
+            }),
+        };
+        let current = match self.selection {
+            Selection::Clip(id) | Selection::Overlay(id) => p.any_clip(id).map(|c| (c.filter, c.filter_strength, c.adjust)),
+            Selection::Filter(id) => p.filter_item(id).map(|f| (f.filter, f.strength, f.adjust)),
+            _ => None,
+        };
+        let (filter, strength, adjust) = current.unwrap_or((editor_core::Filter::None, 1.0, editor_core::Adjust::default()));
+        let Some((f, s, a)) = self.filter_grid_with(ui, source, filter, strength, adjust, true) else { return };
+        match self.selection {
+            Selection::Clip(id) | Selection::Overlay(id) => {
+                if let Some(c) = self.project.any_clip_mut(id) {
+                    (c.filter, c.filter_strength) = (f, s);
+                    if let Some(a) = a {
+                        c.adjust = a;
+                    }
                 }
             }
+            Selection::Filter(id) => {
+                if let Some(item) = self.project.filter_item_mut(id) {
+                    (item.filter, item.strength) = (f, s);
+                    if let Some(a) = a {
+                        item.adjust = a;
+                    }
+                }
+            }
+            _ if f != editor_core::Filter::None || a.is_some() => {
+                let id = self.add_filter_item(f, t);
+                if let Some(item) = self.project.filter_item_mut(id) {
+                    item.strength = s;
+                    if let Some(a) = a {
+                        item.adjust = a;
+                    }
+                }
+            }
+            _ => {}
         }
     }
 
@@ -399,20 +450,36 @@ impl Editor {
     pub(crate) fn drop_from_library(&mut self, ctx: &egui::Context, drag: &LibraryDrag, at: LibraryDrop) {
         self.playing = false;
         match (drag, at) {
+            (LibraryDrag::Filter(filter, strength, adjust), LibraryDrop::OnClip(id)) => {
+                if let Some(c) = self.project.any_clip_mut(id) {
+                    (c.filter, c.filter_strength) = (*filter, *strength);
+                    if let Some(a) = adjust {
+                        c.adjust = *a;
+                    }
+                    let main = self.project.clip_index(id).is_some();
+                    self.select(if main { Selection::Clip(id) } else { Selection::Overlay(id) });
+                    self.sheet = Sheet::Filter;
+                    self.say(ctx, format!("{} on this clip", filter.label()));
+                }
+            }
+            (LibraryDrag::Filter(filter, strength, adjust), drop) => {
+                let t = drop_time(drop, self.time);
+                let id = self.add_filter_item(*filter, t);
+                if let Some(item) = self.project.filter_item_mut(id) {
+                    item.strength = *strength;
+                    if let Some(a) = adjust {
+                        item.adjust = *a;
+                    }
+                }
+            }
             (LibraryDrag::Shape(kind), drop) => {
-                let t = match drop {
-                    LibraryDrop::Graphics(t) | LibraryDrop::Audio(t) | LibraryDrop::Layer(_, t) => t,
-                    LibraryDrop::Main(_) => self.time,
-                };
+                let t = drop_time(drop, self.time);
                 let id = self.project.add_shape(*kind, t);
                 self.selection = Selection::Shape(id);
                 self.sheet = Sheet::Shape;
             }
             (LibraryDrag::Text(style), drop) => {
-                let t = match drop {
-                    LibraryDrop::Graphics(t) | LibraryDrop::Audio(t) | LibraryDrop::Layer(_, t) => t,
-                    LibraryDrop::Main(_) => self.time,
-                };
+                let t = drop_time(drop, self.time);
                 let saved = self.time;
                 self.time = t;
                 self.add_styled_text(*style);
@@ -447,9 +514,13 @@ impl Editor {
                     }
                 }
             }
-            (LibraryDrag::File(path), LibraryDrop::Graphics(t)) => {
+            (LibraryDrag::File(path), LibraryDrop::Graphics(t) | LibraryDrop::FilterRow(t)) => {
                 let pick = if is_audio(path) { Pick::Audio } else { Pick::Overlay };
                 self.add_at(ctx, path.clone(), pick, t);
+            }
+            (LibraryDrag::File(path), LibraryDrop::OnClip(_)) => {
+                let pick = if is_audio(path) { Pick::Audio } else { Pick::Overlay };
+                self.add_at(ctx, path.clone(), pick, self.time);
             }
         }
     }
@@ -464,7 +535,16 @@ impl Editor {
 }
 
 /// The name of what is being dragged, following the pointer.
-fn drag_preview(ctx: &egui::Context, name: &str) {
+/// The timeline time a drop happened at (the playhead for drops into the
+/// main track or onto a clip).
+fn drop_time(drop: LibraryDrop, playhead: f64) -> f64 {
+    match drop {
+        LibraryDrop::Graphics(t) | LibraryDrop::Audio(t) | LibraryDrop::Layer(_, t) | LibraryDrop::FilterRow(t) => t,
+        LibraryDrop::Main(_) | LibraryDrop::OnClip(_) => playhead,
+    }
+}
+
+pub(crate) fn drag_preview(ctx: &egui::Context, name: &str) {
     let Some(pos) = ctx.pointer_hover_pos() else { return };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("library-drag")));
     let galley = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), Color32::BLACK);

@@ -14,6 +14,8 @@ mod library;
 mod menu;
 mod sheets;
 mod tools;
+#[cfg(test)]
+mod layout_tests;
 
 pub(crate) use export_ui::ExportState;
 pub(crate) use library::LibraryDrag;
@@ -246,6 +248,8 @@ pub enum Selection {
     Audio(u64),
     Overlay(u64),
     Shape(u64),
+    /// A filter on its own row of the timeline.
+    Filter(u64),
 }
 
 /// What Ctrl+C / Ctrl+X put aside for Ctrl+V.
@@ -258,6 +262,7 @@ enum Clipboard {
     Text(editor_core::TextOverlay),
     Audio(editor_core::AudioClip),
     Shape(ShapeItem),
+    Filter(editor_core::FilterItem),
 }
 
 /// Put on the system clipboard by Copy, so that Ctrl+V (which only arrives
@@ -288,6 +293,9 @@ pub struct Editor {
     pub(crate) playing: bool,
     pub(crate) selection: Selection,
     pub(crate) sheet: Sheet,
+    /// How far the open settings stuck out past their panel last frame, in
+    /// points (0 when they fit). Checked by the layout tests.
+    pub(crate) overflow: f32,
     /// Timeline scale in points per second.
     pub(crate) zoom: f32,
     pub(crate) tl: TimelineState,
@@ -296,6 +304,9 @@ pub struct Editor {
     /// Share of the window's height the desktop timeline takes, and the
     /// height it is a share of.
     pub(crate) timeline_share: f32,
+    /// The desktop timeline grows to show all its rows (up to about half
+    /// the window) until its edge is dragged.
+    pub(crate) timeline_auto: bool,
     pub(crate) layout_height: f32,
     pub(crate) prefs: Prefs,
     prefs_path: PathBuf,
@@ -370,10 +381,12 @@ impl Editor {
             playing: false,
             selection: Selection::None,
             sheet: Sheet::None,
+            overflow: 0.0,
             zoom: 60.0,
             tl: TimelineState::default(),
             desk: DeskState::default(),
             timeline_share: 0.36,
+            timeline_auto: true,
             layout_height: 800.0,
             prefs: Prefs::load(&prefs_path),
             prefs_path,
@@ -414,6 +427,15 @@ impl Editor {
         })
     }
 
+    /// Puts a filter on its own row of the timeline from `at`, selects it
+    /// and opens its settings. Returns its id.
+    pub(crate) fn add_filter_item(&mut self, filter: editor_core::Filter, at: f64) -> u64 {
+        let id = self.project.add_filter(filter, at.max(0.0));
+        self.select(Selection::Filter(id));
+        self.sheet = Sheet::Filter;
+        id
+    }
+
     pub(crate) fn save_prefs(&self) {
         self.prefs.save(&self.prefs_path);
     }
@@ -447,6 +469,7 @@ impl Editor {
             Selection::Text(id) => p.texts.iter().any(|t| t.id == id),
             Selection::Audio(id) => p.audio.iter().any(|a| a.id == id),
             Selection::Shape(id) => p.shape(id).is_some(),
+            Selection::Filter(id) => p.filter_item(id).is_some(),
         };
         if !alive {
             self.selection = Selection::None;
@@ -662,6 +685,7 @@ impl Editor {
             Selection::Text(id) => p.texts.iter().find(|t| t.id == id).cloned().map(Clipboard::Text),
             Selection::Audio(id) => p.audio.iter().find(|a| a.id == id).cloned().map(Clipboard::Audio),
             Selection::Shape(id) => p.shape(id).cloned().map(Clipboard::Shape),
+            Selection::Filter(id) => p.filter_item(id).cloned().map(Clipboard::Filter),
         };
         let Some(item) = item else {
             self.say(ctx, "Select something on the timeline to copy it");
@@ -726,6 +750,7 @@ impl Editor {
             Clipboard::Text(text) => Selection::Text(p.insert_text(editor_core::TextOverlay { start: t, ..text })),
             Clipboard::Audio(audio) => Selection::Audio(p.insert_audio(editor_core::AudioClip { start: t, ..audio })),
             Clipboard::Shape(shape) => Selection::Shape(p.insert_shape(ShapeItem { start: t, ..shape })),
+            Clipboard::Filter(f) => Selection::Filter(p.insert_filter(editor_core::FilterItem { start: t, ..f })),
         };
         self.sheet = Sheet::None;
         self.say(ctx, "Pasted");
@@ -752,6 +777,7 @@ impl Editor {
                 .cloned()
                 .map(|a| Selection::Audio(p.insert_audio(editor_core::AudioClip { start: a.start + a.duration(), ..a }))),
             Selection::Shape(id) => p.shape(id).cloned().map(|s| Selection::Shape(p.insert_shape(ShapeItem { start: s.start + s.duration, ..s }))),
+            Selection::Filter(id) => p.filter_item(id).cloned().map(|f| Selection::Filter(p.insert_filter(editor_core::FilterItem { start: f.start + f.duration, ..f }))),
             Selection::None => None,
         };
         match copy {
@@ -773,6 +799,7 @@ impl Editor {
             Selection::Text(id) => p.split_text(id, t),
             Selection::Audio(id) => p.split_audio(id, t),
             Selection::Shape(id) => p.split_shape(id, t),
+            Selection::Filter(id) => p.split_filter(id, t),
             Selection::Clip(_) | Selection::None => p.split_at(t),
         };
         if done.is_none() {
@@ -797,6 +824,7 @@ impl Editor {
             Selection::Text(id) => self.project.remove_text(id),
             Selection::Audio(id) => self.project.remove_audio(id),
             Selection::Shape(id) => self.project.remove_shape(id),
+            Selection::Filter(id) => self.project.remove_filter(id),
             Selection::None => false,
             Selection::Overlay(id) => self.project.remove_overlay(id),
         };
@@ -940,7 +968,15 @@ impl Editor {
             // the share).
             let height = ui.available_height();
             self.layout_height = height;
-            let size = (height * self.timeline_share).clamp(170.0f32.min(height * 0.5), (height * 0.7).max(170.0));
+            let mut size = (height * self.timeline_share).clamp(170.0f32.min(height * 0.5), (height * 0.7).max(170.0));
+            // Grown to show every row, but the picture and the inspector
+            // above keep at least 380 points.
+            if self.timeline_auto && self.desk.wanted > size {
+                let grown = self.desk.wanted.min(height * 0.5).min(height - 380.0).round();
+                if grown > size + 0.5 {
+                    size = grown;
+                }
+            }
             let action = Panel::bottom("desk-timeline")
                 .frame(bar(PANEL, 0, 0))
                 .show_separator_line(false)
@@ -981,7 +1017,11 @@ impl Editor {
                             }
                         });
                     });
-                    egui::ScrollArea::vertical().max_height(max).min_scrolled_height(max).id_salt("sheet-scroll").show(ui, |ui| self.sheet_ui(ui));
+                    egui::ScrollArea::vertical().max_height(max).min_scrolled_height(max).id_salt("sheet-scroll").show(ui, |ui| {
+                        let room = ui.max_rect().width();
+                        self.sheet_ui(ui);
+                        self.overflow = (ui.min_rect().width() - room).max(0.0);
+                    });
                 });
                 // A panel takes the height its content had the frame before;
                 // when that changes (another sheet), lay out again at once.
@@ -1074,7 +1114,7 @@ impl Editor {
         let mut k = 0;
         if room >= 4.0 * 40.0 {
             for (text, factor) in [("+", 1.4), ("−", 1.0 / 1.4)] {
-                if ui.put(slot(k), egui::Button::new(egui::RichText::new(text).size(18.0)).corner_radius(18)).clicked() {
+                if ui.place(slot(k), egui::Button::new(egui::RichText::new(text).size(18.0)).corner_radius(18)).clicked() {
                     self.zoom = (self.zoom * factor).clamp(8.0, 600.0);
                 }
                 k += 1;
