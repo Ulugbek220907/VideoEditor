@@ -221,7 +221,8 @@ sleep 1
 
 echo "--- voice"
 # From the beginning: a recording stops by itself where the video ends.
-adb shell input swipe "$(px 60)" "$((H - $(px "$bar") - $(px 260)))" "$((W - $(px 20)))" "$((H - $(px "$bar") - $(px 260)))" 200
+clips=$((H - $(px "$bar") - $(px 215)))
+adb shell input swipe "$(px 40)" "$clips" "$((W - $(px 20)))" "$clips" 500
 sleep 2
 tap 222 -32 2
 shot 9-voice
@@ -236,8 +237,6 @@ alive "recording"
 shot 11-voice-added
 
 echo "--- exporting"
-adb shell input keyevent KEYCODE_BACK
-sleep 1
 before=$(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort)
 tap -47 63 3
 shot 12-export
