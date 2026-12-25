@@ -96,10 +96,17 @@ for n in $(seq 20); do
   [ "$n" = 20 ] && fail "the device takes no files"
   sleep 3
 done
-adb shell content call --uri content://media --method scan_volume --arg external_primary > /dev/null 2>&1 ||
-  for f in smoke-photo.jpg smoke-video.mp4; do
-    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/DCIM/Camera/$f" > /dev/null
-  done
+# The first way is for newer systems; Android 9 and 10 accept it without doing
+# anything, so always ask the older way too.
+adb shell content call --uri content://media --method scan_volume --arg external_primary > /dev/null 2>&1 || true
+for f in smoke-photo.jpg smoke-video.mp4; do
+  adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///storage/emulated/0/DCIM/Camera/$f" > /dev/null || true
+done
+for n in $(seq 15); do
+  adb shell content query --uri content://media/external/video/media --projection _display_name | grep -q smoke-video && break
+  [ "$n" = 15 ] && echo "the video is still not in the media library"
+  sleep 2
+done
 
 adb uninstall "$id" > /dev/null 2>&1 || true
 adb install "$apk" > /dev/null

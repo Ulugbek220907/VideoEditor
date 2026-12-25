@@ -853,18 +853,12 @@ impl Editor {
             chip_rows(ui, false, "filter-row", |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 if tab == 0 || mine {
-                    for (i, look) in self.looks.items.iter().enumerate().filter(|_| mine) {
+                    for look in self.looks.items.iter().filter(|_| mine) {
                         let selected = current == look.filter && (strength - look.strength).abs() < 1e-3 && adjust == look.adjust;
                         let resp = show(ui, &Swatch::Saved(look.clone()), selected, &look.name);
                         if resp.clicked() {
                             choice = Some((look.filter, look.strength, Some(look.adjust)));
                         }
-                        resp.context_menu(|ui| {
-                            if ui.button("Delete this look").clicked() {
-                                remove = Some(i);
-                                ui.close();
-                            }
-                        });
                     }
                 }
                 if !mine {
@@ -875,9 +869,6 @@ impl Editor {
                     }
                 }
             });
-            if let Some(i) = remove {
-                self.looks.remove(i);
-            }
             return choice;
         }
         egui::ScrollArea::vertical().max_height(f32::INFINITY).id_salt("filters").show(ui, |ui| {
@@ -987,6 +978,15 @@ impl Editor {
                     (other.filter, other.filter_strength, other.adjust) = (look.filter, look.strength, look.adjust);
                 }
                 self.say(&ctx, "Every clip has this look now");
+            }
+            // A look that is saved already can be taken off the list again.
+            let saved = |l: &SavedLook| l.filter == look.filter && (l.strength - look.strength).abs() < 1e-3 && l.adjust == look.adjust;
+            if let Some(i) = self.looks.items.iter().position(saved).filter(|_| !self.wide) {
+                if chip(ui, false, "Delete look").clicked() {
+                    self.looks.remove(i);
+                    self.say(&ctx, "Removed from My looks");
+                }
+                return;
             }
             let resp = ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Save look"));
             if resp.on_hover_text("Keep this filter and these adjustments to use on other clips and projects").clicked() {

@@ -48,6 +48,10 @@ pub struct EditorApp {
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         widgets::apply_theme(&cc.egui_ctx);
+        // Android's own buttons take a tap however long it lasts; on a slow
+        // phone even a short one can seem long.
+        #[cfg(target_os = "android")]
+        cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = 5.0);
         editor_core::text::set_emoji_source(Box::new(editor::emoji_picture));
         let shared = Shared { backend: editor_media::default_backend(), dirs: platform::Dirs::detect() };
         let mut screen = Screen::Home(home::Home::new(&shared));
