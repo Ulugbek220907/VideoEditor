@@ -30,6 +30,8 @@ pub(crate) enum Act {
     ToMain,
     LayerUp,
     LayerDown,
+    /// Puts a text or a shape behind the people, or in front of them again.
+    Behind,
     ExtractAudio,
     /// Selects the clip under the playhead.
     Edit,
@@ -121,13 +123,13 @@ impl Editor {
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
                 t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
+                t.push(sheet(Icon::Cutout, "Background", Sheet::Cutout, true));
                 t.push(sheet(Icon::Crop, "Crop", Sheet::Crop, true));
                 t.push(sheet(Icon::Transform, "Position", Sheet::Transform, true));
                 if main {
                     t.push(sheet(Icon::Fit, "Fit", Sheet::Fit, true));
                     t.push(sheet(Icon::Transition, "Transition", Sheet::Transition, index > 0));
                 }
-                t.push(sheet(Icon::Cutout, "Remove BG", Sheet::Cutout, true));
                 t.push(sheet(Icon::Mask, "Mask", Sheet::Mask, true));
                 t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
                 if main {
@@ -194,9 +196,22 @@ impl Editor {
     }
 
     /// What can be done with anything that has a place in time.
+    /// Whether the selected text or shape is behind the people.
+    fn is_behind(&self) -> Option<bool> {
+        match self.selection {
+            Selection::Text(id) => self.project.texts.iter().find(|t| t.id == id).map(|t| t.behind),
+            Selection::Shape(id) => self.project.shapes.iter().find(|s| s.id == id).map(|s| s.behind),
+            _ => None,
+        }
+    }
+
     fn common_tools(&self, t: &mut Vec<Tool>) {
         if self.can_paste_look() {
             t.push(sheet(Icon::Brush, "Paste look", Sheet::PasteLook, true));
+        }
+        if let Some(behind) = self.is_behind() {
+            let (name, hint) = if behind { ("In front", "Put it in front of the people again") } else { ("Behind people", "The people in the main video are in front of it") };
+            t.push(act(Icon::Behind, name, Act::Behind, !self.project.clips.is_empty(), hint));
         }
         t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
         t.push(act(Icon::TrimLeft, "Trim start", Act::TrimLeft, true, "Cut away everything before the playhead"));
@@ -254,6 +269,18 @@ impl Editor {
             Act::ToMain => {
                 if let Selection::Overlay(id) = self.selection {
                     self.layer_to_main_track(ctx, id);
+                }
+            }
+            Act::Behind => {
+                let behind = match self.selection {
+                    Selection::Text(id) => self.project.text_mut(id).map(|t| &mut t.behind),
+                    Selection::Shape(id) => self.project.shape_mut(id).map(|s| &mut s.behind),
+                    _ => None,
+                };
+                if let Some(behind) = behind {
+                    *behind = !*behind;
+                    let now = *behind;
+                    self.say(ctx, if now { "People in the main video are in front of it now" } else { "It is in front of everything again" });
                 }
             }
             Act::LayerUp | Act::LayerDown => {

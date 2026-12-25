@@ -6,12 +6,13 @@
 use crate::keys::{keyed, keyed_text};
 use crate::media::Frame;
 use crate::look::Grade;
-use crate::model::{Clip, Fit, Project, ShapeItem, TransitionKind};
+use crate::model::{Behind, Clip, Crop, Fit, Person, Project, ShapeItem, TransitionKind};
 use crate::motion::{posed, Pose};
+use crate::person::{Cut, Matte};
 use crate::text::TextPainter;
 use rayon::prelude::*;
 use std::borrow::Cow;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 /// Supplies the decoded picture of a clip at a source time.
 pub trait FrameProvider {
@@ -22,7 +23,21 @@ pub struct Compositor {
     a: Frame,
     b: Frame,
     texts: TextPainter,
+    /// Where the people are in the pictures shown last.
+    people: Vec<Seen>,
 }
+
+/// A picture that was searched for people.
+struct Seen {
+    clip: u64,
+    crop: Option<Crop>,
+    time: f64,
+    frame: Weak<Frame>,
+    matte: Arc<Matte>,
+}
+
+/// How long ago (in the source) a picture may be to help with the next one.
+const JUST_BEFORE: f64 = 0.15;
 
 impl Default for Compositor {
     fn default() -> Self {
@@ -36,7 +51,34 @@ impl Compositor {
             a: Frame::new(0, 0),
             b: Frame::new(0, 0),
             texts: TextPainter::default(),
+            people: Vec::new(),
         }
+    }
+
+    /// Where the people are in a clip's picture (after its crop).
+    fn people(&mut self, clip: &Clip, time: f64, frame: &Arc<Frame>) -> Arc<Matte> {
+        let known = self.people.iter().position(|s| s.clip == clip.id && s.crop == clip.crop).map(|i| self.people.swap_remove(i));
+        let seen = match known {
+            Some(s) if s.frame.as_ptr() == Arc::as_ptr(frame) => s,
+            before => {
+                let before = before.filter(|s| (time - s.time).abs() < JUST_BEFORE);
+                let matte = Arc::new(Matte::new(&kept(frame, clip), before.as_ref().map(|s| &*s.matte)));
+                Seen { clip: clip.id, crop: clip.crop, time, frame: Arc::downgrade(frame), matte }
+            }
+        };
+        let matte = seen.matte.clone();
+        self.people.push(seen);
+        // More than a few pictures at once are rare.
+        if self.people.len() > 6 {
+            self.people.remove(0);
+        }
+        matte
+    }
+
+    /// The same if the clip needs to know.
+    fn people_for(&mut self, clip: &Clip, time: f64, frame: Option<&Arc<Frame>>) -> Option<Arc<Matte>> {
+        clip.person.filter(Person::changes)?;
+        Some(self.people(clip, time, frame?))
     }
 
     /// Renders timeline time `t` into `out` (whose size selects the render
@@ -65,12 +107,18 @@ impl Compositor {
                     resize(&mut self.a, out.width, out.height);
                     resize(&mut self.b, out.width, out.height);
                     let (prev, cur) = (&project.clips[i - 1], &project.clips[i]);
-                    draw_clip(provider.frame(prev, src_time(i - 1)).as_deref(), &posed(prev, t_video - spans[i - 1].start), &mut self.a, seed);
-                    draw_clip(provider.frame(cur, src_time(i)).as_deref(), &posed(cur, t_video - span.start), &mut self.b, seed);
+                    for (at, clip) in [(i - 1, prev), (i, cur)] {
+                        let frame = provider.frame(clip, src_time(at));
+                        let people = self.people_for(clip, src_time(at), frame.as_ref());
+                        let out = if at == i { &mut self.b } else { &mut self.a };
+                        draw_clip(frame.as_deref(), &posed(clip, t_video - spans[at].start), out, seed, people.as_deref());
+                    }
                     blend(cur.transition.kind, p, &self.a, &self.b, out);
                 } else {
                     let clip = &project.clips[i];
-                    draw_clip(provider.frame(clip, src_time(i)).as_deref(), &posed(clip, t_video - span.start), out, seed);
+                    let frame = provider.frame(clip, src_time(i));
+                    let people = self.people_for(clip, src_time(i), frame.as_ref());
+                    draw_clip(frame.as_deref(), &posed(clip, t_video - span.start), out, seed, people.as_deref());
                 }
             }
         }
@@ -79,7 +127,8 @@ impl Compositor {
             if t >= overlay.start && t < overlay.start + clip.duration() {
                 let src_time = clip.source_at(t - overlay.start).clamp(clip.start, clip.end);
                 if let Some(frame) = provider.frame(clip, src_time) {
-                    draw_overlay(&frame, &posed(clip, t - overlay.start), out, seed);
+                    let people = self.people_for(clip, src_time, Some(&frame));
+                    draw_overlay(&frame, &posed(clip, t - overlay.start), out, seed, people.as_deref());
                 }
             }
         }
@@ -93,19 +142,39 @@ impl Compositor {
                 crate::look::grade_frame(out, f.filter, f.strength, &f.adjust, seed);
             }
         }
-        for shape in &project.shapes {
-            if t >= shape.start && t < shape.start + shape.duration {
+        // Shapes and texts behind the people come first, and the people are
+        // put in front of them again.
+        let shapes = |behind: bool| project.shapes.iter().filter(move |s| s.behind == behind && t >= s.start && t < s.start + s.duration);
+        let texts = |behind: bool| project.texts.iter().filter(move |x| x.behind == behind && t >= x.start && t < x.start + x.duration);
+        let draw = |painter: &mut TextPainter, behind: bool, out: &mut Frame| {
+            for shape in shapes(behind) {
                 let local = t - shape.start;
                 draw_shape(&posed_shape(&keyed(shape, local), shape.anim.pose(local, shape.duration)), out);
             }
-        }
-        for text in &project.texts {
-            if t >= text.start && t < text.start + text.duration {
+            for text in texts(behind) {
                 let local = t - text.start;
                 let (text, pose) = keyed_text(text, local, text.anim.pose(local, text.duration));
-                self.texts.draw(&text, local, pose, out);
+                painter.draw(&text, local, pose, out);
+            }
+        };
+        if shapes(true).next().is_some() || texts(true).next().is_some() {
+            let before = out.clone();
+            draw(&mut self.texts, true, out);
+            for (i, clip) in project.clips.iter().enumerate() {
+                let span = spans[i];
+                if !(t_video >= span.start && t_video < span.end) {
+                    continue;
+                }
+                // Between two clips both show a little.
+                let into = |s: &crate::model::Span| if s.overlap > 0.0 { ((t_video - s.start) / s.overlap).clamp(0.0, 1.0) } else { 1.0 };
+                let shows = into(&span) * spans.get(i + 1).filter(|n| t_video >= n.start).map_or(1.0, |n| 1.0 - into(n));
+                if let Some(frame) = provider.frame(clip, src_time(i)) {
+                    let people = self.people(clip, src_time(i), &frame);
+                    bring_forward(&before, &frame, &posed(clip, t_video - span.start), &people, shows as f32, out);
+                }
             }
         }
+        draw(&mut self.texts, false, out);
     }
 }
 
@@ -305,18 +374,20 @@ struct Paint<'a> {
     opacity: u32,
     key: Option<&'a crate::model::ChromaKey>,
     mask: Option<&'a crate::model::Mask>,
+    cut: Option<Cut<'a>>,
     /// Size of the source picture, for the mask and the vignette.
     sw: f32,
     sh: f32,
 }
 
 impl<'a> Paint<'a> {
-    fn new(clip: &'a Clip, src: &Frame, seed: u32) -> Self {
+    fn new(clip: &'a Clip, src: &Frame, seed: u32, people: Option<&'a Matte>) -> Self {
         Paint {
             grade: Grade::new(clip.filter, clip.filter_strength, &clip.adjust, seed),
             opacity: (clip.opacity.clamp(0.0, 1.0) * 256.0) as u32,
             key: clip.key.as_ref(),
             mask: clip.mask.as_ref(),
+            cut: people.zip(clip.person).map(|(m, how)| Cut::new(m, how, src.width as f32 / src.height as f32)),
             sw: src.width as f32,
             sh: src.height as f32,
         }
@@ -326,8 +397,14 @@ impl<'a> Paint<'a> {
     /// (pixel centres at whole numbers), and how much of it shows (0..=256).
     #[inline]
     fn pixel(&self, raw: [u32; 3], sx: f32, sy: f32) -> ([u8; 3], u32) {
-        let c = if self.grade.spatial() { self.grade.apply_at(raw, sx, sy, self.sw, self.sh) } else { self.grade.apply(raw) };
-        let mut a = self.opacity;
+        let graded = |raw| if self.grade.spatial() { self.grade.apply_at(raw, sx, sy, self.sw, self.sh) } else { self.grade.apply(raw) };
+        let (c, mut a) = match &self.cut {
+            None => (graded(raw), self.opacity),
+            Some(cut) => {
+                let (c, shows) = cut.pixel((sx + 0.5) / self.sw, (sy + 0.5) / self.sh, raw, graded);
+                (c, (self.opacity as f32 * shows) as u32)
+            }
+        };
         if let Some(key) = self.key {
             a = (a * key_alpha(key, raw)) >> 8;
         }
@@ -360,10 +437,16 @@ fn over_black(c: [u8; 3], a: u32) -> [u8; 3] {
     }
 }
 
+/// Whether parts of a clip's picture are cut away. It shows black around it
+/// then, not its blurred copy.
+fn has_holes(clip: &Clip) -> bool {
+    clip.mask.is_some() || clip.person.is_some_and(|p| p.behind == Behind::Nothing)
+}
+
 /// Draws a clip's picture into `dst` with its fit mode, colour treatment,
 /// opacity, background removal and mask; the main track has only black
 /// behind it.
-fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
+fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32, people: Option<&Matte>) {
     let Some(src) = src.filter(|s| s.width > 0 && s.height > 0) else {
         clear(dst);
         return;
@@ -371,7 +454,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
     let part = kept(src, clip);
     let src = &*part;
     if !clip.xform.is_identity() {
-        return draw_clip_transformed(src, clip, dst, seed);
+        return draw_clip_transformed(src, clip, dst, seed, people);
     }
     let (w, h) = (dst.width, dst.height);
     let fit = (w as f64 / src.width as f64).min(h as f64 / src.height as f64);
@@ -381,14 +464,13 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
     let ys = axis(h, src.height, scale);
     let covers = xs.range.len() == w as usize && ys.range.len() == h as usize;
 
-    // A masked picture shows black around it, not its blurred copy.
-    let bg = (clip.fit == Fit::Blur && !covers && clip.mask.is_none()).then(|| blurred(src));
+    let bg = (clip.fit == Fit::Blur && !covers && !has_holes(clip)).then(|| blurred(src));
     let bg_axes = bg.as_ref().map(|b| {
         let s = (w as f64 / b.width as f64).max(h as f64 / b.height as f64);
         (axis(w, b.width, s), axis(h, b.height, s))
     });
 
-    let look = Paint::new(clip, src, seed);
+    let look = Paint::new(clip, src, seed, people);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let in_y = ys.range.contains(&y);
@@ -432,7 +514,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
 
 /// The general path for a moved, scaled, rotated or mirrored clip: every
 /// output pixel is mapped back into the source picture.
-fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
+fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32, people: Option<&Matte>) {
     let (w, h) = (dst.width, dst.height);
     let (sw, sh) = (src.width as f32, src.height as f32);
     let p = placement(clip, sw, sh, w as f32, h as f32);
@@ -440,12 +522,12 @@ fn draw_clip_transformed(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
     let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
     let (max_x, max_y) = (sw - 1.0, sh - 1.0);
 
-    let bg = (clip.fit == Fit::Blur && clip.mask.is_none()).then(|| blurred(src));
+    let bg = (clip.fit == Fit::Blur && !has_holes(clip)).then(|| blurred(src));
     let bg_axes = bg.as_ref().map(|b| {
         let s = (w as f64 / b.width as f64).max(h as f64 / b.height as f64);
         (axis(w, b.width, s), axis(h, b.height, s))
     });
-    let look = Paint::new(clip, src, seed);
+    let look = Paint::new(clip, src, seed, people);
     let stride = src.width as usize * 4;
     dst.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
         let dy = y as f32 + 0.5 - p.cy;
@@ -481,7 +563,7 @@ fn key_alpha(key: &crate::model::ChromaKey, p: [u32; 3]) -> u32 {
 }
 
 /// Blends an overlay's picture over what is already in `dst`.
-fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
+fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32, people: Option<&Matte>) {
     if src.width == 0 || src.height == 0 {
         return;
     }
@@ -493,7 +575,7 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
     let inv = 1.0 / p.scale;
     let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
     let (max_x, max_y) = (sw - 1.0, sh - 1.0);
-    let look = Paint::new(clip, src, seed);
+    let look = Paint::new(clip, src, seed, people);
     let stride = src.width as usize * 4;
     // Only the rows the picture can reach need any work.
     let reach = (sw.hypot(sh) * p.scale / 2.0).ceil();
@@ -525,6 +607,48 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
             }
             for k in 0..3 {
                 px[k] = ((px[k] as u32 * (256 - a) + c[k] as u32 * a) >> 8) as u8;
+            }
+        }
+    });
+}
+
+/// Puts the people of a clip's picture back over what was drawn on it since
+/// `before`. `shows` is how much of the clip is there, 0 to 1.
+fn bring_forward(before: &Frame, src: &Frame, clip: &Clip, people: &Matte, shows: f32, dst: &mut Frame) {
+    if src.width == 0 || src.height == 0 {
+        return;
+    }
+    let part = kept(src, clip);
+    let src = &*part;
+    let (w, h) = (dst.width, dst.height);
+    let (sw, sh) = (src.width as f32, src.height as f32);
+    let p = placement(clip, sw, sh, w as f32, h as f32);
+    let inv = 1.0 / p.scale;
+    let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
+    let stride = src.width as usize * 4;
+    let shows = shows * clip.opacity.clamp(0.0, 1.0) * 256.0;
+    let row = w as usize * 4;
+    dst.data.par_chunks_exact_mut(row).zip(before.data.par_chunks_exact(row)).enumerate().for_each(|(y, (row, before))| {
+        let dy = y as f32 + 0.5 - p.cy;
+        for (x, (px, was)) in row.chunks_exact_mut(4).zip(before.chunks_exact(4)).enumerate() {
+            if px == was {
+                continue;
+            }
+            let dx = x as f32 + 0.5 - p.cx;
+            let sx = (dx * p.cos + dy * p.sin) * inv * mirror + sw / 2.0;
+            let sy = (dy * p.cos - dx * p.sin) * inv + sh / 2.0;
+            if !(sx >= 0.0 && sx < sw && sy >= 0.0 && sy < sh) {
+                continue;
+            }
+            let i = sy as usize * stride + sx as usize * 4;
+            let raw = [src.data[i] as u32, src.data[i + 1] as u32, src.data[i + 2] as u32];
+            let mut a = people.at(sx / sw, sy / sh, raw) * shows;
+            if let Some(mask) = &clip.mask {
+                a *= mask.coverage(sx, sy, sw, sh);
+            }
+            let a = a as u32;
+            for k in 0..3 {
+                px[k] = ((px[k] as u32 * (256 - a) + was[k] as u32 * a) >> 8) as u8;
             }
         }
     });
@@ -754,8 +878,66 @@ mod tests {
     use crate::model::*;
     use crate::motion::{Anim, Anims, Motion};
 
+    /// Shows the same picture for every clip.
+    struct Still(Arc<Frame>);
+
+    impl FrameProvider for Still {
+        fn frame(&mut self, _clip: &Clip, _t: f64) -> Option<Arc<Frame>> {
+            Some(self.0.clone())
+        }
+    }
+
+    #[test]
+    fn people_without_their_background() {
+        let still = Arc::new(crate::person::tests::figure(320, 400));
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Feed));
+        let info = MediaInfo { duration: 0.0, width: 320, height: 400, has_video: true, has_audio: false };
+        let id = p.add_clip("a.jpg".into(), ClipKind::Image, &info, None);
+        let shown = |p: &Project| {
+            let mut out = Frame::new(320, 400);
+            Compositor::new().render(p, 1.0, &mut Still(still.clone()), &mut out);
+            // The wall next to the head, a cheek, and the shirt.
+            [(20, 60), (190, 160), (160, 330)].map(|(x, y)| <[u8; 3]>::try_from(&out.pixel(x, y)[..3]).unwrap())
+        };
+        let [wall, cheek, shirt] = shown(&p);
+        assert_eq!(wall, [200, 205, 200]);
+        let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|i| a[i].abs_diff(b[i]) < 6);
+        let mut with = |how: Person| {
+            p.clip_mut(id).unwrap().person = Some(how);
+            let [w, c, s] = shown(&p);
+            assert!(near(c, cheek) && near(s, shirt), "{how:?} leaves the person alone: {c:?} {s:?}");
+            w
+        };
+        assert_eq!(with(Person::default()), [0, 0, 0]);
+        assert_eq!(with(Person { behind: Behind::Color, color: [10, 200, 30], ..Default::default() }), [10, 200, 30]);
+        assert!(near(with(Person { behind: Behind::Blur, blur: 1.0, ..Default::default() }), wall), "the person does not run into the blur");
+        let grey = with(Person { behind: Behind::Grey, ..Default::default() });
+        assert!(grey[0] == grey[1] && grey[1] == grey[2] && grey[0].abs_diff(203) < 3, "{grey:?}");
+        assert_eq!(with(Person { behind: Behind::Same, line: 0.5, ..Default::default() }), wall);
+    }
+
+    #[test]
+    fn things_behind_people() {
+        let still = Arc::new(crate::person::tests::figure(320, 400));
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Feed));
+        let info = MediaInfo { duration: 0.0, width: 320, height: 400, has_video: true, has_audio: false };
+        p.add_clip("a.jpg".into(), ClipKind::Image, &info, None);
+        p.shapes.push(ShapeItem { id: 9, x: 0.5, y: 0.4, w: 2.0, h: 0.2, fill: [255, 0, 255], behind: true, ..Default::default() });
+        let shown = |p: &Project| {
+            let mut out = Frame::new(320, 400);
+            Compositor::new().render(p, 1.0, &mut Still(still.clone()), &mut out);
+            [(20, 160), (190, 160)].map(|(x, y)| <[u8; 3]>::try_from(&out.pixel(x, y)[..3]).unwrap())
+        };
+        let [wall, cheek] = shown(&p);
+        assert_eq!(wall, [255, 0, 255]);
+        assert_eq!(cheek, [224, 172, 140]);
+        p.shapes[0].behind = false;
+        assert_eq!(shown(&p), [[255, 0, 255]; 2]);
+    }
+
     /// Provides a solid colour per clip: clip 0 red, clip 1 blue.
     struct Solid(u32, u32);
+
     impl FrameProvider for Solid {
         fn frame(&mut self, clip: &Clip, _t: f64) -> Option<Arc<Frame>> {
             let mut f = Frame::new(self.0, self.1);
@@ -1233,7 +1415,7 @@ mod tests {
         for scale in [1.0, 0.5] {
             c.xform.scale = scale;
             let mut out = Frame::new(160, 90);
-            draw_clip(Some(&src), c, &mut out, 0);
+            draw_clip(Some(&src), c, &mut out, 0, None);
             assert_eq!(out.pixel(80, 45), [0, 0, 255, 255]);
             assert_eq!(out.pixel(20, 45), [0, 0, 0, 255], "nothing beside it");
         }

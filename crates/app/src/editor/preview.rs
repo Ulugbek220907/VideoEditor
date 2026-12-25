@@ -894,6 +894,7 @@ impl Editor {
             opacity: 1.0,
             mask: None,
             key: None,
+            person: None,
             motion: Default::default(),
             anim: Default::default(),
             transition: Default::default(),

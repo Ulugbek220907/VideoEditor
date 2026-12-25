@@ -23,6 +23,7 @@ mod library;
 mod listen_ui;
 mod look_ui;
 mod menu;
+mod people_ui;
 mod phone;
 mod preview;
 mod sheets;
@@ -215,6 +216,7 @@ pub struct Editor {
     focus_text: bool,
     /// Tabs open in the settings with tabs, and which colour setting shows.
     text_tab: usize,
+    background_tab: usize,
     anim_tab: usize,
     filter_tab: usize,
     adjust_open: usize,
@@ -326,6 +328,7 @@ impl Editor {
             renaming: None,
             focus_text: false,
             text_tab: 0,
+            background_tab: 0,
             anim_tab: 0,
             filter_tab: 0,
             adjust_open: 0,

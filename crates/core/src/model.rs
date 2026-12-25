@@ -575,6 +575,8 @@ pub struct ShapeItem {
     /// Outline thickness as a fraction of the frame's height; 0 for none.
     pub stroke: f32,
     pub stroke_color: [u8; 3],
+    /// The people in the main track's picture are in front of it.
+    pub behind: bool,
     pub opacity: f32,
     pub anim: Anims,
     /// Moments at which the place, size, turn or opacity were set by hand.
@@ -597,6 +599,7 @@ impl Default for ShapeItem {
             fill: [250, 204, 21],
             stroke: 0.0,
             stroke_color: [255, 255, 255],
+            behind: false,
             opacity: 1.0,
             anim: Anims::default(),
             keys: Keys::default(),
@@ -760,6 +763,47 @@ pub struct ChromaKey {
     pub tolerance: f32,
 }
 
+/// What is done to everything behind the people in a picture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Behind {
+    /// It becomes see-through.
+    #[default]
+    Nothing,
+    Blur,
+    /// It loses its colours.
+    Grey,
+    /// It becomes one colour.
+    Color,
+    /// It stays; only the line around the people is new.
+    Same,
+}
+
+/// People told from their background, without a green screen.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Person {
+    pub behind: Behind,
+    /// How strong the blur is, 0..1.
+    pub blur: f32,
+    pub color: [u8; 3],
+    /// How thick the line around them is, 0..1; 0 for none.
+    pub line: f32,
+    pub line_color: [u8; 3],
+}
+
+impl Default for Person {
+    fn default() -> Self {
+        Person { behind: Behind::Nothing, blur: 0.4, color: [255, 255, 255], line: 0.0, line_color: [255, 255, 255] }
+    }
+}
+
+impl Person {
+    /// Whether the picture looks any different with it.
+    pub fn changes(&self) -> bool {
+        self.behind != Behind::Same || self.line > 0.0
+    }
+}
+
 fn one() -> f32 {
     1.0
 }
@@ -797,6 +841,8 @@ pub struct Clip {
     /// Used by overlays: background removal.
     #[serde(default)]
     pub key: Option<ChromaKey>,
+    #[serde(default)]
+    pub person: Option<Person>,
     /// How strongly the filter is applied, 0..1.
     #[serde(default = "one")]
     pub filter_strength: f32,
@@ -1127,6 +1173,8 @@ pub struct TextOverlay {
     pub shadow: bool,
     /// Clockwise, in degrees.
     pub rotation: f32,
+    /// The people in the main track's picture are in front of it.
+    pub behind: bool,
     pub opacity: f32,
     pub anim: Anims,
     /// Moments at which the place, size, turn or opacity were set by hand.
@@ -1166,6 +1214,7 @@ impl Default for TextOverlay {
             outline_color: [0, 0, 0],
             shadow: true,
             rotation: 0.0,
+            behind: false,
             opacity: 1.0,
             anim: Anims::default(),
             keys: Keys::default(),
@@ -1509,6 +1558,7 @@ impl Project {
             adjust: Adjust::default(),
             opacity: 1.0,
             key: None,
+            person: None,
             filter_strength: 1.0,
             mask: None,
             sound: SoundFx::default(),

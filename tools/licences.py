@@ -85,7 +85,7 @@ def paragraphs(text):
 
 
 # What is inside the app and is no package.
-OTHERS = ["Whisper base, the model that recognises speech (MIT licence)\nCopyright (c) 2022 OpenAI"]
+OTHERS = ["Whisper base, the model that recognises speech (MIT licence)\nCopyright (c) 2022 OpenAI", "MediaPipe Selfie Segmentation, the model that finds people (Apache licence 2.0)\nCopyright 2021 Google LLC"]
 
 
 def main():

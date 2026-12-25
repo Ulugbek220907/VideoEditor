@@ -35,6 +35,7 @@ pub mod media;
 pub mod model;
 pub mod motion;
 pub mod pace;
+pub mod person;
 pub mod reverse;
 pub mod sdf;
 mod shape;

@@ -99,6 +99,11 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > • Styles, your own fonts, outlines, glow and animations
 > • Stickers, emoji and shapes
 > • Pictures and videos on top of each other, with masks and green screen
+> • Text and stickers behind the people in the video
+>
+> BACKGROUND
+> • Remove, blur or recolour what is behind people, without a green screen
+> • An outline around them
 >
 > LOOK
 > • Filters with adjustable strength, and your own saved looks

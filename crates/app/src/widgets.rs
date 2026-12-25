@@ -866,6 +866,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// Something behind a person.
+    Behind,
     Front,
     Backward,
     Grid,
@@ -1072,6 +1074,16 @@ impl Icon {
                 p.circle_filled(v(0.0, -2.5), 3.0 * k, color);
                 line((-4.5, 6.0), (0.0, 2.0));
                 line((0.0, 2.0), (4.5, 6.0));
+            }
+            Icon::Behind => {
+                // Head and shoulders, and lines that end where they begin.
+                p.circle_filled(v(0.0, -3.5), 3.6 * k, color);
+                let round: Vec<egui::Pos2> = (0..=12).map(|n| std::f32::consts::PI * n as f32 / 12.0).map(|a| v(-6.5 * a.cos(), 8.5 - 6.5 * a.sin())).collect();
+                p.add(egui::Shape::convex_polygon(round, color, egui::Stroke::NONE));
+                for side in [-1.0, 1.0] {
+                    line((side * 10.0, -6.5), (side * 6.0, -6.5));
+                    line((side * 10.0, -1.0), (side * 6.0, -1.0));
+                }
             }
             Icon::Front | Icon::Backward => {
                 let d = if self == Icon::Front { -1.0 } else { 1.0 };

@@ -77,6 +77,10 @@ inspector for wide ones).
 - **Opacity and background removal** (colour key) for clips on layers:
   green, blue, white, black or a colour picked from the picture, with
   adjustable strength. Transparent PNG logos keep their transparency.
+- **People without a green screen**: found in every picture on the device, and
+  what is behind them removed, blurred, made one colour or black and white,
+  with a line around them if wanted. Texts, stickers and shapes can go behind
+  the people too
 - **Grid and coordinates**: thirds grid with percentages, live X / Y in
   output pixels, size and angle while positioning; items snap to the grid
   lines, and a 3 × 3 alignment pad puts a text or layer in any corner, edge or

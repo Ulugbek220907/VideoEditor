@@ -9,7 +9,7 @@ use crate::browser::{Browser, Pick};
 use crate::platform::Dirs;
 use crate::{widgets, Shared};
 use editor_core::media::{AudioReader, EncodeParams, Result, VideoEncoder, VideoReader};
-use editor_core::{ClipKind, MediaBackend, MediaInfo, Orientation, Project, Resolution, Settings, ShapeKind};
+use editor_core::{Behind, ChromaKey, ClipKind, MediaBackend, MediaInfo, Orientation, Person, Project, Resolution, Settings, ShapeKind};
 use egui::{pos2, vec2, Rect};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,6 +78,11 @@ fn project(orientation: Orientation) -> Project {
     p.overlays[0].clip.keys = keys.clone();
     p.texts[0].keys = keys.clone();
     p.shapes[0].keys = keys;
+    // People without their background, in all the ways that have settings.
+    p.clips[0].person = Some(Person { behind: Behind::Color, line: 0.5, ..Default::default() });
+    p.clips[1].person = Some(Person { line: 0.5, ..Default::default() });
+    p.overlays[0].clip.person = Some(Person { behind: Behind::Blur, line: 0.5, ..Default::default() });
+    p.overlays[0].clip.key = Some(ChromaKey { color: [0, 200, 0], tolerance: 0.2 });
     p
 }
 
@@ -109,13 +114,19 @@ fn sheets(editor: &mut Editor) -> Vec<Sheet> {
     all
 }
 
+/// How many tabs a panel has on phones.
+fn parts(sheet: Sheet) -> usize {
+    match sheet {
+        Sheet::Text => super::text_ui::PARTS,
+        Sheet::Cutout => super::people_ui::PARTS.len(),
+        _ => 1,
+    }
+}
+
 /// What was written on the screen.
 fn written(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
-        egui::Shape::Text(t) => {
-            if t.galley.elided { eprintln!("CUT {} {}", crate::lang::now().code, t.galley.job.text.replace('\n', " ")); }
-            out.push(t.galley.job.text.clone())
-        }
+        egui::Shape::Text(t) => out.push(t.galley.job.text.clone()),
         egui::Shape::Vec(all) => all.iter().for_each(|s| written(s, out)),
         _ => {}
     }
@@ -165,8 +176,8 @@ fn every_panel_fits_its_space() {
             frame(&ctx, &mut editor, &shared, size);
             for selection in selections(&editor.project) {
                 editor.select(selection);
-                for (sheet, tab) in sheets(&mut editor).into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
-                    (editor.sheet, editor.text_tab) = (sheet, tab);
+                for (sheet, tab) in sheets(&mut editor).into_iter().flat_map(|s| (0..parts(s)).map(move |t| (s, t))) {
+                    (editor.sheet, editor.text_tab, editor.background_tab) = (sheet, tab, tab);
                     editor.overflow = 0.0;
                     // Panels take their size from the frame before.
                     for _ in 0..3 {
@@ -254,8 +265,8 @@ fn fingers_can_hit_everything() {
             editor.select(selection);
             let mut all = sheets(&mut editor);
             all.insert(0, Sheet::None);
-            for (sheet, tab) in all.into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
-                (editor.sheet, editor.text_tab) = (sheet, tab);
+            for (sheet, tab) in all.into_iter().flat_map(|s| (0..parts(s)).map(move |t| (s, t))) {
+                (editor.sheet, editor.text_tab, editor.background_tab) = (sheet, tab, tab);
                 for _ in 0..3 {
                     frame(&ctx, &mut editor, &shared, size);
                 }
@@ -492,8 +503,8 @@ fn every_word_can_be_translated() {
             editor.select(selection);
             let mut all = sheets(&mut editor);
             all.insert(0, Sheet::None);
-            for (sheet, tab) in all.into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
-                (editor.sheet, editor.text_tab) = (sheet, tab);
+            for (sheet, tab) in all.into_iter().flat_map(|s| (0..parts(s)).map(move |t| (s, t))) {
+                (editor.sheet, editor.text_tab, editor.background_tab) = (sheet, tab, tab);
                 for _ in 0..3 {
                     look(frame(&ctx, &mut editor, &shared, size), &format!("{sheet:?}"));
                 }

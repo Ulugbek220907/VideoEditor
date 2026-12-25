@@ -73,7 +73,7 @@ impl Sheet {
             Sheet::Text => "Text",
             Sheet::Fade => "Fade",
             Sheet::Opacity => "Opacity",
-            Sheet::Cutout => "Remove background",
+            Sheet::Cutout => "Background",
             Sheet::Settings => "Format",
             Sheet::Mask => "Mask",
             Sheet::Sound => "Sound FX",
@@ -537,34 +537,7 @@ impl Editor {
                     Slide::new("Opacity", 0.0..=1.0, &pct).neutral(1.0).ui(ui, &mut c.opacity);
                 }
             }
-            (Sheet::Cutout, Selection::Clip(id) | Selection::Overlay(id)) => {
-                let picking = &mut self.picking_key;
-                let Some(c) = self.project.any_clip_mut(id) else { return };
-                widgets::note(ui, "Makes one colour see-through: a green screen, or any plain background");
-                let tolerance = c.key.map_or(0.2, |k| k.tolerance);
-                chip_rows(ui, wide, "keys", |ui| {
-                    if chip(ui, c.key.is_none(), "Off").clicked() {
-                        c.key = None;
-                    }
-                    if chip(ui, *picking, "Pick from the picture").clicked() {
-                        *picking = !*picking;
-                    }
-                    for (name, color) in [("Green", [0, 200, 0]), ("Blue", [0, 60, 220]), ("White", [255, 255, 255]), ("Black", [0, 0, 0])] {
-                        if chip(ui, c.key.is_some_and(|k| k.color == color), name).clicked() {
-                            c.key = Some(editor_core::ChromaKey { color, tolerance });
-                        }
-                    }
-                });
-                if let Some(key) = &mut c.key {
-                    ui.horizontal(|ui| {
-                        let (swatch, _) = ui.allocate_exact_size(Vec2::splat(26.0), Sense::hover());
-                        let col = Color32::from_rgb(key.color[0], key.color[1], key.color[2]);
-                        ui.painter().circle_filled(swatch.center(), 11.0, col);
-                        ui.painter().circle_stroke(swatch.center(), 12.0, Stroke::new(1.0, DIM));
-                        Slide::new("Strength", 0.02..=0.7, &pct).ui(ui, &mut key.tolerance);
-                    });
-                }
-            }
+            (Sheet::Cutout, Selection::Clip(id) | Selection::Overlay(id)) => self.background_ui(ui, id),
             (Sheet::Mask, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let Some(c) = self.project.any_clip_mut(id) else { return };
                 mask_ui(ui, &mut c.mask, wide);

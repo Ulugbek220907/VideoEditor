@@ -36,7 +36,7 @@ impl Part {
             Part::Fit => "Fit",
             Part::Crop => "Crop",
             Part::Mask => "Mask",
-            Part::Cutout => "Background removal",
+            Part::Cutout => "Background",
             Part::Opacity => "Opacity",
             Part::Animation => "Animation",
             Part::Speed => "Speed",
@@ -89,7 +89,7 @@ impl Clip {
             Part::Fit => self.fit = from.fit,
             Part::Crop => self.crop = from.crop,
             Part::Mask => self.mask = from.mask,
-            Part::Cutout => self.key = from.key,
+            Part::Cutout => (self.key, self.person) = (from.key, from.person),
             Part::Opacity => {
                 self.opacity = from.opacity;
                 settle(&mut self.keys, |k| k.opacity = from.opacity);
@@ -180,7 +180,7 @@ impl Sample {
         let mut plain = self.clone();
         match &mut plain {
             Sample::Clip(c) => {
-                (c.filter, c.adjust, c.xform, c.fit, c.crop, c.mask, c.key) = (Filter::None, Default::default(), Default::default(), Fit::Fit, None, None, None);
+                (c.filter, c.adjust, c.xform, c.fit, c.crop, c.mask, c.key, c.person) = (Filter::None, Default::default(), Default::default(), Fit::Fit, None, None, None, None);
                 (c.opacity, c.anim, c.motion, c.speed, c.curve, c.volume, c.sound) = (1.0, Default::default(), Default::default(), 1.0, Vec::new(), 1.0, Default::default());
                 c.keys = Keys::default();
             }
