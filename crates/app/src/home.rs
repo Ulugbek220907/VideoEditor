@@ -30,6 +30,9 @@ enum Pending {
     Delete(PathBuf, String),
 }
 
+/// Written by tools/licences.py.
+const LICENCES: &str = include_str!("../assets/licences.txt");
+
 pub struct Home {
     orientation: Orientation,
     resolution: Resolution,
@@ -222,7 +225,8 @@ impl Home {
         });
     }
 
-    /// The version, what happens to people's data, and the fonts' licence.
+    /// The version, what happens to people's data, and the licences of what
+    /// the app is made with.
     fn about_ui(&mut self, ctx: &egui::Context) {
         if !self.about {
             return;
@@ -237,9 +241,16 @@ impl Home {
                 ui.label(egui::RichText::new("Your videos stay with you").font(strong(15.0)));
                 ui.label("Everything happens on this device. No account, no ads, no watermark, and nothing is uploaded or collected.");
                 ui.add_space(10.0);
+                ui.label(egui::RichText::new("Made with open source").font(strong(15.0)));
+                let small = |ui: &mut Ui, text: &str| ui.label(egui::RichText::new(text).size(11.0).color(DIM));
                 egui::CollapsingHeader::new("Fonts and stickers").show(ui, |ui| {
-                    ui.label(egui::RichText::new(editor_core::text::FONT_LICENCE).size(11.0).color(DIM));
+                    small(ui, editor_core::text::FONT_LICENCE);
+                    small(ui, editor_core::text::DEJAVU_LICENCE);
                 });
+                for part in LICENCES.split("== ").filter(|p| !p.is_empty()) {
+                    let (title, text) = part.split_once('\n').unwrap_or((part, ""));
+                    egui::CollapsingHeader::new(title).show(ui, |ui| small(ui, text.trim_end()));
+                }
             });
             ui.add_space(12.0);
             widgets::wide_button(ui, "Close").clicked()

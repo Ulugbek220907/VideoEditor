@@ -23,6 +23,7 @@ mod menu;
 mod phone;
 mod preview;
 mod sheets;
+mod sounds_ui;
 mod speed;
 mod stickers;
 mod text_ui;
@@ -207,6 +208,8 @@ pub struct Editor {
     job: Option<jobs::Job>,
     beats: beats::Beats,
     effect_tiles: effects_ui::EffectTiles,
+    /// The app's own sound effects.
+    sounds: sounds_ui::Sounds,
     /// Which group of effects is open, and for which item.
     effect_tab: Option<(u64, editor_core::EffectGroup)>,
     /// Which page for speed is open, and for which clip.
@@ -298,6 +301,7 @@ impl Editor {
             job: None,
             beats: Default::default(),
             effect_tiles: Default::default(),
+            sounds: Default::default(),
             effect_tab: None,
             speed_page: None,
             reversed: Vec::new(),
@@ -437,6 +441,7 @@ impl Editor {
                 self.sound.stop();
             }
         }
+        self.sounds_tick(ctx);
         self.time = self.time.clamp(0.0, duration);
 
         // An edit is finished once the finger / mouse is up.
@@ -1035,9 +1040,12 @@ impl Editor {
         }
 
         if let Some(mut browser) = self.browser.take() {
+            self.sounds_tick(&ctx);
+            browser.heard = self.sounds.heard.as_ref().map(|(path, _)| path.clone());
             let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(if ui.available_width() < 600.0 { 16 } else { 24 }, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
             match event {
                 BrowserEvent::Close => {
+                    self.stop_hearing();
                     self.thumbs.cancel_pending();
                     self.replacing = None;
                     // A new project left without anything in it goes away.
@@ -1045,7 +1053,12 @@ impl Editor {
                         self.want_back = true;
                     }
                 }
+                BrowserEvent::Hear(path, seconds) => {
+                    self.hear(path, seconds);
+                    self.browser = Some(browser);
+                }
                 BrowserEvent::Add(paths) => {
+                    self.stop_hearing();
                     self.thumbs.cancel_pending();
                     self.add_picked(&ctx, paths, browser.pick);
                 }

@@ -456,6 +456,8 @@ pub struct SoundFx {
     pub echo: f32,
     /// Reverb amount, 0..1.
     pub reverb: f32,
+    /// How much of the noise behind a voice is taken out, 0..1.
+    pub clean: f32,
 }
 
 impl SoundFx {
@@ -1120,6 +1122,9 @@ pub struct AudioClip {
     pub beats: Vec<f64>,
     #[serde(default)]
     pub sound: SoundFx,
+    /// How much quieter it gets while something else is heard, 0..1.
+    #[serde(default)]
+    pub duck: f32,
     /// The sound row it sits on (0 is the top one). Sounds on one row never
     /// overlap.
     #[serde(default)]
@@ -2017,6 +2022,7 @@ impl Project {
             curve: Vec::new(),
             keep_pitch: true,
             beats: Vec::new(),
+            duck: 0.0,
             sound: SoundFx::default(),
             lane,
         });
@@ -2049,6 +2055,7 @@ impl Project {
             curve: c.curve.clone(),
             keep_pitch: c.keep_pitch,
             beats: Vec::new(),
+            duck: 0.0,
             sound: c.sound.clone(),
             lane: 0,
         };

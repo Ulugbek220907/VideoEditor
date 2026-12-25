@@ -73,8 +73,9 @@ impl Editor {
             Selection::None if !wide => {
                 t.push(act(Icon::Split, "Edit", Act::Edit, some, ""));
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, ""));
-                t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
                 t.push(act(Icon::Text, "Text", Act::AddText, true, ""));
+                t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
+                t.push(sheet(Icon::Bell, "Sounds", Sheet::AddSound, true));
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
                 t.push(act(Icon::Layers, "Overlay", Act::AddLayer, true, ""));

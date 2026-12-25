@@ -17,6 +17,7 @@
 
 pub mod audio;
 pub mod beats;
+mod clean;
 pub mod compose;
 pub mod effects;
 pub mod export;
@@ -30,6 +31,7 @@ pub mod motion;
 pub mod pace;
 pub mod reverse;
 pub mod sdf;
+pub mod sounds;
 mod stretch;
 pub mod text;
 

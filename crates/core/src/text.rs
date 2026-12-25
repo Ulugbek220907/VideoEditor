@@ -69,6 +69,7 @@ pub fn font_file(font: TextFont) -> &'static [u8] {
 
 /// The licence of the bundled fonts.
 pub const FONT_LICENCE: &str = include_str!("../assets/fonts/OFL.txt");
+pub const DEJAVU_LICENCE: &str = include_str!("../assets/DejaVu-LICENSE.txt");
 
 /// Every font, in the order of [`TextFont`]'s variants.
 fn faces() -> &'static [Face; 10] {

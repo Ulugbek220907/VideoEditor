@@ -1185,7 +1185,7 @@ impl Editor {
                     crate::waveform::paint_along(&inner, r.shrink2(vec2(1.0, 3.0)), bounds, &peaks, &source, Color32::from_white_alpha(70), &|t| a.volume * a.sound.gain_at(t));
                 }
                 crate::editor::paint_beats(&painter.with_clip_rect(r.intersect(bounds)), a, r, |t| r.left() + (t - a.start) as f32 * self.zoom);
-                file_name(&a.path)
+                sound_name(&a.path)
             }),
             Item::Shape(id) => self.project.shape(id).map(|s| {
                 let pic = Rect::from_min_size(r.left_top() + vec2(3.0, 3.0), Vec2::splat(LANE_H - 6.0));
@@ -1261,6 +1261,15 @@ impl Editor {
 /// is heard.
 pub(crate) fn clip_peaks(waveforms: &mut Waveforms, clip: &Clip) -> Option<std::sync::Arc<Peaks>> {
     (clip.kind == ClipKind::Video && clip.has_audio && !clip.detached).then(|| waveforms.get(&clip.path)).flatten()
+}
+
+/// A sound is called what its file is, without the ending.
+pub(crate) fn sound_name(path: &std::path::Path) -> String {
+    let name = file_name(path);
+    match name.rsplit_once('.') {
+        Some((stem, end)) if !stem.is_empty() && end.len() <= 4 => stem.to_owned(),
+        _ => name,
+    }
 }
 
 pub(crate) fn file_name(path: &std::path::Path) -> String {

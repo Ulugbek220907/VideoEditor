@@ -1,6 +1,6 @@
 //! Audio mixer: clip audio and music clips to one stereo stream.
 
-use crate::fx::Chain;
+use crate::fx::{Biquad, Chain, Kind};
 use crate::media::{MediaBackend, CHANNELS, SAMPLE_RATE};
 use crate::model::{ClipKind, Project, SoundFx};
 use crate::pace::{Pace, SpeedPoint};
@@ -25,6 +25,8 @@ struct Voice {
     /// Volume curve (in source seconds) and effects.
     sound: SoundFx,
     chain: Option<Chain>,
+    /// How much it gives way to the other voices, 0..1.
+    duck: f32,
     /// The open source, and the source time it was opened at.
     reader: Option<(Player, f64)>,
     failed: bool,
@@ -48,6 +50,7 @@ impl Voice {
             fade_out: 0,
             sound: sound.clone(),
             chain: (!chain.is_empty()).then_some(chain),
+            duck: 0.0,
             reader: None,
             failed: false,
         }
@@ -58,8 +61,43 @@ impl Voice {
     }
 }
 
+/// Listens for speech in what is mixed so far, for music to give way to.
+struct Ducker {
+    band: [Biquad; 2],
+    /// Loudness of the last moments (squared).
+    level: f32,
+    /// Frames until it counts as over.
+    hold: u32,
+    /// 0 with nothing else to hear, 1 under a voice.
+    under: f32,
+}
+
+impl Ducker {
+    fn new() -> Self {
+        // Where speech is; rumble and hiss do not count.
+        Ducker { band: [Biquad::new(Kind::HighPass, 200.0, 0.7, 0.0), Biquad::new(Kind::LowPass, 4000.0, 0.7, 0.0)], level: 0.0, hold: 0, under: 0.0 }
+    }
+
+    /// How far down it is after hearing this frame.
+    #[inline]
+    fn hear(&mut self, s: [f32; 2]) -> f32 {
+        /// About -40 dB: quieter than that is background.
+        const HEARD: f32 = 1e-4;
+        let x = self.band[0].run((s[0] + s[1]) / 2.0, 0);
+        let x = self.band[1].run(x, 0);
+        self.level += (x * x - self.level) * 0.0015;
+        // The space between two words is not the end of it.
+        self.hold = if self.level > HEARD { SAMPLE_RATE / 2 } else { self.hold.saturating_sub(1) };
+        // Down in about 0.1 s, back up in a second.
+        self.under += if self.hold > 0 { (1.0 - self.under) * 0.0005 } else { -self.under * 0.00006 };
+        self.under
+    }
+}
+
 pub struct Mixer {
+    /// Those that give way come last.
     voices: Vec<Voice>,
+    ducker: Option<Ducker>,
     /// Next audio frame to produce.
     pos: u64,
     total: u64,
@@ -95,10 +133,13 @@ impl Mixer {
                 continue;
             }
             let range = (frames(a.start), frames(a.start + a.duration()).min(total));
-            voices.push(Voice::new(&a.path, a.src_in, a.pace(), a.keep_pitch, range, a.volume, &a.sound).fades(frames(a.fade_in), frames(a.fade_out)));
+            let voice = Voice::new(&a.path, a.src_in, a.pace(), a.keep_pitch, range, a.volume, &a.sound).fades(frames(a.fade_in), frames(a.fade_out));
+            voices.push(Voice { duck: a.duck.clamp(0.0, 1.0), ..voice });
         }
         voices.retain(|v| v.begin < v.end);
-        Mixer { voices, pos: frames(start), total, error: None }
+        voices.sort_by_key(|v| v.duck > 0.0);
+        let ducker = voices.iter().any(|v| v.duck > 0.0).then(Ducker::new);
+        Mixer { voices, ducker, pos: frames(start), total, error: None }
     }
 
     /// Total length in audio frames.
@@ -114,7 +155,12 @@ impl Mixer {
         let out = &mut out[..n as usize * CHANNELS];
         out.fill(0.0);
         let (from, to) = (self.pos, self.pos + n);
+        // How far down music has to go at each frame.
+        let mut under = Vec::new();
         for v in &mut self.voices {
+            if let (true, true, Some(ducker)) = (v.duck > 0.0, under.is_empty(), &mut self.ducker) {
+                under.extend(out.chunks_exact(CHANNELS).map(|s| ducker.hear([s[0], s[1]])));
+            }
             if v.failed || v.end <= from || v.begin >= to {
                 if v.end <= from {
                     v.reader = None;
@@ -124,7 +170,7 @@ impl Mixer {
             let (a, b) = (from.max(v.begin), to.min(v.end));
             if v.reader.is_none() {
                 let from = Pace { speed: v.speed, curve: &v.curve }.travel(v.src_start, (a - v.begin) as f64 / SR);
-                match backend.open_audio(&v.path, from) {
+                match if v.sound.clean > 0.0 { crate::clean::open(backend, &v.path, from, v.sound.clean) } else { backend.open_audio(&v.path, from) } {
                     Ok(reader) => v.reader = Some((Player::new(reader, v.keep_pitch), from)),
                     Err(e) => {
                         self.error.get_or_insert(e);
@@ -152,6 +198,9 @@ impl Mixer {
                 }
                 if curve {
                     g *= v.sound.gain_at(pace.travel(v.src_start, rel as f64 / SR));
+                }
+                if v.duck > 0.0 {
+                    g *= 1.0 - v.duck * under[(f - from) as usize];
                 }
                 let raw = reader.next(&place);
                 let mut s = [raw[0] * g, raw[1] * g];
@@ -246,6 +295,61 @@ mod tests {
         let second = p.split_audio(id, 1.0).unwrap();
         assert_eq!(p.audio[0].src_out, 2.0);
         assert_eq!(p.audio.iter().find(|a| a.id == second).unwrap().src_in, 2.0);
+    }
+
+    #[test]
+    fn music_gives_way_to_a_voice() {
+        /// "music" is a steady hum, "voice" speaks from 2 to 4 seconds.
+        struct Two;
+        struct Tone(usize, bool);
+        impl AudioReader for Tone {
+            fn read(&mut self, out: &mut [f32]) -> usize {
+                for s in out.chunks_exact_mut(CHANNELS) {
+                    let t = self.0 as f64 / SR;
+                    let v = if self.1 { if (2.0..4.0).contains(&t) { 0.2 * (t * 700.0 * 6.283).sin() } else { 0.0 } } else { 0.1 };
+                    s.fill(v as f32);
+                    self.0 += 1;
+                }
+                out.len()
+            }
+        }
+        impl MediaBackend for Two {
+            fn probe(&self, _: &Path) -> Result<MediaInfo> {
+                Err("unused".into())
+            }
+            fn open_video(&self, _: &Path, _: f64, _: f64, _: u32, _: u32) -> Result<Box<dyn VideoReader>> {
+                Err("unused".into())
+            }
+            fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>> {
+                Ok(Box::new(Tone((start * SR) as usize, path.ends_with("voice"))))
+            }
+            fn create_encoder(&self, _: &EncodeParams) -> Result<Box<dyn VideoEncoder>> {
+                Err("unused".into())
+            }
+            fn thumbnail(&self, _: &Path, _: f64, _: u32, _: u32) -> Result<Frame> {
+                Err("unused".into())
+            }
+        }
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Landscape));
+        let music = p.add_audio("music".into(), 8.0, 0.0);
+        p.add_audio("voice".into(), 8.0, 0.0);
+        let level = |p: &Project, t: f64| {
+            // The hum alone: the voice cancels out over whole waves.
+            let mut m = Mixer::new(p, 0.0);
+            let mut out = vec![0f32; (8.0 * SR) as usize * CHANNELS];
+            let mut n = 0;
+            while n < out.len() {
+                let end = (n + 960).min(out.len());
+                n += m.mix(&Two, &mut out[n..end]);
+            }
+            let i = (t * SR) as usize * CHANNELS;
+            out[i..i + 9600].iter().sum::<f32>() / 9600.0
+        };
+        assert!((level(&p, 3.0) - 0.1).abs() < 0.005);
+        p.audio_mut(music).unwrap().duck = 0.7;
+        assert!((level(&p, 1.0) - 0.1).abs() < 0.002, "alone it is as loud as ever");
+        assert!((level(&p, 3.0) - 0.03).abs() < 0.005, "{}", level(&p, 3.0));
+        assert!(level(&p, 7.5) > 0.09, "and it comes back: {}", level(&p, 7.5));
     }
 
     #[test]

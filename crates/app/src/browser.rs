@@ -62,6 +62,8 @@ pub struct Browser {
     pub pick: Pick,
     /// One file is wanted, to go in another's place: a tap picks it.
     pub single: bool,
+    /// The sound that is being listened to.
+    pub heard: Option<PathBuf>,
     source: Source,
     entries: Vec<Entry>,
     error: Option<String>,
@@ -78,6 +80,8 @@ pub enum BrowserEvent {
     Close,
     /// Add these, in this order.
     Add(Vec<PathBuf>),
+    /// Play this sound (or stop it), so many seconds long.
+    Hear(PathBuf, f64),
 }
 
 /// Most files the "Recent" view lists.
@@ -162,6 +166,7 @@ impl Browser {
         let mut b = Browser {
             pick,
             single: false,
+            heard: None,
             source: Source::Recent,
             entries: Vec::new(),
             error: None,
@@ -401,7 +406,7 @@ impl Browser {
         }
         let used = if visible.is_empty() { 0.0 } else { list_h };
         if !visible.is_empty() {
-            let clicked = if self.audio() { self.rows(ui, &ctx, thumbs, &visible, list_h) } else { self.grid(ui, &ctx, thumbs, &visible, list_h) };
+            let clicked = if self.audio() { self.rows(ui, &ctx, thumbs, &visible, list_h, &mut event) } else { self.grid(ui, &ctx, thumbs, &visible, list_h) };
             if let Some(e) = clicked {
                 if e.kind == Kind::Folder {
                     go = Some(Source::Folder(e.path.clone()));
@@ -507,7 +512,7 @@ impl Browser {
     }
 
     /// Music as a list. Returns the entry tapped, if any.
-    fn rows(&mut self, ui: &mut Ui, ctx: &egui::Context, thumbs: &mut Thumbs, entries: &[Entry], height: f32) -> Option<Entry> {
+    fn rows(&mut self, ui: &mut Ui, ctx: &egui::Context, thumbs: &mut Thumbs, entries: &[Entry], height: f32, event: &mut BrowserEvent) -> Option<Entry> {
         let row_h = 58.0;
         let mut tapped = None;
         widgets::scroll_down(ui).id_salt("rows").max_height(height).auto_shrink(false).show_rows(ui, row_h, entries.len(), |ui, range| {
@@ -520,12 +525,14 @@ impl Browser {
                 }
                 let icon = egui::Rect::from_min_size(rect.min + vec2(4.0, 5.0), Vec2::splat(row_h - 10.0));
                 painter.rect_filled(icon, 8, RAISED);
+                let heard = self.heard.as_deref() == Some(e.path.as_path());
                 let glyph = match e.kind {
                     Kind::Folder => Icon::Folder,
                     Kind::Video => Icon::Open,
-                    _ => Icon::Music,
+                    _ if heard => Icon::Pause,
+                    _ => Icon::Play,
                 };
-                glyph.paint(painter, icon.center(), if e.kind == Kind::Folder { ACCENT } else { TEXT });
+                glyph.paint(painter, icon.center(), if heard || e.kind == Kind::Folder { ACCENT } else { TEXT });
                 let clip = painter.with_clip_rect(rect.shrink2(vec2(8.0, 0.0)));
                 let text_x = icon.right() + 12.0;
                 clip.text(pos2(text_x, rect.center().y - 8.0), Align2::LEFT_CENTER, &e.name, FontId::proportional(15.0), TEXT);
@@ -546,7 +553,12 @@ impl Browser {
                     }
                 }
                 if resp.clicked() {
-                    tapped = Some(e.clone());
+                    // The picture on the left plays it, the rest selects it.
+                    let on_icon = resp.interact_pointer_pos().is_some_and(|p| p.x < icon.right() + 4.0);
+                    match (e.kind, thumbs.duration(&e.path)) {
+                        (Kind::Audio, Some(d)) if on_icon => *event = BrowserEvent::Hear(e.path.clone(), d),
+                        _ => tapped = Some(e.clone()),
+                    }
                 }
             }
         });

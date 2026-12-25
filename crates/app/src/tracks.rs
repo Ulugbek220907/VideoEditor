@@ -13,7 +13,7 @@
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
 use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
-use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
+use crate::timeline::{clip_peaks, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -1135,7 +1135,7 @@ impl Editor {
             }
             Item::Audio(id) => {
                 if let Some(a) = self.project.audio.iter().find(|a| a.id == id) {
-                    let label = file_name(&a.path);
+                    let label = crate::timeline::sound_name(&a.path);
                     paint_box(p, r, bounds, AUDIO_COLOR, None, "");
                     if let Some(peaks) = self.waveforms.get(&a.path) {
                         let wave = p.with_clip_rect(r.shrink(2.0).intersect(bounds));

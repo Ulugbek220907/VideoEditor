@@ -146,6 +146,12 @@ inspector for wide ones).
     (presets: bass boost, clear voice, bright, warm, lo-fi), voice effects
     (telephone, radio, megaphone, underwater, robot), echo and reverb. All of
     it is heard in the preview and in the export
+  - **Remove noise**: takes hiss, wind and traffic out from behind a voice
+  - **Quieter while someone speaks**: music makes room for the voices in the
+    video and comes back after them
+  - **Sounds**: 49 sound effects (whooshes, pops, drums, rain, applause…)
+    made by the app itself, so they need no internet, licence or credits. Tap
+    one to hear it, + adds it
 - **Undo / redo**, projects saved automatically
 - **Export settings**: the file's name; video (MP4, H.264 + AAC) or sound
   only (M4A or WAV); resolution 720p, 1080p, 2K or 4K; 24, 25, 30, 50 or 60
@@ -271,22 +277,25 @@ export every resolution / orientation combination, then check the result.
 
 - The preview's sound goes to the system's default output device; without
   one, the preview plays silently.
-- Speed changes shift the pitch of the clip's sound.
 - Voice effects, echo and reverb are simple built-in effects, not studio
   quality processing.
 - On Android, 4K editing and encoding depend on the phone.
-- Clips cannot be played backwards yet, and there are no automatic captions.
+- There are no automatic captions yet.
+- *Remove noise* is made for speech; it takes music away as well.
 - Android's file apps may lend a file only for a while. If a clip can no longer
   be opened, use *Replace*.
 - Background removal is colour based (green screen, plain backgrounds). It
   does not cut a person out of an arbitrary scene; that needs a
   segmentation model and is a possible next step.
 
-## Font
+## Licences of what is inside
 
-Text overlays use DejaVu Sans Bold, bundled in `crates/core/assets` under its
-own licence (`DejaVu-LICENSE.txt`). The other fonts are under the SIL Open Font
-License (`crates/core/assets/fonts/OFL.txt`).
+The bundled fonts are under the SIL Open Font License
+(`crates/core/assets/fonts/OFL.txt`) and DejaVu's own licence
+(`crates/core/assets/DejaVu-LICENSE.txt`). Noise removal uses RNNoise's trained
+network (BSD licence). `python3 tools/licences.py` lists all the open source
+software in the app in `crates/app/assets/licences.txt`, which the app shows on
+its About page; run it after changing dependencies.
 
 ## Privacy
 

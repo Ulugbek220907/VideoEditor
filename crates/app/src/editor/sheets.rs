@@ -34,6 +34,8 @@ pub(crate) enum Sheet {
     Keys,
     Beats,
     Effect,
+    /// The app's own sound effects.
+    AddSound,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -57,13 +59,14 @@ impl Sheet {
             Sheet::Cutout => "Remove background",
             Sheet::Settings => "Format",
             Sheet::Mask => "Mask",
-            Sheet::Sound => "Sound effects",
+            Sheet::Sound => "Sound FX",
             Sheet::Shape => "Shape",
             Sheet::AddShape => "Add a shape",
             Sheet::Animate => "Animate",
             Sheet::Keys => "Keyframes",
             Sheet::Beats => "Beats",
             Sheet::Effect => "Effects",
+            Sheet::AddSound => "Sounds",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -101,6 +104,9 @@ const EQ_PRESETS: [(&str, [f32; 5]); 6] = [
     ("Warm", [3.0, 2.0, 0.0, -2.0, -4.0]),
     ("Lo-fi", [-10.0, 0.0, 4.0, -4.0, -12.0]),
 ];
+
+/// How much quieter music gets under a voice: about 12 dB.
+const DUCKED: f32 = 0.75;
 
 /// The name of a group of settings.
 pub(super) fn section(ui: &mut Ui, name: &str) {
@@ -414,6 +420,7 @@ impl Editor {
         match (self.sheet, self.selection) {
             (Sheet::Settings, _) => self.settings_ui(ui),
             (Sheet::Stickers, _) => self.stickers_ui(ui),
+            (Sheet::AddSound, _) => self.sounds_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {
@@ -725,6 +732,10 @@ impl Editor {
                 }
             }
         });
+        let mut duck = a.duck > 0.0;
+        if widgets::switch(ui, "Quieter while someone speaks", "Music makes room for voices and comes back after", &mut duck).changed() {
+            a.duck = if duck { DUCKED } else { 0.0 };
+        }
         curve_ui(ui, self.wide, &mut a.sound, range, peaks.as_deref(), a.volume, Some(playhead), curve_drag);
     }
 
@@ -1101,6 +1112,10 @@ fn curve_ui(ui: &mut Ui, wide: bool, sound: &mut SoundFx, range: (f64, f64), pea
 
 /// Equaliser, voice effects, echo and reverb.
 fn sound_ui(ui: &mut Ui, sound: &mut SoundFx, eq_drag: &mut Option<usize>, wide: bool) {
+    let mut clean = sound.clean > 0.0;
+    if widgets::switch(ui, "Remove noise", "Wind, hiss, traffic. Keeps speech only: music goes too", &mut clean).changed() {
+        sound.clean = if clean { 1.0 } else { 0.0 };
+    }
     section(ui, "Equaliser");
     graphs::eq_editor(ui, &mut sound.eq, eq_drag);
     chip_rows(ui, wide, "eq-presets", |ui| {
@@ -1121,11 +1136,11 @@ fn sound_ui(ui: &mut Ui, sound: &mut SoundFx, eq_drag: &mut Option<usize>, wide:
     });
     Slide::new("Echo", 0.0..=1.0, &pct).ui(ui, &mut sound.echo);
     Slide::new("Reverb", 0.0..=1.0, &pct).ui(ui, &mut sound.reverb);
-    let plain = sound.eq == [0.0; 5] && sound.voice == Voice::None && sound.echo == 0.0 && sound.reverb == 0.0;
+    let plain = sound.eq == [0.0; 5] && sound.voice == Voice::None && sound.echo == 0.0 && sound.reverb == 0.0 && sound.clean == 0.0;
     if ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Reset effects")).clicked() {
         sound.eq = [0.0; 5];
         sound.voice = Voice::None;
-        (sound.echo, sound.reverb) = (0.0, 0.0);
+        (sound.echo, sound.reverb, sound.clean) = (0.0, 0.0, 0.0);
     }
 }
 

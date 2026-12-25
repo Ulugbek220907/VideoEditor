@@ -776,6 +776,7 @@ pub enum Icon {
     Key,
     Reverse,
     Beats,
+    Bell,
     /// Stars.
     Effects,
     /// Two arrows in a circle: put another file in its place.
@@ -1072,6 +1073,16 @@ impl Icon {
                         .collect();
                     p.add(egui::Shape::line(star, s));
                 }
+            }
+            Icon::Bell => {
+                let dome: Vec<(f32, f32)> = (0..=10).map(|k| std::f32::consts::PI * (1.0 + k as f32 / 10.0)).map(|a| (6.0 * a.cos(), -2.0 + 6.5 * a.sin())).collect();
+                dome.windows(2).for_each(|w| line(w[0], w[1]));
+                line((-6.0, -2.0), (-6.0, 2.0));
+                line((6.0, -2.0), (6.0, 2.0));
+                line((-6.0, 2.0), (-8.5, 5.5));
+                line((6.0, 2.0), (8.5, 5.5));
+                line((-8.5, 5.5), (8.5, 5.5));
+                line((-2.0, 9.0), (2.0, 9.0));
             }
             Icon::Beats => {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {

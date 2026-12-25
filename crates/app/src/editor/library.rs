@@ -267,7 +267,6 @@ impl Editor {
         if files.is_empty() && videos.is_empty() {
             ui.add_space(12.0);
             ui.label(egui::RichText::new("Import music and sounds. Drag them onto the audio rows of the timeline.").color(DIM).size(12.5));
-            return;
         }
         let mut add = None;
         let mut remove = None;
@@ -325,6 +324,7 @@ impl Editor {
         if let Some(path) = remove {
             self.project.library.retain(|p| *p != path);
         }
+        self.sounds_list(ui);
     }
 
     fn texts_tab(&mut self, ui: &mut Ui) {
