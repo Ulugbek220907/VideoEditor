@@ -332,7 +332,7 @@ mod tests {
     #[test]
     fn fonts_keep_their_numbers() {
         for f in TextFont::ALL {
-            assert_eq!(built_in()[f as usize].bytes.as_ptr(), font_file(f).as_ptr(), "{f:?}");
+            assert!(built_in()[f as usize].bytes == font_file(f), "{f:?}");
         }
     }
 
