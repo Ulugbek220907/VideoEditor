@@ -1036,7 +1036,9 @@ impl Editor {
                 continue;
             }
             self.paint_item(&lanes, ctx, p, g.lanes);
-            self.paint_keys(&lanes, p.item, p.rect, false, |t| g.x(t));
+            if Some(p.item) != Item::of(self.selection) {
+                self.paint_keys(&lanes, p.item, p.rect, false, |t| g.x(t));
+            }
         }
         for (track, r) in &g.adds {
             lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));

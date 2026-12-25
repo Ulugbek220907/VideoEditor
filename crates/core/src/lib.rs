@@ -26,6 +26,7 @@ pub mod compose;
 pub mod effects;
 pub mod export;
 pub mod fonts;
+pub mod follow;
 pub mod frames;
 pub mod fx;
 pub mod gif_out;

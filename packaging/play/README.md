@@ -77,6 +77,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > • Speed from 0.1x to 10x, or changing along a curve
 > • Play clips backwards
 > • Keyframes for position, size, turn and opacity
+> • Texts and stickers that go along with what moves, and a picture that stays on the person
 > • Crop, turn, mirror, blurred background
 > • 9:16, 16:9, 1:1, 4:5 and more
 >

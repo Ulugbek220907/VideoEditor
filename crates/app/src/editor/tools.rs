@@ -127,6 +127,7 @@ impl Editor {
                 }
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
+                t.push(sheet(Icon::Follow, "Follow", Sheet::Follow, video || !main));
                 t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
                 t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
                 t.push(sheet(Icon::Cutout, "Background", Sheet::Cutout, true));
@@ -172,12 +173,14 @@ impl Editor {
                     t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                     t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 }
+                t.push(sheet(Icon::Follow, "Follow", Sheet::Follow, !p.clips.is_empty()));
                 self.common_tools(&mut t);
             }
             Selection::Shape(_) => {
                 t.push(sheet(Icon::Edit, "Edit", Sheet::Shape, true));
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
+                t.push(sheet(Icon::Follow, "Follow", Sheet::Follow, !p.clips.is_empty()));
                 self.common_tools(&mut t);
             }
             Selection::Filter(id) if p.filter_item(id).is_some_and(|f| f.effect.is_some()) => {
@@ -202,7 +205,6 @@ impl Editor {
         t
     }
 
-    /// What can be done with anything that has a place in time.
     /// Whether the selected text or shape is behind the people.
     fn is_behind(&self) -> Option<bool> {
         match self.selection {
@@ -212,6 +214,7 @@ impl Editor {
         }
     }
 
+    /// What can be done with anything that has a place in time.
     fn common_tools(&self, t: &mut Vec<Tool>) {
         if self.can_paste_look() {
             t.push(sheet(Icon::Brush, "Paste look", Sheet::PasteLook, true));
@@ -387,19 +390,19 @@ impl Editor {
                     self.sheet = s;
                 }
             }
-            // Named tabs when they fit on one row; otherwise compact icons
-            // (named when the pointer rests on them) with the open one's
-            // name under them.
+            // Named tabs when they fit on one row; otherwise tiles with
+            // their names under the icons.
             let gap = 4.0;
             let named_w: f32 = tabs.iter().map(|t| tab_width(ui, t.label) + gap).sum::<f32>() - gap;
             let named = named_w <= ui.available_width();
             ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
-                // In the same columns as the actions above.
-                let size = widgets::cell(ui, 36.0, gap);
+                // Close together, so that long names have room.
+                let gap = if named { gap } else { 2.0 };
+                ui.spacing_mut().item_spacing = Vec2::new(gap, 4.0);
+                let size = widgets::cell(ui, 54.0, gap);
                 for tool in &tabs {
                     let Kind::Sheet(s) = tool.kind else { continue };
-                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, size).hint(tool.label) };
+                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, tool.label, size) };
                     if resp.clicked() {
                         self.sheet = s;
                     }
@@ -465,16 +468,19 @@ fn tab_width(ui: &Ui, label: &str) -> f32 {
     ui.painter().layout_no_wrap(t(label).to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 40.0
 }
 
-/// A compact tab of the inspector: just its icon, lit when open.
-fn icon_tab(ui: &mut Ui, open: bool, icon: Icon, size: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size, 36.0), Sense::click());
+/// A compact tab of the inspector: its icon over its name, lit when open.
+fn icon_tab(ui: &mut Ui, open: bool, icon: Icon, label: &str, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size, 46.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, open, t(label)));
     let fill = if open { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.3) };
     ui.painter().rect_filled(rect, 10, fill);
     if open {
         ui.painter().rect_stroke(rect, 10, Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
     }
-    icon.paint(ui.painter(), rect.center(), if open { ACCENT } else { TEXT });
-    resp
+    let ink = if open { ACCENT } else { TEXT };
+    icon.paint(ui.painter(), rect.center() - Vec2::new(0.0, 7.0), ink);
+    widgets::caption(ui.painter(), rect.center_bottom() - Vec2::new(0.0, 4.0), label, 10.5, ink, rect.width() - 1.0);
+    resp.hint(label)
 }
 
 /// A tab of the inspector: icon and name, lit when open.

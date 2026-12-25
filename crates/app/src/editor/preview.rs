@@ -379,6 +379,10 @@ impl Editor {
             self.crop_on_picture(ui, rect, &resp, id);
             return PreviewAsk::Nothing;
         }
+        if self.marks_target() {
+            self.mark_on_picture(ui, rect, &resp);
+            return PreviewAsk::Nothing;
+        }
 
         // Everything on the picture can be handled right there: drag to move
         // it, pinch to size it, twist to turn it.
@@ -808,43 +812,14 @@ impl Editor {
         let reach: f32 = if self.wide { 14.0 } else { 30.0 };
         if resp.drag_started() {
             if let Some(p) = ui.input(|i| i.pointer.press_origin()) {
-                // Close to an edge takes it; small parts keep a middle to
-                // move them by.
-                let side = |v: f32, lo: f32, hi: f32| {
-                    let near = reach.min((hi - lo) * 0.3);
-                    if v < lo - reach || v > hi + reach {
-                        None
-                    } else if v < lo + near {
-                        Some(-1)
-                    } else if v > hi - near {
-                        Some(1)
-                    } else {
-                        Some(0)
-                    }
-                };
-                if let (Some(x), Some(y)) = (side(p.x, part.left(), part.right()), side(p.y, part.top(), part.bottom())) {
+                if let Some((x, y)) = box_part(part, p, reach) {
                     self.preview_drag = PreviewDrag::Crop { x, y, from: now, at: p };
                 }
             }
         }
         if let (PreviewDrag::Crop { x, y, from, at }, Some(p)) = (self.preview_drag, ui.input(|i| i.pointer.interact_pos())) {
             let d = (p - at) / picture.size();
-            let axis = |side: i8, start: f32, size: f32, d: f32| match side {
-                0 => (widgets::within(start + d, 0.0, 1.0 - size), size),
-                s if s < 0 => {
-                    let a = widgets::within(start + d, 0.0, start + size - Crop::MIN);
-                    (a, start + size - a)
-                }
-                _ => (start, widgets::within(size + d, Crop::MIN, 1.0 - start)),
-            };
-            // Taken by the middle it moves; by an edge only that edge does.
-            let ((cx, cw), (cy, ch)) = match (x, y) {
-                (0, 0) => (axis(0, from.x, from.w, d.x), axis(0, from.y, from.h, d.y)),
-                (0, _) => ((from.x, from.w), axis(y, from.y, from.h, d.y)),
-                (_, 0) => (axis(x, from.x, from.w, d.x), (from.y, from.h)),
-                _ => (axis(x, from.x, from.w, d.x), axis(y, from.y, from.h, d.y)),
-            };
-            let new = Crop { x: cx, y: cy, w: cw, h: ch }.tidy();
+            let new = pulled(from, (x, y), d, Crop::MIN).tidy();
             if let Some(c) = self.project.any_clip_mut(id) {
                 c.crop = Some(new).filter(|k| !k.is_full());
             }
@@ -881,13 +856,22 @@ impl Editor {
         }
     }
 
-    /// What the preview draws while a clip is being cropped: that clip alone
-    /// and whole, and the time in it.
+    /// What the preview draws while a clip is being cropped, or something in
+    /// it marked: that clip alone and whole, and the time in it.
     pub(super) fn crop_view(&self) -> Option<(editor_core::Project, f64)> {
-        let (Sheet::Crop, Selection::Clip(id) | Selection::Overlay(id)) = (self.sheet, self.selection) else { return None };
+        match (self.sheet, self.selection) {
+            (Sheet::Crop, Selection::Clip(id) | Selection::Overlay(id)) => self.alone(id, false),
+            (Sheet::Follow, Selection::Clip(id)) if self.marks_target() => self.alone(id, true),
+            _ => None,
+        }
+    }
+
+    /// Only the one clip, as it is in its file or as far as its crop keeps
+    /// it, and the time in it.
+    pub(super) fn alone(&self, id: u64, cropped: bool) -> Option<(editor_core::Project, f64)> {
         let c = self.project.any_clip(id)?;
         let whole = Clip {
-            crop: None,
+            crop: c.crop.filter(|_| cropped),
             keys: Default::default(),
             xform: Transform::default(),
             fit: Fit::Fit,
@@ -910,6 +894,45 @@ impl Editor {
         alone.audio.clear();
         Some((alone, time))
     }
+}
+
+/// Which part of a box is taken at `p`: -1 and 1 are its edges, across and
+/// down, 0 and 0 all of it.
+pub(super) fn box_part(part: Rect, p: Pos2, reach: f32) -> Option<(i8, i8)> {
+    // Close to an edge takes it; small parts keep a middle to move them by.
+    let side = |v: f32, lo: f32, hi: f32| {
+        let near = reach.min((hi - lo) * 0.3);
+        if v < lo - reach || v > hi + reach {
+            None
+        } else if v < lo + near {
+            Some(-1)
+        } else if v > hi - near {
+            Some(1)
+        } else {
+            Some(0)
+        }
+    };
+    Some((side(p.x, part.left(), part.right())?, side(p.y, part.top(), part.bottom())?))
+}
+
+/// A box after the part `(x, y)` of it was pulled by `d`. Taken by the middle
+/// it moves; by an edge only that edge does.
+pub(super) fn pulled(from: Crop, (x, y): (i8, i8), d: Vec2, least: f32) -> Crop {
+    let axis = |side: i8, start: f32, size: f32, d: f32| match side {
+        0 => (widgets::within(start + d, 0.0, 1.0 - size), size),
+        s if s < 0 => {
+            let a = widgets::within(start + d, 0.0, start + size - least);
+            (a, start + size - a)
+        }
+        _ => (start, widgets::within(size + d, least, 1.0 - start)),
+    };
+    let ((cx, cw), (cy, ch)) = match (x, y) {
+        (0, 0) => (axis(0, from.x, from.w, d.x), axis(0, from.y, from.h, d.y)),
+        (0, _) => ((from.x, from.w), axis(y, from.y, from.h, d.y)),
+        (_, 0) => (axis(x, from.x, from.w, d.x), (from.y, from.h)),
+        _ => (axis(x, from.x, from.w, d.x), axis(y, from.y, from.h, d.y)),
+    };
+    Crop { x: cx, y: cy, w: cw, h: ch }
 }
 
 /// `q` with every side `by` points further out.

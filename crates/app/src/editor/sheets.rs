@@ -47,6 +47,8 @@ pub(crate) enum Sheet {
     Listen,
     /// Moments in which nobody speaks.
     Pauses,
+    /// Going along with something in the video.
+    Follow,
     Language,
     Crop,
     Stickers,
@@ -96,6 +98,7 @@ impl Sheet {
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Pauses => "Cut out pauses",
+            Sheet::Follow => "Follow",
             Sheet::Record => "Voice-over",
         }
     }
@@ -454,6 +457,7 @@ impl Editor {
             (Sheet::Language, _) => self.language_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::Pauses, selection) => self.pauses_ui(ui, selection),
+            (Sheet::Follow, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.follow_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {
                     widgets::note(ui, "Boxes, circles and arrows to point things out, or banners behind text");

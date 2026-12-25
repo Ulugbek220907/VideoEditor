@@ -13,6 +13,7 @@
 
 mod animate;
 mod export_ui;
+mod follow_ui;
 mod beats;
 mod blend_ui;
 mod captions_ui;
@@ -238,6 +239,7 @@ pub struct Editor {
     beats: beats::Beats,
     pauses: pauses_ui::Pauses,
     mixes: blend_ui::Mixes,
+    follow: follow_ui::Follow,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -345,6 +347,7 @@ impl Editor {
             beats: Default::default(),
             pauses: Default::default(),
             mixes: Default::default(),
+            follow: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,

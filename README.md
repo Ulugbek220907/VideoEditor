@@ -129,6 +129,10 @@ inspector for wide ones).
 - **Keyframes** for clips, layers, texts, stickers and shapes: tap the diamond
   next to Play, move the playhead, then drag, resize, turn or fade. It moves
   by itself in between: smoothly, evenly or in jumps
+- **Follow**: put a box around something that moves, and a text, sticker, shape or
+  layer goes along with it. In a clip the picture itself follows: a person is
+  found by the app and kept in the middle, which turns a wide video into an
+  upright one without cutting anybody off
 - **Animations** for clips, texts, shapes and stickers coming in and going out
 - **Stickers and emoji**, resized, turned and animated like texts
 - **The same look everywhere**: a button on every page gives its setting to all

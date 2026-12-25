@@ -45,7 +45,7 @@ impl Editor {
         }
     }
 
-    fn keyed_mut(&mut self, item: Item) -> Option<&mut dyn Keyed> {
+    pub(super) fn keyed_mut(&mut self, item: Item) -> Option<&mut dyn Keyed> {
         let p = &mut self.project;
         match item {
             Item::Clip(id) | Item::Overlay(id) => p.any_clip_mut(id).map(|c| c as &mut dyn Keyed),
@@ -195,10 +195,17 @@ impl Editor {
     /// Draws an item's keyframes on its box `r` on the timeline, given where
     /// a time is.
     pub(crate) fn paint_keys(&self, p: &egui::Painter, item: Item, r: Rect, selected: bool, x: impl Fn(f64) -> f32) {
-        for t in self.key_times(item) {
+        let times = self.key_times(item);
+        // Many close together are small, so that each can still be seen.
+        let apart = match (times.first(), times.last()) {
+            (Some(a), Some(b)) if times.len() > 1 => (x(*b) - x(*a)) / (times.len() - 1) as f32,
+            _ => f32::INFINITY,
+        };
+        let full: f32 = if selected { 7.5 } else { 3.5 };
+        for t in times {
             let c = pos2(x(t).clamp(r.left(), r.right()), if selected { r.center().y } else { r.bottom() - 6.0 });
             let here = selected && (t - self.time).abs() <= REACH;
-            let size = if selected { 7.5 } else { 3.5 };
+            let size = if here { full } else { full.min((apart * 0.4).max(2.0)) };
             paint_key(p, c, size + 1.5, Color32::from_black_alpha(170));
             paint_key(p, c, size, if here { ACCENT } else { Color32::WHITE });
         }
@@ -225,7 +232,10 @@ impl Editor {
             p.add(Shape::line(way.clone(), Stroke::new(3.0, Color32::from_black_alpha(90))));
             p.add(Shape::line(way, Stroke::new(1.5, ACCENT)));
         }
-        for d in dots {
+        let long: f32 = dots.windows(2).map(|w| (w[1] - w[0]).length()).sum();
+        let crowded = long / ((dots.len() - 1) as f32) < 14.0;
+        let ends = [0, dots.len() - 1];
+        for (_, d) in dots.into_iter().enumerate().filter(|(i, _)| !crowded || ends.contains(i)) {
             paint_key(p, d, 5.5, Color32::from_black_alpha(150));
             paint_key(p, d, 4.0, ACCENT);
         }

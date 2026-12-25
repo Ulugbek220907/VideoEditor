@@ -907,6 +907,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// A box around something, and the way it goes.
+    Follow,
     /// Two pictures in one.
     Blend,
     /// Speech with a quiet moment in it.
@@ -1295,6 +1297,13 @@ impl Icon {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
                 }
+            }
+            Icon::Follow => {
+                for (sx, sy) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    line((8.5 * sx, 8.5 * sy), (4.0 * sx, 8.5 * sy));
+                    line((8.5 * sx, 8.5 * sy), (8.5 * sx, 4.0 * sy));
+                }
+                p.circle_stroke(c, 3.0 * k, s);
             }
             Icon::Blend => {
                 for x in [-3.5, 3.5] {
