@@ -653,11 +653,17 @@ Copyright (c) 2018 Yevhenii Reizner
 type-map 0.5.1 (MIT licence)
 Copyright 2017-NOW Actix Team; Copyright (c) 2022 Jacob Brown; Copyright (c) 2017-NOW Actix Team
 
+unicode-bidi 0.3.18 (MIT licence)
+Copyright (c) 2015 The Rust Project Developers
+
 unicode-general-category 1.1.0 (Apache licence 2.0)
 Copyright YesLogic Pty. Ltd.
 
 unicode-ident 1.0.27 (MIT licence and Unicode licence 3)
 Copyright © 1991-2023 Unicode, Inc
+
+unicode-linebreak 0.1.5 (Apache licence 2.0)
+Copyright Axel Forsman
 
 unicode-properties 0.1.5 (MIT licence and Unicode licence 3)
 Copyright (c) 2015 The Rust Project Developers; Copyright © 1991-2026 Unicode, Inc

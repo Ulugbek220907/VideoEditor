@@ -103,7 +103,7 @@ impl Compositor {
             if t >= text.start && t < text.start + text.duration {
                 let local = t - text.start;
                 let (text, pose) = keyed_text(text, local, text.anim.pose(local, text.duration));
-                self.texts.draw(&text, pose, out);
+                self.texts.draw(&text, local, pose, out);
             }
         }
     }

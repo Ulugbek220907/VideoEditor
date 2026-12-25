@@ -9,6 +9,13 @@ serde.workspace = true
 serde_json.workspace = true
 ab_glyph = "0.2"
 ab_glyph_rasterizer = "0.1"
+# Writing every script: joining letters (the same as the interface uses),
+# where lines may break, and right to left.
+harfrust = "0.12"
+ttf-parser = "0.25"
+unicode-bidi = "0.3"
+unicode-linebreak = "0.1"
+unicode-segmentation = "1"
 rayon = "1"
 # Noise removal for speech (RNNoise in Rust, with its trained network).
 nnnoiseless = { version = "0.5", default-features = false }

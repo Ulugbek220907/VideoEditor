@@ -54,6 +54,7 @@ impl EditorApp {
         cc.egui_ctx.options_mut(|o| o.input_options.max_click_duration = 5.0);
         editor_core::text::set_emoji_source(Box::new(editor::emoji_picture));
         let shared = Shared { backend: editor_media::default_backend(), dirs: platform::Dirs::detect() };
+        editor_core::fonts::set_font_folder(shared.dirs.data.join("fonts"));
         let mut screen = Screen::Home(home::Home::new(&shared));
         // `EDITOR_OPEN=<project.json>` jumps straight into a project.
         if let (Some(path), Ok(backend)) = (std::env::var_os("EDITOR_OPEN"), &shared.backend) {

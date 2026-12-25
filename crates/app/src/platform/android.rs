@@ -149,10 +149,45 @@ pub fn leave() {
     tell("leave", "()V", &[]);
 }
 
-/// Opens the system's picker for videos and photos, or for sounds. What was
-/// picked comes from [`picked`].
-pub fn pick(sounds: bool, many: bool) {
-    tell("pick", "(ZZ)V", &[JValue::Bool(sounds as u8), JValue::Bool(many as u8)]);
+/// Opens the system's picker. What was picked comes from [`picked`].
+pub fn pick(files: super::Files, many: bool) {
+    tell("pick", "(IZ)V", &[JValue::Int(files as i32), JValue::Bool(many as u8)]);
+}
+
+/// All of a (small) file, wherever it is.
+pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    if !is_content(path) {
+        return std::fs::read(path);
+    }
+    let mut bytes = Vec::new();
+    // Nothing that is read like this is anywhere near as big.
+    open_content(path)?.take(200 << 20).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// Asks where a file should go and puts a copy there. How that went comes
+/// from [`saved`].
+pub fn save_file(from: &Path, name: &str, mime: &str) {
+    let result = with_env(|env, activity| {
+        let texts = [env.new_string(from.to_string_lossy())?, env.new_string(name)?, env.new_string(mime)?];
+        let arguments = [JValue::Object(&texts[0]), JValue::Object(&texts[1]), JValue::Object(&texts[2])];
+        java!(env, env.call_method(activity, "saveFile", "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V", &arguments));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("saveFile: {e}");
+    }
+}
+
+/// How saving went, once it is over: what to say, or nothing if nobody
+/// wanted it after all.
+pub fn saved() -> Option<Result<Option<String>, String>> {
+    let answer = ask_text("takeSaved")?;
+    Some(match answer.strip_prefix('!') {
+        Some(problem) => Err(problem.to_owned()),
+        None => Ok(Some(answer).filter(|a| !a.is_empty())),
+    })
 }
 
 /// What was picked; empty when the picker was closed without picking.

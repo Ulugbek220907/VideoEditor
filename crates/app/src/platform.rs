@@ -133,10 +133,50 @@ pub fn typing(_key: &str) -> bool {
 /// Whether media is picked with the system's own picker instead of the app's.
 pub const OWN_PICKER: bool = cfg!(target_os = "android");
 
-/// Opens the system's picker for videos and photos, or for sounds. What was
-/// picked comes from [`picked`].
+/// What the system's picker is asked for. The numbers are known to the Java
+/// side too.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Files {
+    Media = 0,
+    Sounds = 1,
+    Fonts = 2,
+    Subtitles = 3,
+    Projects = 4,
+}
+
+/// Opens the system's picker. What was picked comes from [`picked`].
 #[cfg(not(target_os = "android"))]
-pub fn pick(_sounds: bool, _many: bool) {}
+pub fn pick(_files: Files, _many: bool) {}
+
+/// All of a (small) file, wherever it is.
+#[cfg(not(target_os = "android"))]
+pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
+    std::fs::read(path)
+}
+
+/// Asks where a file should go and puts a copy there. How that went comes
+/// from [`saved`].
+#[cfg(not(target_os = "android"))]
+pub fn save_file(from: &Path, name: &str, _mime: &str) {
+    let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+    let answer = match rfd::FileDialog::new().set_file_name(name).add_filter(ending.to_uppercase(), &[&ending]).save_file() {
+        Some(to) => Some(std::fs::copy(from, &to).map(|_| Some(format!("Saved as {}", to.display()))).map_err(|e| e.to_string())),
+        None => Some(Ok(None)),
+    };
+    *SAVED.lock().unwrap() = answer;
+}
+
+#[cfg(not(target_os = "android"))]
+type Answer = Option<Result<Option<String>, String>>;
+#[cfg(not(target_os = "android"))]
+static SAVED: std::sync::Mutex<Answer> = std::sync::Mutex::new(None);
+
+/// How saving went, once it is over: what to say, or nothing if nobody
+/// wanted it after all.
+#[cfg(not(target_os = "android"))]
+pub fn saved() -> Option<Result<Option<String>, String>> {
+    SAVED.lock().unwrap().take()
+}
 
 /// What was picked; empty when the picker was closed without picking.
 #[cfg(not(target_os = "android"))]

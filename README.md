@@ -32,7 +32,7 @@ inspector for wide ones).
 - **Desktop layout** (landscape windows): a start screen with the projects
   as a grid of thumbnails (search, rename, duplicate, delete), and in the
   editor a menu bar (File, Edit, Insert, View, Help), a media library on the
-  left (media, audio, text, shapes and filters tabs; drag anything from it
+  left (media, audio, text, captions, shapes, filters and effects tabs; drag anything from it
   onto the timeline), and an inspector on the right with the
   selected item's actions and settings as tabs. The timeline grows to show
   all its rows (keeping room for the picture) until you drag its top edge
@@ -127,8 +127,15 @@ inspector for wide ones).
 - **Stickers and emoji**, resized, turned and animated like texts
 - **Transitions** between clips. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
-- **Text**: ready-made styles, fonts, colour, outline, shadow, background box,
-  spacing, timing; drag it on the preview
+- **Text**: 22 ready-made styles, ten fonts and your own (.ttf / .otf), colour
+  or a blend of two, outline, shadow, depth, glow, background box, bending into
+  an arch or a circle, spacing, and words that light up one after another.
+  Written correctly in every script: Arabic and Hebrew from right to left,
+  Hindi, Thai and others with their joined letters, Chinese and Japanese broken
+  into lines where they should be
+- **Captions**: a page with every line said in the video, to write, split, join
+  and time; one look for all of them; subtitle files (.srt, .vtt) open and
+  save, so captions made elsewhere can be used here and the other way round
 - **Voice-over**: record your voice while the video plays, lined up with the
   picture. The video's sound can be heard meanwhile (use earphones)
 - **Audio**: clip volume / mute, split, speed (0.1x to 10x). Sounds keep the

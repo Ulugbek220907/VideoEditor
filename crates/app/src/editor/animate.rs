@@ -89,15 +89,37 @@ impl Editor {
         let text = matches!(self.selection, Selection::Text(_));
         let names: &[&str] = if clip.is_some() { &["In", "Out", "Camera"] } else { &["In", "Out"] };
         self.anim_tab = self.anim_tab.min(names.len() - 1);
-        if let Some(i) = widgets::tabs(ui, "animate", widgets::PANEL, names, self.anim_tab) {
-            self.anim_tab = i;
-        }
+        let mut show = false;
+        let length = |ui: &mut Ui, a: &mut editor_core::Anims| {
+            let moving = !a.is_still();
+            let slide = |ui: &mut Ui| {
+                let r = Slide::new("Length", 0.1..=2.0, &seconds).neutral(0.5).ui(ui, &mut a.seconds);
+                r.drag_stopped() || (r.changed() && r.clicked())
+            };
+            ui.add_enabled_ui(moving, slide).inner
+        };
+        let room = ui.available_width();
+        // On phones the length is beside the names: less height for the sheet
+        // is more for the picture.
+        let beside = !wide && clip.is_none() && room > 330.0;
+        let row = ui.cursor().min;
+        let picked = if beside {
+            ui.allocate_ui(egui::vec2(110.0, widgets::FINGER), |ui| widgets::tabs(ui, "animate", widgets::PANEL, names, self.anim_tab)).inner
+        } else {
+            widgets::tabs(ui, "animate", widgets::PANEL, names, self.anim_tab)
+        };
+        self.anim_tab = picked.unwrap_or(self.anim_tab);
         let tab = self.anim_tab;
+        if beside {
+            let rest = egui::Rect::from_min_size(row + egui::vec2(126.0, 0.0), egui::vec2(room - 126.0, widgets::FINGER));
+            if let Some(a) = self.anims_mut() {
+                show |= length(&mut ui.new_child(egui::UiBuilder::new().max_rect(rest)), a);
+            }
+        }
         let now = ui.input(|i| i.time);
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
         // Runs for 0.8 s, rests for 0.7 s.
         let p = ((now % 1.5) / 0.8).min(1.0) as f32;
-        let mut show = false;
         if let (2, Some(id)) = (tab, clip) {
             let Some(c) = self.project.any_clip_mut(id) else { return };
             super::sheets::chip_rows(ui, wide, "motions", |ui| {
@@ -121,11 +143,9 @@ impl Editor {
                     }
                 }
             });
-            let still = a.is_still();
-            ui.add_enabled_ui(!still, |ui| {
-                let r = Slide::new("Length", 0.1..=2.0, &seconds).neutral(0.5).ui(ui, &mut a.seconds);
-                show |= r.drag_stopped() || (r.changed() && r.clicked());
-            });
+            if !beside {
+                show |= length(ui, a);
+            }
         }
         if show {
             self.show_movement(tab);

@@ -19,19 +19,21 @@ pub(crate) enum Tab {
     Media,
     Audio,
     Text,
+    Captions,
     Shapes,
     Filters,
     Effects,
 }
 
 impl Tab {
-    const ALL: [Tab; 6] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Shapes, Tab::Filters, Tab::Effects];
+    const ALL: [Tab; 7] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Captions, Tab::Shapes, Tab::Filters, Tab::Effects];
 
     fn label(self) -> &'static str {
         match self {
             Tab::Media => "Media",
             Tab::Audio => "Audio",
             Tab::Text => "Text",
+            Tab::Captions => "Captions",
             Tab::Shapes => "Shapes",
             Tab::Filters => "Filters",
             Tab::Effects => "Effects",
@@ -43,6 +45,7 @@ impl Tab {
             Tab::Media => Icon::Film,
             Tab::Audio => Icon::Music,
             Tab::Text => Icon::Text,
+            Tab::Captions => Icon::Captions,
             Tab::Shapes => Icon::Shape,
             Tab::Filters => Icon::Filter,
             Tab::Effects => Icon::Effects,
@@ -88,9 +91,11 @@ impl Editor {
         // Tabs along the top, as icons with names.
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            let w = (ui.available_width() - 8.0) / Tab::ALL.len() as f32;
-            for tab in Tab::ALL {
-                let (rect, resp) = ui.allocate_exact_size(vec2(w, 46.0), Sense::click());
+            // Each as wide as its name needs, and an equal share of the rest.
+            let names = Tab::ALL.map(|t| ui.painter().layout_no_wrap(t.label().to_owned(), FontId::proportional(10.5), TEXT).size().x);
+            let more = (ui.available_width() - 2.0 * Tab::ALL.len() as f32 - names.iter().sum::<f32>()) / Tab::ALL.len() as f32;
+            for (tab, name) in Tab::ALL.into_iter().zip(names) {
+                let (rect, resp) = ui.allocate_exact_size(vec2((name + more).floor(), 46.0), Sense::click());
                 let on = self.library_tab == tab;
                 if on || resp.hovered() {
                     ui.painter().rect_filled(rect, 8, if on { ACCENT.gamma_multiply(0.18) } else { RAISED });
@@ -108,6 +113,7 @@ impl Editor {
             Tab::Media => self.media_tab(ui, shared),
             Tab::Audio => self.audio_tab(ui, shared),
             Tab::Text => self.texts_tab(ui),
+            Tab::Captions => self.captions_ui(ui),
             Tab::Shapes => self.shapes_tab(ui),
             Tab::Filters => self.filters_tab(ui),
             Tab::Effects => self.effects_tab(ui),

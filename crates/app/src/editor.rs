@@ -14,6 +14,7 @@
 mod animate;
 mod export_ui;
 mod beats;
+mod captions_ui;
 mod effects_ui;
 mod graphs;
 mod jobs;
@@ -127,6 +128,17 @@ pub struct Editor {
     prefs_path: PathBuf,
     /// A hint to show once as a toast.
     pub(crate) tip: Option<String>,
+    /// Files being picked that are not for the timeline.
+    bringing: Option<platform::Files>,
+    /// A file is being saved outside the app.
+    saving: bool,
+    /// Whether all captions change together, and how the selected one was.
+    captions_alike: bool,
+    caption_was: Option<editor_core::TextOverlay>,
+    /// The line the list last went to while playing.
+    caption_seen: u64,
+    /// The colour the letters fade to is being chosen, not the main one.
+    text_fade: bool,
     preview_drag: PreviewDrag,
     /// Where what is being moved would be without snapping, and what it was
     /// snapped to last (to feel new ones).
@@ -252,6 +264,12 @@ impl Editor {
             prefs: Prefs::load(&prefs_path),
             prefs_path,
             tip: None,
+            bringing: None,
+            saving: false,
+            captions_alike: true,
+            caption_was: None,
+            caption_seen: 0,
+            text_fade: false,
             preview_drag: PreviewDrag::None,
             raw_place: None,
             held: Vec::new(),
@@ -388,6 +406,7 @@ impl Editor {
         if let Some(p) = from.pop() {
             to.push(std::mem::replace(&mut self.project, p));
             self.held.clear();
+            self.caption_was = None;
             self.committed = self.project.clone();
             self.fix_selection();
             self.save();
@@ -444,6 +463,7 @@ impl Editor {
         self.sounds_tick(ctx);
         self.time = self.time.clamp(0.0, duration);
 
+        self.captions_tick();
         // An edit is finished once the finger / mouse is up.
         if self.project != self.committed && !ctx.input(|i| i.pointer.any_down()) {
             self.project.tidy_layers();
@@ -1019,6 +1039,29 @@ impl Editor {
             self.add_files(&ctx, files);
         }
 
+        if let Some(files) = self.bringing {
+            match platform::picked() {
+                None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Some(answer) => {
+                    self.bringing = None;
+                    match answer {
+                        Ok(paths) => self.brought(files, paths),
+                        Err(e) => self.say(&ctx, e),
+                    }
+                }
+            }
+        }
+        if self.saving {
+            match platform::saved() {
+                None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Some(how) => {
+                    self.saving = false;
+                    if let Some(message) = how.unwrap_or_else(Some) {
+                        self.say(&ctx, message);
+                    }
+                }
+            }
+        }
         if let Some(pick) = self.awaiting {
             match platform::picked() {
                 None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -1266,7 +1309,7 @@ impl Editor {
         // New clips go after the one under the playhead.
         self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
         if platform::OWN_PICKER {
-            platform::pick(pick == Pick::Audio, self.replacing.is_none());
+            platform::pick(if pick == Pick::Audio { platform::Files::Sounds } else { platform::Files::Media }, self.replacing.is_none());
             self.awaiting = Some(pick);
         } else {
             let mut browser = Browser::new(pick, shared);

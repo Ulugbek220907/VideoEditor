@@ -21,33 +21,28 @@ pub fn strong(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("strong".into()))
 }
 
-/// The lettering a text on the video has, for showing it in menus.
-pub fn text_font(font: TextFont, size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(format!("text-{font:?}").into()))
-}
-
 fn fonts() -> egui::FontDefinitions {
     let mut f = egui::FontDefinitions::default();
     let mut add = |name: &str, file: &'static [u8]| f.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(file)));
     add("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
     add("inter-strong", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
-    for t in TextFont::ALL {
-        add(&format!("text-{t:?}"), editor_core::text::font_file(t));
-    }
     // The fonts that come with egui fill in for symbols and emoji.
     let rest = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
     let family = |first: &[&str]| first.iter().map(|n| n.to_string()).chain(rest.iter().cloned()).collect::<Vec<_>>();
     f.families.insert(FontFamily::Proportional, family(&["inter"]));
     f.families.insert(FontFamily::Name("strong".into()), family(&["inter-strong", "inter"]));
-    for t in TextFont::ALL {
-        let name = format!("text-{t:?}");
-        f.families.insert(FontFamily::Name(name.as_str().into()), family(&[&name, "inter-strong"]));
-    }
     f
 }
 
 pub fn apply_theme(ctx: &egui::Context) {
     ctx.set_fonts(fonts());
+    // Letters the app's fonts lack come from the system's.
+    ctx.add_font_provider(Arc::new(|want: &egui::epaint::text::FallbackRequest<'_>| {
+        let c = want.cluster.chars().next()?;
+        let (name, bytes, index) = editor_core::fonts::font_with(c, want.cluster)?;
+        let data = egui::FontData { index, ..egui::FontData::from_static(bytes) };
+        Some(egui::epaint::text::FontInsert { name, data, families: Vec::new() })
+    }));
     ctx.set_visuals(egui::Visuals::dark());
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
@@ -460,7 +455,8 @@ pub fn tabs(ui: &mut Ui, id: &str, back: Color32, names: &[&str], open: usize) -
             named(&resp, ui, on, name);
             if resp.clicked() {
                 picked = Some(i);
-                resp.scroll_to_me(None);
+                // Its neighbours come into sight as well.
+                resp.scroll_to_me(Some(egui::Align::Center));
             }
         }
     };
@@ -666,8 +662,8 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
         ui.painter().rect_filled(rect, 12, BG);
         ui.painter().rect_stroke(rect, 12, Stroke::new(1.0, RAISED), StrokeKind::Inside);
         let inner = ui.painter().with_clip_rect(rect.shrink2(vec2(12.0, 0.0)).with_max_x(rect.right() - 40.0));
-        let galley = inner.layout_no_wrap(shown.replace('\n', "  "), FontId::proportional(16.0), color);
-        inner.galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
+        let room = Rect::from_min_max(pos2(rect.left() + 14.0, rect.top()), pos2(rect.right() - 40.0, rect.bottom()));
+        words(&inner, room, &shown.replace('\n', "  "), 16.0, color);
         Icon::Edit.paint_sized(ui.painter(), rect.right_center() - vec2(22.0, 0.0), DIM, 0.8);
         if resp.clicked() || focus {
             crate::platform::edit_text(key, text, hint, many_lines, focus);
@@ -685,7 +681,10 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
         return resp;
     }
     let id = egui::Id::NULL.with(("text-input", key));
+    // Shown in its right order unless it is being written.
+    let shown = (runs_left(text) && !focus && !ui.memory(|m| m.has_focus(id))).then(|| text.trim_end().replace('\n', "  "));
     let edit = if many_lines { egui::TextEdit::multiline(text).desired_rows(2) } else { egui::TextEdit::singleline(text) };
+    let edit = if shown.is_some() { edit.text_color(Color32::TRANSPARENT) } else { edit };
     let resp = ui.add(edit.id(id).hint_text(hint).font(FontId::proportional(16.0)).margin(vec2(12.0, 10.0)).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY));
     if focus {
         resp.request_focus();
@@ -694,7 +693,47 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
         state.cursor.set_char_range(Some(all));
         state.store(ui.ctx(), id);
     }
+    if let Some(shown) = shown {
+        words(ui.painter(), resp.rect.shrink2(vec2(12.0, 0.0)), &shown, 16.0, TEXT);
+    }
     resp
+}
+
+/// Whether a text has letters that are written from right to left, which the
+/// interface's own lettering cannot.
+pub fn runs_left(text: &str) -> bool {
+    text.chars().any(|c| matches!(c as u32, 0x0590..=0x08FF | 0xFB1D..=0xFDFF | 0xFE70..=0xFEFC))
+}
+
+/// One line of somebody's own words in `rect`, whatever the script, cut short
+/// where it does not fit.
+pub fn words(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color32) {
+    let p = p.with_clip_rect(rect.intersect(p.clip_rect()));
+    if !runs_left(text) {
+        let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::proportional(size), color);
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
+        let galley = p.layout_job(job);
+        p.galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, color);
+        return;
+    }
+    // Written like the texts on the video.
+    let ctx = p.ctx();
+    let k = ctx.pixels_per_point();
+    let key = egui::Id::NULL.with(("written", text, (size * k) as u32, color));
+    let tex = ctx.data(|d| d.get_temp::<egui::TextureHandle>(key)).unwrap_or_else(|| {
+        let h = (size * 2.0 * k).ceil() as u32;
+        let look = editor_core::TextOverlay { text: text.replace('\n', " "), size: 0.56, font: TextFont::Clean, shadow: false, color: [color.r(), color.g(), color.b()], ..Default::default() };
+        let b = editor_core::text::text_bounds(&look, 16_000, h);
+        let w = ((b[2] - b[0]) * 1.08).ceil().clamp(8.0, 4000.0) as u32;
+        let f = editor_core::text::TextPainter::default().alone(&look, (w, h));
+        let tex = ctx.load_texture("written", egui::ColorImage::from_rgba_premultiplied([w as usize, h as usize], &f.data), egui::TextureOptions::LINEAR);
+        ctx.data_mut(|d| d.insert_temp(key, tex.clone()));
+        tex
+    });
+    let full = tex.size_vec2() / k;
+    // Its beginning is on the right.
+    let left = if full.x > rect.width() { rect.right() - full.x } else { rect.left() - size * 0.5 };
+    p.image(tex.id(), Rect::from_min_size(pos2(left, rect.center().y - full.y / 2.0), full), Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
 }
 
 /// A square button with a drawn picture and a caption under it.
@@ -777,6 +816,8 @@ pub enum Icon {
     Reverse,
     Beats,
     Bell,
+    Captions,
+    Join,
     /// Stars.
     Effects,
     /// Two arrows in a circle: put another file in its place.
@@ -1073,6 +1114,23 @@ impl Icon {
                         .collect();
                     p.add(egui::Shape::line(star, s));
                 }
+            }
+            Icon::Captions => {
+                p.rect_stroke(egui::Rect::from_min_max(v(-10.0, -7.5), v(10.0, 7.5)), 4, s, StrokeKind::Middle);
+                for x in [-3.6, 4.6] {
+                    // A "c", open to the right.
+                    let arc: Vec<egui::Pos2> = (0..=8).map(|i| (0.8 + i as f32 * 0.585, 2.9)).map(|(a, r)| v(x + r * a.cos() * 0.85, r * a.sin())).collect();
+                    p.add(egui::Shape::line(arc, s));
+                }
+            }
+            Icon::Join => {
+                line((-10.0, 0.0), (-3.0, 0.0));
+                line((-6.0, -3.5), (-2.5, 0.0));
+                line((-6.0, 3.5), (-2.5, 0.0));
+                line((10.0, 0.0), (3.0, 0.0));
+                line((6.0, -3.5), (2.5, 0.0));
+                line((6.0, 3.5), (2.5, 0.0));
+                line((0.0, -8.0), (0.0, 8.0));
             }
             Icon::Bell => {
                 let dome: Vec<(f32, f32)> = (0..=10).map(|k| std::f32::consts::PI * (1.0 + k as f32 / 10.0)).map(|a| (6.0 * a.cos(), -2.0 + 6.5 * a.sin())).collect();

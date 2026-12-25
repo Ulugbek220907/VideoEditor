@@ -11,8 +11,10 @@
 //! * [`sdf`] - the shapes of shape layers and masks
 //! * [`text`] - lettering of text layers
 //! * [`audio`] - mixes the project's sound
+//! * [`fonts`] - fonts of the app, of its users and of the system
 //! * [`fx`] - equaliser and sound effects
 //! * [`export`] - renders the project to a video or sound file
+//! * [`subtitles`] - subtitle files and captions
 //! * [`media`] - the decoder / encoder interface a platform implements
 
 pub mod audio;
@@ -21,6 +23,7 @@ mod clean;
 pub mod compose;
 pub mod effects;
 pub mod export;
+pub mod fonts;
 pub mod frames;
 pub mod fx;
 pub mod keys;
@@ -31,8 +34,10 @@ pub mod motion;
 pub mod pace;
 pub mod reverse;
 pub mod sdf;
+mod shape;
 pub mod sounds;
 mod stretch;
+pub mod subtitles;
 pub mod text;
 
 pub use effects::{Effect, EffectGroup, Moment, EFFECT_SPEED};
@@ -40,4 +45,5 @@ pub use keys::{Glide, Key, Keyed, Keys};
 pub use media::{Frame, MediaBackend};
 pub use model::*;
 pub use motion::{Anim, Anims, Motion};
+pub use shape::spoken_words;
 pub use pace::{Curve, Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};

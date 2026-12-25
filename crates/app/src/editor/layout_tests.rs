@@ -65,6 +65,8 @@ fn project(orientation: Orientation) -> Project {
     p.add_overlay(PathBuf::from("logo.png"), ClipKind::Image, &photo, 1.0);
     p.add_overlay(PathBuf::from("picture in picture.mp4"), ClipKind::Video, &video, 2.0);
     p.add_text("A title that is a little long", 0.5);
+    let line = |start: f64, text: &str| editor_core::subtitles::Line { start, end: start + 1.5, text: text.into(), words: Vec::new() };
+    p.add_captions(&[line(3.0, "What is said in the video, and that is quite a lot at once"), line(5.0, "السلام عليكم")], &Default::default());
     p.add_shape(ShapeKind::Star, 1.0);
     p.add_audio(PathBuf::from("Background music with a long file name.mp3"), 30.0, 0.0);
     p.add_filter(editor_core::Filter::Cinematic, 1.0);
@@ -137,8 +139,8 @@ fn every_panel_fits_its_space() {
             frame(&ctx, &mut editor, &shared, size);
             for selection in selections(&editor.project) {
                 editor.select(selection);
-                for sheet in sheets(&mut editor) {
-                    editor.sheet = sheet;
+                for (sheet, tab) in sheets(&mut editor).into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
+                    (editor.sheet, editor.text_tab) = (sheet, tab);
                     editor.overflow = 0.0;
                     // Panels take their size from the frame before.
                     for _ in 0..3 {
@@ -225,12 +227,12 @@ fn fingers_can_hit_everything() {
             editor.select(selection);
             let mut all = sheets(&mut editor);
             all.insert(0, Sheet::None);
-            for sheet in all {
-                editor.sheet = sheet;
+            for (sheet, tab) in all.into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
+                (editor.sheet, editor.text_tab) = (sheet, tab);
                 for _ in 0..3 {
                     frame(&ctx, &mut editor, &shared, size);
                 }
-                targets.check(&ctx, size, &format!("{} / {sheet:?}", editor.selection_title().0));
+                targets.check(&ctx, size, &format!("{} / {sheet:?} {tab}", editor.selection_title().0));
             }
         }
         editor.open_export(&shared);
@@ -244,6 +246,61 @@ fn fingers_can_hit_everything() {
     assert!(targets.checked > 2000, "only {} things to tap were checked", targets.checked);
     let small: Vec<String> = targets.small.iter().map(|(what, place)| format!("{what} ({place})")).collect();
     assert!(small.is_empty(), "{} things are too small for a finger:\n{}", small.len(), small.join("\n"));
+}
+
+/// All captions look alike, whichever of them is changed, until that is
+/// switched off.
+#[test]
+fn captions_change_together() {
+    use editor_core::subtitles::Line;
+    let (shared, backend, tmp) = shared("captions");
+    let path = shared.dirs.projects.join("captions.json");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    p.add_clip(PathBuf::from("a.jpg"), ClipKind::Image, &photo, None);
+    let title = p.add_text("Title", 0.0);
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    let step = |editor: &mut Editor| frame(&ctx, editor, &shared, (412.0, 860.0));
+    step(&mut editor);
+
+    let line = |start: f64, text: &str| Line { start, end: start + 1.0, text: text.into(), words: Vec::new() };
+    editor.take_subtitles(&[line(0.0, "one"), line(1.0, "two"), line(2.0, "three")]);
+    assert_eq!(editor.sheet, Sheet::Captions);
+    step(&mut editor);
+    let ids: Vec<u64> = editor.project.captions().iter().map(|t| t.id).collect();
+    assert_eq!(ids.len(), 3);
+    // The page has one line open, without moving the playhead or making a step.
+    assert_eq!((editor.selection, editor.time, editor.undo.len()), (Selection::Text(ids[0]), 0.0, 1));
+
+    let colors = |editor: &Editor| editor.project.captions().iter().map(|t| (t.color, t.y)).collect::<Vec<_>>();
+    let was = colors(&editor)[0];
+    let text = editor.project.text_mut(ids[1]).unwrap();
+    (text.color, text.y) = ([1, 2, 3], 0.2);
+    editor.selection = Selection::Text(ids[1]);
+    step(&mut editor);
+    // Not known as changed: it was just selected.
+    assert_eq!(colors(&editor), [was, ([1, 2, 3], 0.2), was]);
+    editor.project.text_mut(ids[1]).unwrap().color = [9, 9, 9];
+    step(&mut editor);
+    assert_eq!(colors(&editor), [([9, 9, 9], 0.2); 3]);
+    assert_eq!(editor.project.captions().iter().map(|t| t.text.as_str()).collect::<Vec<_>>(), ["one", "two", "three"]);
+    assert_ne!(editor.project.texts.iter().find(|t| t.id == title).unwrap().color, [9, 9, 9]);
+
+    editor.captions_alike = false;
+    editor.project.text_mut(ids[1]).unwrap().color = [5, 5, 5];
+    step(&mut editor);
+    assert_eq!(colors(&editor)[0].0, [9, 9, 9]);
+
+    // Another file takes the place of these and keeps their look.
+    editor.take_subtitles(&[line(0.5, "new")]);
+    step(&mut editor);
+    let now = editor.project.captions();
+    assert_eq!((now.len(), now[0].text.as_str(), now[0].y), (1, "new", 0.2));
+    assert!(editor.project.texts.iter().any(|t| t.id == title));
+    let _ = std::fs::remove_dir_all(&tmp);
 }
 
 /// Moving something at another time makes a keyframe; just looking at it

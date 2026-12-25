@@ -75,6 +75,7 @@ impl Editor {
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, ""));
                 t.push(act(Icon::Text, "Text", Act::AddText, true, ""));
                 t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
+                t.push(sheet(Icon::Captions, "Captions", Sheet::Captions, some));
                 t.push(sheet(Icon::Bell, "Sounds", Sheet::AddSound, true));
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
@@ -153,6 +154,9 @@ impl Editor {
                     t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 } else {
                     t.push(sheet(Icon::Edit, "Edit", Sheet::Text, true));
+                    if !wide && p.texts.iter().any(|t| t.id == id && t.caption) {
+                        t.push(sheet(Icon::Captions, "All lines", Sheet::Captions, true));
+                    }
                     t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                     t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 }
@@ -279,7 +283,9 @@ impl Editor {
                     ui.set_width(room.max(40.0));
                     ui.add(egui::Label::new(egui::RichText::new(title).size(17.0).color(TEXT)).truncate());
                     if !detail.is_empty() {
-                        ui.add(egui::Label::new(egui::RichText::new(detail).size(12.0).color(DIM)).truncate());
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 16.0), Sense::hover());
+                        resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &detail));
+                        widgets::words(ui.painter(), rect, &detail, 12.0, DIM);
                     }
                 });
                 if selected && icon_button(ui, Icon::Close, 30.0).on_hover_text("Deselect (Esc)").clicked() {

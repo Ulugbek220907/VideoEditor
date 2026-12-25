@@ -1032,6 +1032,41 @@ impl TextFont {
     }
 }
 
+/// How a text follows what is being said, word by word.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Spoken {
+    #[default]
+    Off,
+    /// The word being said has another colour.
+    Colour,
+    /// All words said so far have another colour.
+    Karaoke,
+    /// A box stands behind the word being said.
+    Box,
+    /// The word being said is bigger and has another colour.
+    Pop,
+    /// Words come in as they are said.
+    Appear,
+    /// Only the word being said is there.
+    Single,
+}
+
+impl Spoken {
+    pub const ALL: [Spoken; 7] = [Spoken::Off, Spoken::Colour, Spoken::Karaoke, Spoken::Box, Spoken::Pop, Spoken::Appear, Spoken::Single];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Spoken::Off => "Off",
+            Spoken::Colour => "Colour",
+            Spoken::Karaoke => "Karaoke",
+            Spoken::Box => "Box",
+            Spoken::Pop => "Pop",
+            Spoken::Appear => "Appear",
+            Spoken::Single => "One word",
+        }
+    }
+}
+
 /// Which side the lines of a text line up on.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
 pub enum TextAlign {
@@ -1060,7 +1095,32 @@ pub struct TextOverlay {
     pub box_color: [u8; 3],
     pub box_opacity: f32,
     pub font: TextFont,
+    /// A font people brought (its file's name) instead of `font`.
+    pub own_font: Option<String>,
     pub align: TextAlign,
+    /// Extra room between letters, as a share of the size.
+    pub spacing: f32,
+    /// How far lines are apart; 1 is what the font wants.
+    pub lines: f32,
+    /// How much it is bent into a circle, -1..1 (1 is a full one, the
+    /// letters outside).
+    pub bend: f32,
+    /// The colour the letters have at their feet, if it is not the same.
+    pub gradient: Option<[u8; 3]>,
+    /// Light around the letters, 0..1.
+    pub glow: f32,
+    pub glow_color: [u8; 3],
+    /// How far the letters stick out, 0..1, and the colour of their sides.
+    pub depth: f32,
+    pub depth_color: [u8; 3],
+    /// How it follows the voice, and the colour for that.
+    pub spoken: Spoken,
+    pub spoken_color: [u8; 3],
+    /// When each word is said, in seconds from the text's start. Without
+    /// them the words are spread over the text's time.
+    pub words: Vec<f32>,
+    /// It is one line of the captions, which share their look.
+    pub caption: bool,
     /// Outline thickness, 0..1 (1 is very thick), and its colour.
     pub outline: f32,
     pub outline_color: [u8; 3],
@@ -1088,7 +1148,20 @@ impl Default for TextOverlay {
             box_color: [0, 0, 0],
             box_opacity: 0.55,
             font: TextFont::Classic,
+            own_font: None,
             align: TextAlign::Center,
+            spacing: 0.0,
+            lines: 1.0,
+            bend: 0.0,
+            gradient: None,
+            glow: 0.0,
+            glow_color: [56, 189, 248],
+            depth: 0.0,
+            depth_color: [0, 0, 0],
+            spoken: Spoken::Off,
+            spoken_color: [250, 204, 21],
+            words: Vec::new(),
+            caption: false,
             outline: 0.0,
             outline_color: [0, 0, 0],
             shadow: true,
@@ -1631,16 +1704,19 @@ impl Project {
     /// Lets a text or shape start at `start`, still ending when it did. Its
     /// keyframes stay where they are on the timeline.
     pub fn trim_start(&mut self, id: u64, start: f64) {
-        let (at, duration, keys) = if let Some(t) = self.texts.iter_mut().find(|t| t.id == id) {
-            (&mut t.start, &mut t.duration, &mut t.keys)
+        let mut none = Vec::new();
+        let (at, duration, keys, words) = if let Some(t) = self.texts.iter_mut().find(|t| t.id == id) {
+            (&mut t.start, &mut t.duration, &mut t.keys, &mut t.words)
         } else if let Some(s) = self.shapes.iter_mut().find(|s| s.id == id) {
-            (&mut s.start, &mut s.duration, &mut s.keys)
+            (&mut s.start, &mut s.duration, &mut s.keys, &mut none)
         } else {
             return;
         };
         let end = *at + *duration;
         let start = start.min(end - MIN_CLIP).max(0.0);
         keys.shift(*at - start);
+        let by = (*at - start) as f32;
+        words.iter_mut().for_each(|w| *w += by);
         (*at, *duration) = (start, end - start);
     }
 
@@ -1827,7 +1903,21 @@ impl Project {
         second.keys.shift(-local);
         second.id = self.new_id();
         let new_id = second.id;
-        self.texts[index].duration = local;
+        let first = &mut self.texts[index];
+        // What is said is cut where the voice is; a title stays whole.
+        let times = crate::text::word_times(first);
+        let said = times.iter().filter(|w| (**w as f64) < local - 0.05).count();
+        if first.caption && said > 0 && said < times.len() {
+            let cut = crate::shape::spoken_words(&first.text)[said].start;
+            second.text = first.text[cut..].to_owned();
+            first.text = first.text[..cut].trim_end().to_owned();
+            if !first.words.is_empty() {
+                second.words = times[said..].to_vec();
+                first.words = times[..said].to_vec();
+            }
+        }
+        first.duration = local;
+        second.words.iter_mut().for_each(|w| *w -= local as f32);
         self.texts.insert(index + 1, second);
         Some(new_id)
     }

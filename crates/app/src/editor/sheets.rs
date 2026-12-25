@@ -36,6 +36,8 @@ pub(crate) enum Sheet {
     Effect,
     /// The app's own sound effects.
     AddSound,
+    /// What is said, line by line.
+    Captions,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -67,6 +69,7 @@ impl Sheet {
             Sheet::Beats => "Beats",
             Sheet::Effect => "Effects",
             Sheet::AddSound => "Sounds",
+            Sheet::Captions => "Captions",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -421,6 +424,7 @@ impl Editor {
             (Sheet::Settings, _) => self.settings_ui(ui),
             (Sheet::Stickers, _) => self.stickers_ui(ui),
             (Sheet::AddSound, _) => self.sounds_ui(ui),
+            (Sheet::Captions, _) => self.captions_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {

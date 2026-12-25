@@ -1205,7 +1205,11 @@ impl Editor {
         let label = label.unwrap_or_default();
         // Keep the label readable when the item starts off screen.
         let x = text_x.max(bounds.left() + 6.0).min(r.right() - 20.0).max(text_x);
-        inner.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.5), Color32::WHITE);
+        if widgets::runs_left(&label) {
+            widgets::words(&inner, Rect::from_min_max(pos2(x, r.top()), pos2((r.right() - 4.0).max(x + 1.0), r.bottom())), &label, 11.5, Color32::WHITE);
+        } else {
+            inner.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.5), Color32::WHITE);
+        }
     }
 
     /// The keyframe of the selected item at `pos`, for a finger or a mouse

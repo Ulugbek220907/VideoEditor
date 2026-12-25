@@ -57,12 +57,16 @@ import java.util.Locale;
  */
 public final class MainActivity extends NativeActivity {
     private static final int PICK = 1;
+    private static final int SAVE = 2;
     private static final int ASK = 2;
     private static final int ASK_QUIETLY = 3;
 
     private final Object lock = new Object();
     /** What was picked and not fetched yet: lines, or "!" and a problem. */
     private String picked;
+    /** The file to be saved where the person says, and how that went. */
+    private String toSave;
+    private String saved;
     /** What was typed and not fetched yet. */
     private String typed;
     private Dialog typing;
@@ -133,11 +137,22 @@ public final class MainActivity extends NativeActivity {
 
     // ---- Picking media ----
 
-    /** Opens the system's picker for videos and photos, or for sounds. */
+    /** What each kind of files can be called by the apps that have them. */
+    private static final String[][] KINDS = {
+        {"video/*", "image/*"},
+        {"audio/*", "application/ogg", "video/*"},
+        {"font/*", "application/x-font-ttf", "application/x-font-otf", "application/x-font-truetype",
+            "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream"},
+        {"application/x-subrip", "application/x-srt", "text/*", "application/octet-stream"},
+        {"application/zip", "application/x-zip-compressed", "application/octet-stream"},
+    };
+
+    /** Opens the system's picker: for videos and photos (0), sounds (1),
+     * fonts (2), subtitles (3) or whole projects (4). */
     @SuppressLint("NewApi") // hasPhotoPicker() checks.
-    public void pick(boolean sounds, boolean many) {
+    public void pick(int kind, boolean many) {
         runOnUiThread(() -> {
-            if (!sounds && hasPhotoPicker()) {
+            if (kind == 0 && hasPhotoPicker()) {
                 Intent photos = new Intent(MediaStore.ACTION_PICK_IMAGES);
                 if (many) {
                     photos.putExtra(MediaStore.EXTRA_PICK_IMAGES_MAX, Math.min(100, MediaStore.getPickImagesMaxLimit()));
@@ -152,9 +167,7 @@ public final class MainActivity extends NativeActivity {
             Intent files = new Intent(Intent.ACTION_OPEN_DOCUMENT);
             files.addCategory(Intent.CATEGORY_OPENABLE);
             files.setType("*/*");
-            files.putExtra(Intent.EXTRA_MIME_TYPES, sounds
-                    ? new String[] {"audio/*", "application/ogg", "video/*"}
-                    : new String[] {"video/*", "image/*"});
+            files.putExtra(Intent.EXTRA_MIME_TYPES, KINDS[kind]);
             files.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, many);
             if (!open(files)) {
                 answer("!This phone has no app for picking files");
@@ -181,6 +194,10 @@ public final class MainActivity extends NativeActivity {
     @Override
     protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == SAVE) {
+            save(result == RESULT_OK && data != null ? data.getData() : null);
+            return;
+        }
         if (request != PICK) {
             return;
         }
@@ -212,6 +229,60 @@ public final class MainActivity extends NativeActivity {
             }
             answer(lines.toString());
         }).start();
+    }
+
+    /** Asks where a file of the app should go, and puts it there. */
+    @SuppressWarnings("deprecation")
+    public void saveFile(String from, String name, String type) {
+        runOnUiThread(() -> {
+            toSave = from;
+            Intent where = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            where.addCategory(Intent.CATEGORY_OPENABLE);
+            where.setType(type);
+            where.putExtra(Intent.EXTRA_TITLE, name);
+            try {
+                startActivityForResult(where, SAVE);
+            } catch (ActivityNotFoundException e) {
+                told("!This phone has no app for saving files");
+            }
+        });
+    }
+
+    private void save(Uri to) {
+        String from = toSave;
+        toSave = null;
+        if (to == null || from == null) {
+            told("");
+            return;
+        }
+        new Thread(() -> {
+            try (java.io.InputStream in = new java.io.FileInputStream(from);
+                    java.io.OutputStream out = getContentResolver().openOutputStream(to, "wt")) {
+                byte[] part = new byte[1 << 16];
+                for (int n = in.read(part); n > 0; n = in.read(part)) {
+                    out.write(part, 0, n);
+                }
+                told("Saved");
+            } catch (Exception e) {
+                told("!It could not be saved: " + e.getMessage());
+            }
+        }).start();
+    }
+
+    private void told(String text) {
+        synchronized (lock) {
+            saved = text;
+        }
+    }
+
+    /** How saving went, once: null for not yet, empty when nobody wanted it
+     * after all, "!" and a problem, or something else when it is done. */
+    public String takeSaved() {
+        synchronized (lock) {
+            String answer = saved;
+            saved = null;
+            return answer;
+        }
     }
 
     private void answer(String text) {
