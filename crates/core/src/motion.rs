@@ -195,13 +195,14 @@ impl Motion {
 
 /// The clip as it looks `t` seconds after it starts on the timeline.
 pub fn posed(clip: &Clip, t: f64) -> Cow<'_, Clip> {
+    let clip = crate::keys::keyed(clip, t);
     if clip.motion == Motion::None && clip.anim.is_still() {
-        return Cow::Borrowed(clip);
+        return clip;
     }
     let length = clip.duration();
     let (m, a) = (clip.motion.pose(t, length), clip.anim.pose(t, length));
-    let mut c = clip.clone();
-    let x = &clip.xform;
+    let mut c = clip.into_owned();
+    let x = c.xform;
     c.xform = Transform {
         x: x.x + m.dx + a.dx,
         y: x.y + m.dy + a.dy,
@@ -210,7 +211,7 @@ pub fn posed(clip: &Clip, t: f64) -> Cow<'_, Clip> {
         mirror: x.mirror,
     };
     // A picture being written makes no sense: it fades instead.
-    c.opacity = clip.opacity * a.alpha * a.reveal;
+    c.opacity *= a.alpha * a.reveal;
     Cow::Owned(c)
 }
 

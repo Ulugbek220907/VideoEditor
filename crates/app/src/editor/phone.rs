@@ -3,6 +3,7 @@
 //! thumb. A tool's settings take the place of the tools; on a tablet held
 //! sideways they open beside the picture instead.
 
+use super::keys::{paint_button, KeyButton};
 use super::preview::PreviewAsk;
 use super::tools::{Act, Kind, Tool};
 use super::{Editor, Selection, Sheet};
@@ -112,15 +113,19 @@ impl Editor {
     fn phone_transport(&mut self, ui: &mut Ui) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TRANSPORT_H), Sense::hover());
         let p = ui.painter();
+        let play = Rect::from_center_size(rect.center(), Vec2::splat(TRANSPORT_H));
+        let key = self.key_button();
         let now = p.layout_no_wrap(fmt_time(self.time), strong(13.0), TEXT);
         let total = p.layout_no_wrap(format!(" / {}", fmt_time(self.project.duration())), FontId::proportional(13.0), DIM);
         let y = rect.center().y - now.size().y / 2.0;
         let x = rect.left() + gap::M;
         let next = x + now.size().x;
         p.galley(pos2(x, y), now, TEXT);
-        p.galley(pos2(next, y), total, DIM);
+        // On narrow phones the button for keyframes takes this place.
+        if key.is_none() || next + total.size().x <= play.left() - FINGER {
+            p.galley(pos2(next, y), total, DIM);
+        }
 
-        let play = Rect::from_center_size(rect.center(), Vec2::splat(TRANSPORT_H));
         let resp = ui.interact(play, ui.scope_id().with("play"), Sense::click());
         if resp.is_pointer_button_down_on() {
             ui.painter().circle_filled(play.center(), 21.0, RAISED);
@@ -130,6 +135,26 @@ impl Editor {
         icon.paint_sized(ui.painter(), play.center(), ink, 1.25);
         if resp.clicked() {
             self.toggle_play();
+        }
+
+        if let Some(what) = key {
+            let r = play.translate(vec2(-FINGER, 0.0));
+            let on = what != KeyButton::Off;
+            let resp = ui.interact(r, ui.scope_id().with("keyframe"), if on { Sense::click() } else { Sense::hover() });
+            let held = on && resp.is_pointer_button_down_on();
+            if held {
+                ui.painter().circle_filled(r.center(), 21.0, RAISED);
+            }
+            let ink = match what {
+                KeyButton::Off => DIM.gamma_multiply(0.45),
+                KeyButton::Add => TEXT,
+                KeyButton::Remove => ACCENT,
+            };
+            paint_button(ui.painter(), r.center(), what, ink, if held { RAISED } else { BG }, 1.0);
+            if resp.clicked() {
+                let ctx = ui.ctx().clone();
+                self.toggle_key(&ctx);
+            }
         }
 
         let button = |k: f32, icon: Icon, on: bool, name: &str| {

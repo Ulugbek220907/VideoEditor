@@ -107,6 +107,9 @@ inspector for wide ones).
   one side of a line (split screens) or a band, with soft edges and invert.
   Drag the mask on the preview to place it
 - **Crop** by hand or to a shape, and **freeze** the picture under the playhead
+- **Keyframes** for clips, layers, texts, stickers and shapes: tap the diamond
+  next to Play, move the playhead, then drag, resize, turn or fade. It moves
+  by itself in between: smoothly, evenly or in jumps
 - **Animations** for clips, texts, shapes and stickers coming in and going out
 - **Stickers and emoji**, resized, turned and animated like texts
 - **Transitions** between clips. Tap the

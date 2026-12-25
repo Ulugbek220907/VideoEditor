@@ -3,6 +3,7 @@
 //! The same code renders the low resolution preview and the full size export,
 //! so what you see while editing is what gets written.
 
+use crate::keys::{keyed, keyed_text};
 use crate::media::Frame;
 use crate::look::Grade;
 use crate::model::{Clip, Fit, Project, ShapeItem, TransitionKind};
@@ -91,12 +92,15 @@ impl Compositor {
         }
         for shape in &project.shapes {
             if t >= shape.start && t < shape.start + shape.duration {
-                draw_shape(&posed_shape(shape, shape.anim.pose(t - shape.start, shape.duration)), out);
+                let local = t - shape.start;
+                draw_shape(&posed_shape(&keyed(shape, local), shape.anim.pose(local, shape.duration)), out);
             }
         }
         for text in &project.texts {
             if t >= text.start && t < text.start + text.duration {
-                self.texts.draw(text, text.anim.pose(t - text.start, text.duration), out);
+                let local = t - text.start;
+                let (text, pose) = keyed_text(text, local, text.anim.pose(local, text.duration));
+                self.texts.draw(&text, pose, out);
             }
         }
     }
@@ -1109,6 +1113,61 @@ mod tests {
         assert_eq!(render(&p, 2.0, 160, 90).pixel(80, 45), [0, 255, 0, 255]);
         let c = render(&p, 3.5, 160, 90).pixel(80, 45);
         assert!(c[1] > 100 && c[1] < 150, "{c:?}");
+    }
+
+    #[test]
+    fn keyframes_move_everything_and_survive_cutting() {
+        use crate::keys::{Glide, Key, Keys};
+        let key = |t: f64, x: f32, size: f32| Key { t, x, y: 0.0, size, turn: 0.0, opacity: 1.0 };
+        let mut p = project(Orientation::Landscape);
+        // A small picture crosses the frame; where its middle is at `t`.
+        p.clips[0].keys = Keys { list: vec![key(1.0, -0.4, 0.2), key(3.0, 0.4, 0.2)], glide: Glide::Even };
+        let middle = |p: &Project, t: f64| {
+            let f = render(p, t, 160, 90);
+            let lit: Vec<u32> = (0..160).filter(|x| f.pixel(*x, 45)[0] > 128).collect();
+            lit.iter().sum::<u32>() as f32 / lit.len().max(1) as f32 / 160.0
+        };
+        let before: Vec<f32> = [0.5, 1.5, 2.0, 2.5, 3.5].iter().map(|t| middle(&p, *t)).collect();
+        for (at, wanted) in before.iter().zip([0.1, 0.3, 0.5, 0.7, 0.9]) {
+            assert!((at - wanted).abs() < 0.02, "{before:?}");
+        }
+        // Cut in two, it moves on as if nothing happened.
+        p.split_at(2.2).unwrap();
+        let after: Vec<f32> = [0.5, 1.5, 2.0, 2.5, 3.5].iter().map(|t| middle(&p, *t)).collect();
+        assert_eq!(before, after);
+
+        // The same for a shape, cut, and with its start cut away.
+        let mut p = project(Orientation::Landscape);
+        let id = p.add_shape(ShapeKind::Rectangle, 0.0);
+        let s = p.shape_mut(id).unwrap();
+        (s.fill, s.duration) = ([0, 255, 0], 4.0);
+        s.keys = Keys { list: vec![Key { y: 0.5, ..key(1.0, 0.2, 0.2) }, Key { y: 0.5, ..key(3.0, 0.8, 0.4) }], glide: Glide::Even };
+        let green = |p: &Project, t: f64| {
+            let f = render(p, t, 160, 90);
+            let lit: Vec<u32> = (0..160).filter(|x| f.pixel(*x, 45)[1] > 128).collect();
+            (lit.first().copied(), lit.last().copied())
+        };
+        let times = [0.9, 1.6, 2.4, 3.3];
+        let before: Vec<_> = times.iter().map(|t| green(&p, *t)).collect();
+        assert!(before[3].1.unwrap() - before[3].0.unwrap() > before[0].1.unwrap() - before[0].0.unwrap() + 10, "it grows: {before:?}");
+        p.trim_start(id, 0.8);
+        p.split_shape(id, 2.0).unwrap();
+        assert_eq!(before, times.iter().map(|t| green(&p, *t)).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_growing_text_keeps_its_lines() {
+        use crate::keys::{keyed, Key, Keys};
+        let key = |t: f64, size: f32| Key { t, x: 0.5, y: 0.5, size, turn: 0.0, opacity: 1.0 };
+        let mut p = project(Orientation::Portrait);
+        let id = p.add_text("Quite a few words that need two lines when they are big", 0.0);
+        let text = p.text_mut(id).unwrap();
+        text.keys = Keys { list: vec![key(0.0, 0.02), key(2.0, 0.08)], ..Default::default() };
+        let tall = |t: f64| {
+            let b = crate::text::text_bounds(&keyed(&p.texts[0], t), 1080, 1920);
+            (b[3] - b[1]) / keyed(&p.texts[0], t).size
+        };
+        assert!((tall(0.0) / tall(2.0) - 1.0).abs() < 0.01 && (tall(1.0) / tall(2.0) - 1.0).abs() < 0.01);
     }
 
     #[test]

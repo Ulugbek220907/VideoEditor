@@ -1,5 +1,6 @@
 //! Project data model and timeline editing operations.
 
+use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -572,6 +573,8 @@ pub struct ShapeItem {
     pub stroke_color: [u8; 3],
     pub opacity: f32,
     pub anim: Anims,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    pub keys: Keys,
 }
 
 impl Default for ShapeItem {
@@ -592,6 +595,7 @@ impl Default for ShapeItem {
             stroke_color: [255, 255, 255],
             opacity: 1.0,
             anim: Anims::default(),
+            keys: Keys::default(),
         }
     }
 }
@@ -810,6 +814,9 @@ pub struct Clip {
     /// Keeps only part of the picture.
     #[serde(default)]
     pub crop: Option<Crop>,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    #[serde(default)]
+    pub keys: Keys,
 }
 
 /// The part of a picture that is kept: its top left corner and its size, as
@@ -977,6 +984,8 @@ pub struct TextOverlay {
     pub rotation: f32,
     pub opacity: f32,
     pub anim: Anims,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    pub keys: Keys,
 }
 
 impl Default for TextOverlay {
@@ -1001,6 +1010,7 @@ impl Default for TextOverlay {
             rotation: 0.0,
             opacity: 1.0,
             anim: Anims::default(),
+            keys: Keys::default(),
         }
     }
 }
@@ -1288,6 +1298,7 @@ impl Project {
             motion: Motion::default(),
             anim: Anims::default(),
             crop: None,
+            keys: Keys::default(),
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.library_add(clip.path.clone());
@@ -1368,7 +1379,8 @@ impl Project {
     pub fn freeze_at(&mut self, t: f64, path: PathBuf, width: u32, height: u32, seconds: f64) -> Option<u64> {
         let index = self.clip_at(t).or_else(|| self.clips.len().checked_sub(1))?;
         let span = self.layout()[index];
-        let source = self.clips[index].clone();
+        // As it looks at that moment.
+        let source = keyed(&self.clips[index], (t - span.start).clamp(0.0, span.end - span.start)).into_owned();
         let at = match self.split_at(t) {
             Some(_) => index + 1,
             // At a cut already: before the clip or after it.
@@ -1394,6 +1406,7 @@ impl Project {
                 detached: false,
                 motion: Motion::None,
                 anim: Anims::default(),
+                keys: Keys::default(),
                 ..source
             },
         );
@@ -1414,6 +1427,7 @@ impl Project {
         c.detached = false;
         c.crop = None;
         c.sound.envelope.clear();
+        c.keys.shift(-c.start);
         c.start = 0.0;
         c.end = (length * c.speed).min(c.max_end()).max(MIN_CLIP * c.speed);
         self.library_add(path);
@@ -1431,6 +1445,22 @@ impl Project {
             c.start = start;
             c.end = end;
         }
+    }
+
+    /// Lets a text or shape start at `start`, still ending when it did. Its
+    /// keyframes stay where they are on the timeline.
+    pub fn trim_start(&mut self, id: u64, start: f64) {
+        let (at, duration, keys) = if let Some(t) = self.texts.iter_mut().find(|t| t.id == id) {
+            (&mut t.start, &mut t.duration, &mut t.keys)
+        } else if let Some(s) = self.shapes.iter_mut().find(|s| s.id == id) {
+            (&mut s.start, &mut s.duration, &mut s.keys)
+        } else {
+            return;
+        };
+        let end = *at + *duration;
+        let start = start.min(end - MIN_CLIP).max(0.0);
+        keys.shift(*at - start);
+        (*at, *duration) = (start, end - start);
     }
 
     /// A main track clip or an overlay's clip.
@@ -1613,6 +1643,7 @@ impl Project {
         let mut second = text.clone();
         second.start = t;
         second.duration = text.duration - local;
+        second.keys.shift(-local);
         second.id = self.new_id();
         let new_id = second.id;
         self.texts[index].duration = local;
@@ -1877,6 +1908,7 @@ impl Project {
         let mut second = s.clone();
         second.start = t;
         second.duration = s.duration - local;
+        second.keys.shift(-local);
         second.id = self.new_id();
         let new_id = second.id;
         self.shapes[index].duration = local;

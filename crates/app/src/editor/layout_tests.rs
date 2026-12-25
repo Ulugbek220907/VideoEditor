@@ -68,6 +68,13 @@ fn project(orientation: Orientation) -> Project {
     p.add_shape(ShapeKind::Star, 1.0);
     p.add_audio(PathBuf::from("Background music with a long file name.mp3"), 30.0, 0.0);
     p.add_filter(editor_core::Filter::Cinematic, 1.0);
+    // The first of each kind has keyframes.
+    let key = |t: f64| editor_core::Key { t, x: 0.1 * t as f32, y: 0.2, size: 0.3 + 0.1 * t as f32, turn: 20.0 * t as f32, opacity: 1.0 };
+    let keys = editor_core::Keys { list: vec![key(0.0), key(1.5)], ..Default::default() };
+    p.clips[0].keys = keys.clone();
+    p.overlays[0].clip.keys = keys.clone();
+    p.texts[0].keys = keys.clone();
+    p.shapes[0].keys = keys;
     p
 }
 
@@ -236,4 +243,76 @@ fn fingers_can_hit_everything() {
     assert!(targets.checked > 2000, "only {} things to tap were checked", targets.checked);
     let small: Vec<String> = targets.small.iter().map(|(what, place)| format!("{what} ({place})")).collect();
     assert!(small.is_empty(), "{} things are too small for a finger:\n{}", small.len(), small.join("\n"));
+}
+
+/// Moving something at another time makes a keyframe; just looking at it
+/// changes nothing.
+#[test]
+fn moving_makes_keyframes() {
+    let (shared, backend, tmp) = shared("keys");
+    let path = shared.dirs.projects.join("keys.json");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    let clip = p.add_clip(PathBuf::from("a.jpg"), ClipKind::Image, &photo, None);
+    let shape = p.add_shape(ShapeKind::Star, 0.0);
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    let size = (412.0, 860.0);
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    frame(&ctx, &mut editor, &shared, size);
+
+    // A change to the picture as a slider or a finger would make it.
+    let change = |editor: &mut Editor, by: &dyn Fn(&mut Project)| {
+        editor.hold_keys();
+        by(&mut editor.project);
+        editor.release_keys();
+        frame(&ctx, editor, &shared, size);
+    };
+    editor.select(Selection::Clip(clip));
+    editor.time = 0.5;
+    editor.toggle_key(&ctx);
+    frame(&ctx, &mut editor, &shared, size);
+    editor.time = 2.5;
+    change(&mut editor, &|p| p.clips[0].xform.x = 0.4);
+    let keys = editor.project.clips[0].keys.list.clone();
+    assert_eq!(keys.iter().map(|k| (k.t, k.x)).collect::<Vec<_>>(), vec![(0.5, 0.0), (2.5, 0.4)]);
+    assert_eq!(editor.undo.len(), 2);
+
+    // Almost on a keyframe: that one changes, and the playhead goes there.
+    editor.time = 2.47;
+    change(&mut editor, &|p| p.clips[0].opacity = 0.5);
+    assert_eq!(editor.project.clips[0].keys.list.len(), 2);
+    assert_eq!((editor.project.clips[0].keys.list[1].opacity, editor.time), (0.5, 2.5));
+
+    // Looking around leaves the project exactly as it is.
+    editor.select(Selection::Shape(shape));
+    editor.time = 0.0;
+    editor.toggle_key(&ctx);
+    frame(&ctx, &mut editor, &shared, size);
+    editor.time = 1.0;
+    change(&mut editor, &|p| (p.shapes[0].w, p.shapes[0].h) = (p.shapes[0].w * 2.0, p.shapes[0].h * 2.0));
+    let (before, steps) = (editor.project.clone(), editor.undo.len());
+    for i in 0..200 {
+        editor.time = i as f64 * 0.013;
+        frame(&ctx, &mut editor, &shared, size);
+    }
+    assert!(editor.project == before, "only looking changed the project");
+    assert_eq!(editor.undo.len(), steps);
+
+    // Undoing goes back one keyframe at a time.
+    editor.step_history(true);
+    assert_eq!(editor.project.shapes[0].keys.list.len(), 1);
+
+    // Removing the last keyframe keeps what is seen.
+    editor.select(Selection::Clip(clip));
+    editor.time = 0.5;
+    editor.toggle_key(&ctx);
+    editor.time = 2.5;
+    editor.toggle_key(&ctx);
+    frame(&ctx, &mut editor, &shared, size);
+    let c = &editor.project.clips[0];
+    assert!(c.keys.is_empty());
+    assert_eq!((c.xform.x, c.opacity), (0.4, 0.5));
+    let _ = std::fs::remove_dir_all(&tmp);
 }

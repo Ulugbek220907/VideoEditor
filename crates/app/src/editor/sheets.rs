@@ -31,6 +31,7 @@ pub(crate) enum Sheet {
     Shape,
     AddShape,
     Animate,
+    Keys,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -58,6 +59,7 @@ impl Sheet {
             Sheet::Shape => "Shape",
             Sheet::AddShape => "Add a shape",
             Sheet::Animate => "Animate",
+            Sheet::Keys => "Keyframes",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -429,6 +431,7 @@ impl Editor {
             (Sheet::Transform, Selection::Clip(id) | Selection::Overlay(id)) => self.transform_ui(ui, id),
             (Sheet::Crop, Selection::Clip(id) | Selection::Overlay(id)) => self.crop_ui(ui, id),
             (Sheet::Animate, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.animate_ui(ui),
+            (Sheet::Keys, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.keyframes_ui(ui),
             (Sheet::Adjust, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let open = &mut self.adjust_open;
                 let Some(c) = self.project.any_clip_mut(id) else { return };

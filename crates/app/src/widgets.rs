@@ -773,6 +773,7 @@ pub enum Icon {
     TrimRight,
     /// A snowflake: hold one picture.
     Freeze,
+    Key,
     /// Two arrows in a circle: put another file in its place.
     Replace,
     /// A square leaving a trail: animations.
@@ -1040,6 +1041,16 @@ impl Icon {
                     line((-8.0 * d, y), (-10.0 * d, y));
                 }
                 line((-10.0 * d, -1.5), (-10.0 * d, 1.5));
+            }
+            Icon::Key => {
+                // Two marks with a way between them.
+                for (x, y, r) in [(-6.0, 4.0, 4.6), (6.0, -4.0, 4.6)] {
+                    line((x - r, y), (x, y - r));
+                    line((x, y - r), (x + r, y));
+                    line((x + r, y), (x, y + r));
+                    line((x, y + r), (x - r, y));
+                }
+                line((-2.6, 1.7), (2.6, -1.7));
             }
             Icon::Freeze => {
                 for turn in 0..3 {

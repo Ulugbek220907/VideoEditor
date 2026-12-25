@@ -93,6 +93,10 @@ tap_node() {
   return 1
 }
 
+# The emulator's own home screen sometimes hangs, and its message would cover
+# the app. Whether this app hangs is read from the log.
+adb shell settings put global hide_error_dialogs 1
+
 # A video with sound, upright like phones film, and a photo.
 ffmpeg -y -v error -f lavfi -i testsrc2=size=720x1280:rate=30:duration=6 -f lavfi -i "sine=frequency=440:duration=6" \
   -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$out/smoke-video.mp4"
@@ -260,6 +264,8 @@ tap_node "^Your video is ready$" 5 || fail "nobody is told that the video is rea
 sleep 3
 alive "opening it from the notification"
 shot 15-behind-back
+adb shell input keyevent KEYCODE_BACK
+sleep 1
 
 echo "--- leaving and coming back"
 start() { adb shell am start -W -n "$id/videoeditor.app.MainActivity" | grep -E "Status|LaunchState"; sleep 4; }
@@ -269,8 +275,13 @@ start
 alive "coming back"
 shot 16-back-again
 # Swiped away from the list of recent apps, then opened again.
-task=$(adb shell dumpsys activity activities | grep "$id" | grep -oE "(taskId=|Task\{[0-9a-f]+ #|t)[0-9]+" | grep -oE "[0-9]+$" | head -1)
-adb shell am stack remove "$task" || true
+# "am stack list" names a task on the line under its stack, and Android 10 and
+# older want the number of the stack.
+stack=$(adb shell am stack list | tr -d '\r' | awk -v app="$id/" -v old="$sdk" '
+  match($0, /[sS]tack id=[0-9]+/) || match($0, /RootTask id=[0-9]+/) { split(substr($0, RSTART, RLENGTH), n, "="); root = n[2] }
+  !found && index($0, app) && match($0, /taskId=[0-9]+/) { split(substr($0, RSTART, RLENGTH), n, "="); print (old < 30) ? root : n[2]; found = 1 }')
+[ -n "$stack" ] || { adb shell am stack list; fail "the app is not in the list of recent apps"; }
+adb shell am stack remove "$stack" || true
 sleep 2
 start
 alive "opening it again"

@@ -478,7 +478,8 @@ impl Editor {
         if self.tl.fling == 0.0 {
             return;
         }
-        if self.playing || self.tl.drag != Drag::None {
+        // Any touch stops it, also one on the picture.
+        if self.playing || self.tl.drag != Drag::None || ctx.input(|i| i.pointer.any_down()) {
             self.tl.fling = 0.0;
             return;
         }
@@ -678,6 +679,11 @@ impl Editor {
     }
 
     fn tap(&mut self, g: &Geometry, at: Pos2) -> Option<Action> {
+        let own = Item::of(self.selection).and_then(|i| g.rect_of(i));
+        if let Some(t) = own.and_then(|r| self.key_at(at, r, 16.0, |t| g.x(t))) {
+            self.go_to_key(t);
+            return None;
+        }
         match self.hit(g, at, true) {
             Target::Junction(i) => return self.project.clips.get(i).map(|c| Action::Transition(c.id)),
             Target::Add(track) => return Some(Action::Add(track)),
@@ -850,28 +856,18 @@ impl Editor {
             }
             (Item::Text(id), edge) => {
                 let t = self.snapped(wanted, &points);
-                if let Some(text) = self.project.text_mut(id) {
-                    let end = text.start + text.duration;
-                    if edge == Edge::Start {
-                        let start = within(t, 0.0, end - MIN_CLIP);
-                        text.start = start;
-                        text.duration = end - start;
-                    } else {
-                        text.duration = (t - text.start).max(MIN_CLIP);
-                    }
+                if edge == Edge::Start {
+                    self.project.trim_start(id, t);
+                } else if let Some(text) = self.project.text_mut(id) {
+                    text.duration = (t - text.start).max(MIN_CLIP);
                 }
             }
             (Item::Shape(id), edge) => {
                 let t = self.snapped(wanted, &points);
-                if let Some(s) = self.project.shape_mut(id) {
-                    let end = s.start + s.duration;
-                    if edge == Edge::Start {
-                        let start = within(t, 0.0, end - MIN_CLIP);
-                        s.start = start;
-                        s.duration = end - start;
-                    } else {
-                        s.duration = (t - s.start).max(MIN_CLIP);
-                    }
+                if edge == Edge::Start {
+                    self.project.trim_start(id, t);
+                } else if let Some(s) = self.project.shape_mut(id) {
+                    s.duration = (t - s.start).max(MIN_CLIP);
                 }
             }
             (Item::Filter(id), edge) => {
@@ -1032,6 +1028,7 @@ impl Editor {
                 continue;
             }
             self.paint_item(&lanes, ctx, p, g.lanes);
+            self.paint_keys(&lanes, p.item, p.rect, false, |t| g.x(t));
         }
         for (track, r) in &g.adds {
             lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));
@@ -1079,6 +1076,7 @@ impl Editor {
                 if Some(item) == selected {
                     paint_grips(&painter, r, Color32::WHITE);
                 }
+                self.paint_keys(&painter, item, r, Some(item) == selected, |t| g.x(t));
             }
             if !matches!(self.tl.drag, Drag::Trim { .. } | Drag::Move { .. }) {
                 for (i, c) in &g.junctions {
@@ -1098,6 +1096,7 @@ impl Editor {
             let clip = if lifted { painter.clone() } else { lanes.clone() };
             self.paint_item(&clip, ctx, p, rect);
             paint_grips(&clip, p.rect, Color32::WHITE);
+            self.paint_keys(&clip, p.item, p.rect, true, |t| g.x(t));
         }
 
         if g.plus_shown && !reordering && !matches!(self.tl.drag, Drag::Trim { .. } | Drag::Move { .. }) {
@@ -1196,6 +1195,16 @@ impl Editor {
         // Keep the label readable when the item starts off screen.
         let x = text_x.max(bounds.left() + 6.0).min(r.right() - 20.0).max(text_x);
         inner.text(pos2(x, r.center().y), Align2::LEFT_CENTER, label, FontId::proportional(11.5), Color32::WHITE);
+    }
+
+    /// The keyframe of the selected item at `pos`, for a finger or a mouse
+    /// that reaches `reach` points far. `x` tells where a time is.
+    pub(crate) fn key_at(&self, pos: Pos2, r: Rect, reach: f32, x: impl Fn(f64) -> f32) -> Option<f64> {
+        if (pos.y - r.center().y).abs() > r.height() / 2.0 + 4.0 {
+            return None;
+        }
+        let away = |t: &f64| (x(*t) - pos.x).abs();
+        self.key_times(Item::of(self.selection)?).into_iter().filter(|t| away(t) <= reach).min_by(|a, b| away(a).total_cmp(&away(b)))
     }
 
     fn paint_reorder(&mut self, painter: &egui::Painter, ctx: &egui::Context, g: &Geometry) {

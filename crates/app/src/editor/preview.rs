@@ -517,6 +517,7 @@ impl Editor {
         }
         self.pulled = pulled;
 
+        self.paint_way(&painter, rect);
         let asked = self.paint_handles(ui, full, rect, gesture, masking, handles_on, &corners);
         if !ui.input(|i| i.pointer.any_down()) {
             self.raw_place = None;
@@ -886,6 +887,7 @@ impl Editor {
         let c = self.project.any_clip(id)?;
         let whole = Clip {
             crop: None,
+            keys: Default::default(),
             xform: Transform::default(),
             fit: Fit::Fit,
             opacity: 1.0,

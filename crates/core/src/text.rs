@@ -230,10 +230,12 @@ fn padding(text: &TextOverlay, px: f32) -> f32 {
 /// Pixel rectangle `[x0, y0, x1, y1]` a text covers in a frame of the given
 /// size before it is turned (including the space around it).
 pub fn text_bounds(text: &TextOverlay, width: u32, height: u32) -> [f32; 4] {
-    let l = layout(text, width, height);
+    // One with keyframes keeps its lines while it grows.
+    let (size, scale) = crate::keys::text_layout(text);
+    let l = if scale == 1.0 { layout(text, width, height) } else { layout(&TextOverlay { size, ..text.clone() }, width, height) };
     let pad = padding(text, l.px);
     let (cx, cy) = (text.x * width as f32, text.y * height as f32);
-    let (hw, hh) = (l.w / 2.0 + pad, l.h / 2.0 + pad * 0.6);
+    let (hw, hh) = ((l.w / 2.0 + pad) * scale, (l.h / 2.0 + pad * 0.6) * scale);
     [cx - hw, cy - hh, cx + hw, cy + hh]
 }
 

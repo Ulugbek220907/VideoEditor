@@ -108,6 +108,7 @@ impl Editor {
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, video));
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, sound));
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
                 t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
                 t.push(sheet(Icon::Crop, "Crop", Sheet::Crop, true));
@@ -142,15 +143,18 @@ impl Editor {
                 let sticker = p.texts.iter().any(|t| t.id == id && super::stickers::is_sticker(&t.text));
                 if sticker && !wide {
                     t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                    t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 } else {
                     t.push(sheet(Icon::Edit, "Edit", Sheet::Text, true));
                     t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                    t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 }
                 self.common_tools(&mut t);
             }
             Selection::Shape(_) => {
                 t.push(sheet(Icon::Edit, "Edit", Sheet::Shape, true));
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 self.common_tools(&mut t);
             }
             Selection::Filter(_) => {

@@ -14,6 +14,7 @@
 mod animate;
 mod export_ui;
 mod graphs;
+mod keys;
 mod library;
 mod menu;
 mod phone;
@@ -124,6 +125,9 @@ pub struct Editor {
     /// Where what is being moved would be without snapping, and what it was
     /// snapped to last (to feel new ones).
     raw_place: Option<Placement>,
+    /// What has keyframes, while a page is drawn, and the playhead then.
+    held: Vec<keys::Held>,
+    held_at: f64,
     pulled: u32,
     want_back: bool,
     /// Just made, and nothing was ever added: leaving it empty deletes it.
@@ -232,6 +236,8 @@ impl Editor {
             tip: None,
             preview_drag: PreviewDrag::None,
             raw_place: None,
+            held: Vec::new(),
+            held_at: 0.0,
             pulled: 0,
             want_back: false,
             fresh: false,
@@ -356,6 +362,7 @@ impl Editor {
         let (from, to) = if back { (&mut self.undo, &mut self.redo) } else { (&mut self.redo, &mut self.undo) };
         if let Some(p) = from.pop() {
             to.push(std::mem::replace(&mut self.project, p));
+            self.held.clear();
             self.committed = self.project.clone();
             self.fix_selection();
             self.save();
@@ -525,6 +532,9 @@ impl Editor {
         }
         if key(Modifiers::COMMAND, Key::Num0) {
             self.desk.fit = true;
+        }
+        if key(Modifiers::NONE, Key::K) {
+            self.toggle_key(ctx);
         }
         if key(Modifiers::NONE, Key::G) {
             self.grid = !self.grid;
@@ -798,17 +808,24 @@ impl Editor {
         let p = &mut self.project;
         self.selection = match self.selection {
             Selection::Text(id) => match p.texts.iter().find(|t| t.id == id).cloned() {
-                Some(t) => Selection::Text(p.insert_text(editor_core::TextOverlay { x: t.x + STEP, y: t.y + STEP, ..t })),
+                Some(mut t) => {
+                    t.keys.offset(STEP, STEP);
+                    Selection::Text(p.insert_text(editor_core::TextOverlay { x: t.x + STEP, y: t.y + STEP, ..t }))
+                }
                 None => return,
             },
             Selection::Shape(id) => match p.shape(id).cloned() {
-                Some(s) => Selection::Shape(p.insert_shape(ShapeItem { x: s.x + STEP, y: s.y + STEP, ..s })),
+                Some(mut s) => {
+                    s.keys.offset(STEP, STEP);
+                    Selection::Shape(p.insert_shape(ShapeItem { x: s.x + STEP, y: s.y + STEP, ..s }))
+                }
                 None => return,
             },
             Selection::Overlay(id) => match p.overlay(id).cloned() {
                 Some(o) => {
                     let mut clip = o.clip.clone();
                     (clip.xform.x, clip.xform.y) = (clip.xform.x + STEP, clip.xform.y + STEP);
+                    clip.keys.offset(STEP, STEP);
                     let new = p.insert_overlay(clip, o.start, o.layer + 1);
                     p.tidy_layers();
                     Selection::Overlay(new)
@@ -1023,7 +1040,9 @@ impl Editor {
         }
 
         let mut back = false;
+        self.hold_keys();
         let (action, ask) = if self.wide { self.desk_ui(ui, shared, &mut back) } else { self.phone_ui(ui, shared, &mut back) };
+        self.release_keys();
         if let PreviewAsk::AddMedia = ask {
             self.open_browser(Pick::Media, shared);
         }
@@ -1142,6 +1161,25 @@ impl Editor {
         icon.paint(ui.painter(), play.center(), TEXT);
         if resp.clicked() {
             self.toggle_play();
+        }
+        if let Some(button) = self.key_button() {
+            let r = Rect::from_center_size(play.center() - Vec2::new(46.0, 0.0), Vec2::splat(36.0));
+            let on = button != keys::KeyButton::Off;
+            let resp = ui.interact(r, ui.scope_id().with("keyframe"), if on { Sense::click() } else { Sense::hover() });
+            let name = if button == keys::KeyButton::Remove { "Remove this keyframe (K)" } else { "Add a keyframe: what is moved, sized, turned or faded here is reached at this moment (K)" };
+            let resp = resp.on_hover_text(name);
+            let ground = if on && resp.hovered() { widgets::RAISED } else { BG };
+            ui.painter().circle_filled(r.center(), 18.0, ground);
+            let ink = match button {
+                keys::KeyButton::Off => DIM.gamma_multiply(0.45),
+                keys::KeyButton::Add => TEXT,
+                keys::KeyButton::Remove => ACCENT,
+            };
+            keys::paint_button(ui.painter(), r.center(), button, ink, ground, 0.9);
+            if resp.clicked() {
+                let ctx = ui.ctx().clone();
+                self.toggle_key(&ctx);
+            }
         }
 
         // Round buttons from the right: zoom (when there is room), the

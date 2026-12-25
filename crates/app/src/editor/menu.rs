@@ -9,7 +9,7 @@ use editor_core::{ClipKind, ShapeKind};
 use egui::Ui;
 
 /// Shortcut keys and what they do, for the shortcuts window.
-const KEYS: [(&str, &str); 22] = [
+const KEYS: [(&str, &str); 23] = [
     ("Space", "Play / pause"),
     ("Left / Right", "One frame back / forward"),
     ("Shift + Left / Right", "One second back / forward"),
@@ -20,6 +20,7 @@ const KEYS: [(&str, &str); 22] = [
     ("Ctrl + C / X / V", "Copy / cut / paste at the playhead"),
     ("Ctrl + D", "Duplicate"),
     ("Ctrl + B, S", "Split at the playhead"),
+    ("K", "Add or remove a keyframe"),
     ("Delete, Backspace", "Delete"),
     ("Esc", "Close the panel, deselect, back"),
     ("Ctrl + I", "Import media"),

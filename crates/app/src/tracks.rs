@@ -144,6 +144,8 @@ enum Hit {
     Header,
     /// The transition button on the cut before main track clip `n`.
     Junction(usize),
+    /// A keyframe of the selected item, at this time.
+    Key(f64),
     Edge(Item, Edge),
     Body(Item),
 }
@@ -347,6 +349,9 @@ impl Editor {
                 }
             }
         }
+        if let Some(t) = selected.and_then(|i| v.rect_of(i)).and_then(|r| self.key_at(pos, r, 7.0, |t| v.x(t))) {
+            return Hit::Key(t);
+        }
         // The playhead's line can be grabbed anywhere along it.
         if (v.x(self.time) - pos.x).abs() <= 4.0 {
             return Hit::Ruler;
@@ -464,6 +469,7 @@ impl Editor {
                     self.desk.drag = DeskDrag::Scrub;
                 }
                 Hit::Header => {}
+                Hit::Key(t) => self.go_to_key(t),
                 Hit::Junction(i) => {
                     if let Some(c) = self.project.clips.get(i) {
                         action = Some(Action::Transition(c.id));
@@ -581,7 +587,7 @@ impl Editor {
             (DeskDrag::Move { .. }, _) => Some(CursorIcon::Grabbing),
             (DeskDrag::Trim { .. }, _) | (DeskDrag::None, Some(Hit::Edge(..))) => Some(CursorIcon::ResizeHorizontal),
             (DeskDrag::None, Some(Hit::Body(_))) => Some(CursorIcon::Grab),
-            (DeskDrag::None, Some(Hit::Junction(_))) => Some(CursorIcon::PointingHand),
+            (DeskDrag::None, Some(Hit::Junction(_) | Hit::Key(_))) => Some(CursorIcon::PointingHand),
             (DeskDrag::Scrub, _) | (DeskDrag::None, Some(Hit::Ruler)) if hover.is_some_and(|h| (v.x(self.time) - h.x).abs() <= 4.0) => Some(CursorIcon::ResizeColumn),
             _ => None,
         };
@@ -995,6 +1001,9 @@ impl Editor {
             }
             let peaks = clip_peaks(&mut self.waveforms, clip);
             paint_clip(&p, ctx, &mut self.thumbs, clip, *r, v.rows_rect, zoom, peaks.as_deref());
+            if selected != Some(*item) {
+                self.paint_keys(&p, *item, *r, false, |t| v.x(t));
+            }
             if clip.transition.kind != TransitionKind::None && span.overlap > 0.0 {
                 let band = Rect::from_min_max(r.left_top(), pos2(r.left() + span.overlap as f32 * zoom, r.bottom()));
                 p.rect_filled(band, 0, Color32::from_white_alpha(28));
@@ -1019,6 +1028,9 @@ impl Editor {
                 p.multiply_opacity(0.35);
             }
             self.desk_paint_item(&p, ctx, *item, *r, v.rows_rect, zoom);
+            if selected != Some(*item) {
+                self.paint_keys(&p, *item, *r, false, |t| v.x(t));
+            }
             if hovered == Some(*item) && selected != Some(*item) {
                 p.rect_stroke(*r, 6, Stroke::new(1.5, Color32::from_white_alpha(140)), StrokeKind::Inside);
             }
@@ -1035,6 +1047,9 @@ impl Editor {
         // The selection on top.
         if let Some(r) = selected.filter(|s| Some(*s) != moving).and_then(|s| v.rect_of(s)) {
             paint_selection(&rows, r, Color32::WHITE);
+            if let Some(item) = selected {
+                self.paint_keys(&rows, item, r, true, |t| v.x(t));
+            }
         }
 
         // Where a dragged item will land.
