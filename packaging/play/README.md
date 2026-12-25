@@ -113,6 +113,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 >
 > EXPORT
 > • Up to 4K and 60 frames a second, as far as your phone can
+> • As a video, a GIF, a single picture or only the sound
 > • Straight to your gallery, never with a watermark
 >
 > PRIVATE

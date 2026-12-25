@@ -218,6 +218,12 @@ pub fn create_file(place: &Path) -> std::io::Result<std::fs::File> {
     std::fs::File::create(place)
 }
 
+/// Nobody else has to be told on a computer.
+#[cfg(not(target_os = "android"))]
+pub fn finish_file() -> std::io::Result<()> {
+    Ok(())
+}
+
 /// Deletes a file made with [`create_file`] that was not finished.
 #[cfg(not(target_os = "android"))]
 pub fn discard_file(place: &Path) {

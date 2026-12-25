@@ -160,7 +160,7 @@ pub fn export_goes_on(percent: i32) -> bool {
 pub fn export_ends(title: Option<&str>) {
     let result = with_env(|env, activity| {
         let title = match title {
-            Some(t) => JObject::from(env.new_string(t)?),
+            Some(title) => JObject::from(env.new_string(t(title))?),
             None => JObject::null(),
         };
         java!(env, env.call_method(activity, "exportEnds", "(Ljava/lang/String;)V", &[JValue::Object(&title)]));
@@ -219,6 +219,13 @@ pub fn chosen_place() -> Option<Result<Option<PathBuf>, String>> {
 
 pub fn create_file(place: &Path) -> std::io::Result<std::fs::File> {
     descriptor("createFile", &place.to_string_lossy())
+}
+
+/// Tells whoever keeps the file made with [`create_file`] that it is whole.
+/// The file itself has to be closed by then.
+pub fn finish_file() -> std::io::Result<()> {
+    let done = with_env(|env, activity| Ok(java!(env, env.call_method(activity, "finishFile", "()Z", &[])).z()?)).map_err(std::io::Error::other)?;
+    if done { Ok(()) } else { Err(std::io::Error::other("The file did not arrive")) }
 }
 
 /// Deletes a file made with [`create_file`] that was not finished.
@@ -498,11 +505,12 @@ fn intent<'a>(env: &mut JNIEnv<'a>, action: &str) -> Result<JObject<'a>, Fail> {
     Ok(java!(env, env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])))
 }
 
-fn folder(to: SaveTo, sound: bool) -> String {
-    match (sound, to) {
-        (true, _) => format!("Music/{}", crate::APP_NAME),
-        (false, SaveTo::CameraRoll) => "DCIM/Camera".to_owned(),
-        (false, SaveTo::Album) => format!("Movies/{}", crate::APP_NAME),
+fn folder(to: SaveTo, mime: &str) -> String {
+    match (mime.split('/').next(), to) {
+        (Some("audio"), _) => format!("Music/{}", crate::APP_NAME),
+        (_, SaveTo::CameraRoll) => "DCIM/Camera".to_owned(),
+        (Some("image"), SaveTo::Album) => format!("Pictures/{}", crate::APP_NAME),
+        (_, SaveTo::Album) => format!("Movies/{}", crate::APP_NAME),
     }
 }
 
@@ -517,7 +525,7 @@ fn place(to: SaveTo, folder: &str, sound: bool) -> String {
 pub fn publish(file: &Path, to: SaveTo, mime: &str) -> Result<Saved, String> {
     let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video.mp4".into());
     let sound = mime.starts_with("audio/");
-    let folder = folder(to, sound);
+    let folder = folder(to, mime);
     let result = with_env(|env, activity| {
         let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
         if sdk >= 29 {
@@ -549,7 +557,11 @@ fn insert(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder:
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
     put_long(env, &values, "datetaken", now)?;
     let volume = env.new_string("external_primary")?;
-    let class = if mime.starts_with("audio/") { "android/provider/MediaStore$Audio$Media" } else { "android/provider/MediaStore$Video$Media" };
+    let class = match mime.split('/').next() {
+        Some("audio") => "android/provider/MediaStore$Audio$Media",
+        Some("image") => "android/provider/MediaStore$Images$Media",
+        _ => "android/provider/MediaStore$Video$Media",
+    };
     let collection = java!(
         env,
         env.call_static_method(

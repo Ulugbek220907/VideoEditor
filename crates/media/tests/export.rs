@@ -288,6 +288,34 @@ fn sound_only_exports_and_extracted_audio() {
     std::fs::remove_dir_all(&m.dir).unwrap();
 }
 
+#[test]
+fn moving_pictures_and_photos() {
+    use editor_core::gif_out::{export_gif, export_picture};
+    let m = media("gif");
+    let backend = FfmpegBackend::new().unwrap();
+    let shared: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let project = edited_project(&m, &backend, Resolution::K1, Orientation::Landscape);
+    let size = VideoSettings::sized(&project, 240);
+    let out = m.dir.join("a.gif");
+    let told = std::cell::Cell::new(0.0);
+    export_gif(&project, &shared, &out, size, 15, &|p| told.set(p), &AtomicBool::new(false)).unwrap();
+    assert_eq!(told.get(), 1.0);
+    let info = backend.probe(&out).unwrap();
+    assert_eq!((info.width, info.height), size);
+    assert!((info.duration - 2.6).abs() < 0.1, "{}", info.duration);
+    // It shows what the project shows.
+    let photo = m.dir.join("a.jpg");
+    export_picture(&project, &shared, &photo, 2.0, size).unwrap();
+    let (a, b) = (backend.thumbnail(&out, 2.01, 426, 426).unwrap(), editor_core::media::load_thumbnail(&photo, 426).unwrap());
+    assert_eq!((b.width, b.height), size);
+    let off = a.data.iter().zip(&b.data).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / a.data.len() as f64;
+    assert!(off < 14.0, "{off}");
+    // Stopping leaves nothing behind.
+    assert!(export_gif(&project, &shared, &out, size, 15, &|_| {}, &AtomicBool::new(true)).is_err());
+    assert!(!out.exists());
+    std::fs::remove_dir_all(&m.dir).unwrap();
+}
+
 /// A part played backwards shows the same pictures the other way round, with
 /// its sound, and turning the clip again brings the first video back.
 #[test]

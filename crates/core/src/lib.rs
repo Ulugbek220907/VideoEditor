@@ -28,6 +28,7 @@ pub mod export;
 pub mod fonts;
 pub mod frames;
 pub mod fx;
+pub mod gif_out;
 pub mod hear;
 pub mod keys;
 pub mod look;

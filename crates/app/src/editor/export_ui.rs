@@ -9,6 +9,7 @@ use crate::prefs::{ExportKind, SaveTo};
 use crate::widgets::{self, chip, fmt_clock, fmt_time, icon_button, primary_button, segments, strong, wide_button, Icon, ACCENT, BG, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::export::{export_audio, export_video, AudioFormat, Quality, VideoSettings, CANCELLED};
+use editor_core::gif_out::{self, export_gif, export_picture};
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -19,7 +20,7 @@ use std::time::Instant;
 pub(crate) enum ExportState {
     Idle,
     Form(Box<Form>),
-    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<Saved, String>>, sound: bool, since: Instant },
+    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<Saved, String>>, kind: ExportKind, since: Instant },
     Finished(Result<Saved, String>),
 }
 
@@ -31,6 +32,8 @@ pub(crate) struct Form {
     fps: u32,
     quality: Quality,
     audio: bool,
+    /// Short side and pictures per second of a GIF.
+    gif: (u32, u32),
     folder: PathBuf,
     /// The less used choices of the phone's page are open.
     more: bool,
@@ -39,6 +42,10 @@ pub(crate) struct Form {
 /// The sizes offered, by their short side.
 const SIZES: [(u32, &str); 4] = [(720, "720p"), (1080, "1080p"), (1440, "2K"), (2160, "4K")];
 const RATES: [u32; 5] = [24, 25, 30, 50, 60];
+const GIF_SIZES: [u32; 4] = [240, 360, 480, 720];
+const GIF_RATES: [u32; 4] = [10, 15, 20, 25];
+/// GIFs longer than this many seconds are big, and few apps take them.
+const LONG_GIF: f64 = 15.0;
 /// What people can do while an export runs.
 const MEANWHILE: &str = if platform::CAN_SHARE { "You can use other apps meanwhile.\nClosing this one stops it." } else { "Keep the app open until it is done" };
 
@@ -73,6 +80,36 @@ fn megabytes(bytes: u64) -> String {
     }
 }
 
+/// What the page says while it works and when it is done.
+fn titles(kind: ExportKind) -> (&'static str, &'static str) {
+    match kind {
+        ExportKind::Video => ("Making your video", "Your video is ready"),
+        ExportKind::Sound(_) => ("Making your sound", "Your sound is ready"),
+        ExportKind::Gif => ("Making your GIF", "Your GIF is ready"),
+        ExportKind::Picture => ("Making your picture", "Your picture is ready"),
+    }
+}
+
+/// Roughly how big the file will be.
+fn expected_bytes(form: &Form, project: &editor_core::Project) -> u64 {
+    let duration = project.duration();
+    match form.kind {
+        ExportKind::Video => {
+            let (width, height) = VideoSettings::sized(project, form.short);
+            VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio }.estimated_bytes(duration)
+        }
+        ExportKind::Sound(format) => format.estimated_bytes(duration),
+        ExportKind::Gif => {
+            let (width, height) = VideoSettings::sized(project, form.gif.0);
+            gif_out::estimated_bytes(width, height, form.gif.1, duration)
+        }
+        ExportKind::Picture => {
+            let (width, height) = VideoSettings::sized(project, form.short);
+            width as u64 * height as u64 / 4
+        }
+    }
+}
+
 impl Editor {
     /// Opens the export dialog with the settings used last time.
     pub(crate) fn open_export(&mut self, shared: &Shared) {
@@ -87,6 +124,7 @@ impl Editor {
             fps: if RATES.contains(&e.fps) { e.fps } else { self.project.settings.fps },
             quality: e.quality,
             audio: e.audio,
+            gif: e.gif,
             folder,
             more: false,
         }));
@@ -102,16 +140,13 @@ impl Editor {
         let e = &mut self.prefs.export;
         e.kind = form.kind;
         e.short = (form.short != self.project.settings.resolution.short_side()).then_some(form.short);
-        (e.fps, e.quality, e.audio) = (form.fps, form.quality, form.audio);
+        (e.fps, e.quality, e.audio, e.gif) = (form.fps, form.quality, form.audio, form.gif);
         if !platform::CAN_SHARE {
             e.folder = Some(form.folder.clone());
         }
         self.save_prefs();
 
-        let ext = match form.kind {
-            ExportKind::Video => "mp4",
-            ExportKind::Sound(f) => f.extension(),
-        };
+        let ext = form.kind.extension();
         let stem = clean_name(&form.name);
         let output = if platform::CAN_SHARE { shared.dirs.tmp.join(format!("{stem}.{ext}")) } else { free_path(&form.folder, &stem, ext) };
         if let Some(dir) = output.parent() {
@@ -127,8 +162,13 @@ impl Editor {
         let (tx, done) = std::sync::mpsc::channel();
         let (project, backend, tmp, save_to) = (self.project.clone(), self.backend.clone(), shared.dirs.tmp.clone(), self.prefs.save_to);
         let (progress2, cancel2, ctx) = (progress.clone(), cancel.clone(), ctx.clone());
-        let kind = form.kind;
-        platform::export_begins();
+        let (kind, at) = (form.kind, self.time.min(self.project.duration()));
+        let gif = (VideoSettings::sized(&self.project, form.gif.0), form.gif.1);
+        // A single picture is there at once.
+        let behind = kind != ExportKind::Picture;
+        if behind {
+            platform::export_begins();
+        }
         std::thread::spawn(move || {
             // Outside the app a few updates a second are plenty, and Android
             // drops more than that.
@@ -148,24 +188,22 @@ impl Editor {
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 ExportKind::Video => export_video(&project, &backend, &output, &tmp, &settings, &report, &cancel2),
                 ExportKind::Sound(format) => export_audio(&project, &backend, &output, &tmp, format, &report, &cancel2),
+                ExportKind::Gif => export_gif(&project, &backend, &output, gif.0, gif.1, &report, &cancel2),
+                ExportKind::Picture => export_picture(&project, &backend, &output, at, (settings.width, settings.height)),
             }));
             let result = made.unwrap_or_else(|_| Err("Something went wrong inside the app".to_owned()));
-            let mime = match kind {
-                ExportKind::Video => "video/mp4",
-                ExportKind::Sound(AudioFormat::M4a) => "audio/mp4",
-                ExportKind::Sound(AudioFormat::Wav) => "audio/wav",
-            };
-            let result = result.and_then(|()| platform::publish(&output, save_to, mime));
-            platform::export_ends(match (&result, kind) {
-                (Ok(_), ExportKind::Video) => Some("Your video is ready"),
-                (Ok(_), ExportKind::Sound(_)) => Some("Your sound is ready"),
-                (Err(e), _) if e == CANCELLED => None,
-                (Err(_), _) => Some("The export didn't work"),
-            });
+            let result = result.and_then(|()| platform::publish(&output, save_to, kind.mime()));
+            if behind {
+                platform::export_ends(match &result {
+                    Ok(_) => Some(titles(kind).1),
+                    Err(e) if e == CANCELLED => None,
+                    Err(_) => Some("The export didn't work"),
+                });
+            }
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        self.export = ExportState::Running { progress, cancel, done, sound: matches!(kind, ExportKind::Sound(_)), since: Instant::now() };
+        self.export = ExportState::Running { progress, cancel, done, kind, since: Instant::now() };
     }
 
     /// Whether the phone's export page covers the editor.
@@ -194,7 +232,7 @@ impl Editor {
         let aspect = self.project.settings.aspect();
         let picture = self.preview.as_ref().map(|t| t.id());
         // What was exported last, for the page shown afterwards.
-        let sound_only = matches!(self.prefs.export.kind, ExportKind::Sound(_));
+        let kind = self.prefs.export.kind;
         let mut save_to = self.prefs.save_to;
         let (mut next, mut start, mut failed) = (None, false, None);
         // A column that stays easy to read on tablets.
@@ -210,9 +248,8 @@ impl Editor {
                 }
             }
             let title = match &self.export {
-                ExportState::Running { sound: true, .. } => "Making your sound",
-                ExportState::Running { .. } => "Making your video",
-                ExportState::Finished(Ok(_)) => if sound_only { "Your sound is ready" } else { "Your video is ready" },
+                ExportState::Running { kind, .. } => titles(*kind).0,
+                ExportState::Finished(Ok(_)) => titles(kind).1,
                 ExportState::Finished(Err(_)) => "It didn't work",
                 _ => "Export",
             };
@@ -223,14 +260,13 @@ impl Editor {
                 ExportState::Form(form) => {
                     let button = 56.0;
                     let room = (ui.available_height() - button - 16.0).max(80.0);
-                    let mut bytes = 0;
                     widgets::scroll_down(ui).max_height(room).auto_shrink(false).id_salt("export-page").show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         still(ui, picture, aspect, (room * 0.34).clamp(90.0, 300.0));
-                        bytes = page_form(ui, form, &self.project, duration, &mut save_to);
+                        page_form(ui, form, &self.project, duration, &mut save_to);
                     });
                     ui.add_space(8.0);
-                    start = wide_button(ui, &tf!("Export · about {size}", size = megabytes(bytes))).clicked();
+                    start = wide_button(ui, &tf!("Export · about {size}", size = megabytes(expected_bytes(form, &self.project)))).clicked();
                 }
                 ExportState::Running { progress, cancel, since, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed)).clamp(0.0, 1.0);
@@ -281,7 +317,12 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
                         let quiet = |text: &str| egui::Button::new(egui::RichText::new(t(text)).font(strong(15.0))).min_size(half).corner_radius(14);
-                        if ui.add(quiet(if sound_only { "Listen" } else { "Watch it" })).clicked() {
+                        let look = match kind {
+                            ExportKind::Sound(_) => "Listen",
+                            ExportKind::Picture => "Open",
+                            _ => "Watch it",
+                        };
+                        if ui.add(quiet(look)).clicked() {
                             failed = platform::open(&saved.target).err();
                         }
                         if ui.add(quiet("Keep editing")).clicked() {
@@ -292,7 +333,7 @@ impl Editor {
                 ExportState::Finished(Err(e)) => {
                     ui.add_space(ui.available_height() * 0.2);
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(t("The video could not be made")).font(strong(18.0)));
+                        ui.label(egui::RichText::new(t("It could not be made")).font(strong(18.0)));
                         ui.add_space(6.0);
                         ui.add(egui::Label::new(egui::RichText::new(t(e)).color(widgets::DANGER)).wrap());
                         ui.colored_label(DIM, t("Your project is safe. A lower resolution needs less memory and space."));
@@ -350,9 +391,9 @@ impl Editor {
                         None => {}
                     }
                 }
-                ExportState::Running { progress, cancel, sound, .. } => {
+                ExportState::Running { progress, cancel, kind, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed));
-                    let what = t(if *sound { "Exporting the sound…" } else { "Exporting the video…" });
+                    let what = t(titles(*kind).0);
                     ui.heading(if p >= 1.0 && platform::CAN_SHARE { t("Saving…") } else { what });
                     ui.add(egui::ProgressBar::new(p).show_percentage());
                     ui.colored_label(DIM, t(MEANWHILE));
@@ -441,42 +482,65 @@ fn ring(ui: &Ui, center: egui::Pos2, p: f32) {
     painter.text(center, Align2::CENTER_CENTER, format!("{:.0}%", (p * 100.0).floor()), strong(22.0), Color32::WHITE);
 }
 
-/// The choices on the phone's export page. Returns about how big the file
-/// will be.
-fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) -> u64 {
+/// What a quality is good for.
+fn quality_word(q: Quality) -> &'static str {
+    match q {
+        Quality::Low => "Good for sending",
+        Quality::Standard => "Good for most uses",
+        Quality::High => "Good for posting",
+        Quality::Best => "Biggest file",
+    }
+}
+
+/// The choices on the phone's export page.
+fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) {
     let caption = |ui: &mut Ui, name: &str, what: String| {
         ui.add_space(4.0);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
         ui.painter().text(r.left_center(), Align2::LEFT_CENTER, t(name), strong(14.0), TEXT);
         ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, t(&what), FontId::proportional(13.0), DIM);
     };
-    let bytes = match form.kind {
+    let pixels = |short: u32| {
+        let (width, height) = VideoSettings::sized(project, short);
+        format!("{width} × {height}")
+    };
+    // The two kinds of sound files are one choice here.
+    let sound = if form.kind.is_sound() { form.kind } else { ExportKind::Sound(AudioFormat::M4a) };
+    segments(ui, &[("Video".to_owned(), ExportKind::Video), ("GIF".to_owned(), ExportKind::Gif), ("Picture".to_owned(), ExportKind::Picture), ("Sound".to_owned(), sound)], &mut form.kind);
+    match &mut form.kind {
         ExportKind::Video => {
-            let (width, height) = VideoSettings::sized(project, form.short);
-            caption(ui, "Resolution", format!("{width} × {height}"));
+            caption(ui, "Resolution", pixels(form.short));
             segments(ui, &SIZES.map(|(v, label)| (label.to_owned(), v)), &mut form.short);
             caption(ui, "Frames per second", if form.fps >= 50 { "Smooth motion".into() } else if form.fps == 24 { "Like cinema".into() } else { "Normal".into() });
             segments(ui, &RATES.map(|v| (v.to_string(), v)), &mut form.fps);
-            caption(ui, "Quality", match form.quality {
-                Quality::Low => "Good for sending".into(),
-                Quality::Standard => "Good for most uses".into(),
-                Quality::High => "Good for posting".into(),
-                Quality::Best => "Biggest file".into(),
-            });
+            caption(ui, "Quality", quality_word(form.quality).into());
             segments(ui, &[("Small".to_owned(), Quality::Low), ("Medium".to_owned(), Quality::Standard), ("High".to_owned(), Quality::High), ("Best".to_owned(), Quality::Best)], &mut form.quality);
-            let (width, height) = VideoSettings::sized(project, form.short);
-            VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio }.estimated_bytes(duration)
+        }
+        ExportKind::Gif => {
+            caption(ui, "Resolution", pixels(form.gif.0));
+            segments(ui, &GIF_SIZES.map(|v| (format!("{v}p"), v)), &mut form.gif.0);
+            caption(ui, "Frames per second", String::new());
+            segments(ui, &GIF_RATES.map(|v| (v.to_string(), v)), &mut form.gif.1);
+            widgets::note(ui, if duration > LONG_GIF { "GIFs get big quickly. A few seconds work best." } else { "It has no sound and starts over and over." });
+        }
+        ExportKind::Picture => {
+            caption(ui, "Resolution", pixels(form.short));
+            segments(ui, &SIZES.map(|(v, label)| (label.to_owned(), v)), &mut form.short);
+            widgets::note(ui, "The picture you see above. Move the playhead to choose another one.");
         }
         ExportKind::Sound(format) => {
-            ui.vertical_centered(|ui| ui.colored_label(DIM, t("Only the sound will be saved")));
-            format.estimated_bytes(duration)
+            caption(ui, "Save as", String::new());
+            segments(ui, &[("M4A".to_owned(), AudioFormat::M4a), ("WAV".to_owned(), AudioFormat::Wav)], format);
+            widgets::note(ui, if *format == AudioFormat::M4a { "Small file that plays everywhere" } else { "Uncompressed, for editing in other apps" });
         }
-    };
+    }
     ui.add_space(6.0);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
     ui.painter().rect_filled(r, 12, if resp.is_pointer_button_down_on() { RAISED } else { PANEL });
     ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, t("More options"), FontId::proportional(14.5), TEXT);
-    ui.painter().text(r.right_center() - vec2(40.0, 0.0), Align2::RIGHT_CENTER, fmt_clock(duration), FontId::proportional(13.0), DIM);
+    if form.kind != ExportKind::Picture {
+        ui.painter().text(r.right_center() - vec2(40.0, 0.0), Align2::RIGHT_CENTER, fmt_clock(duration), FontId::proportional(13.0), DIM);
+    }
     let c = r.right_center() - vec2(20.0, 0.0);
     let d = if form.more { -1.0 } else { 1.0 };
     ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, -2.5 * d), c + vec2(0.0, 2.5 * d), c + vec2(5.0, -2.5 * d)], Stroke::new(2.0, DIM)));
@@ -486,17 +550,14 @@ fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, durat
     if form.more {
         caption(ui, "Name", String::new());
         widgets::text_input(ui, "export-name", &mut form.name, "Name", false, false);
-        caption(ui, "Save as", String::new());
-        segments(ui, &[("Video".to_owned(), ExportKind::Video), ("Sound (M4A)".to_owned(), ExportKind::Sound(AudioFormat::M4a)), ("Sound (WAV)".to_owned(), ExportKind::Sound(AudioFormat::Wav))], &mut form.kind);
         if form.kind == ExportKind::Video {
             widgets::switch(ui, "Sound", "Turn off for a silent video", &mut form.audio);
-            if platform::CAN_SHARE {
-                caption(ui, "Save to", String::new());
-                segments(ui, &[("Camera roll".to_owned(), SaveTo::CameraRoll), ("App album".to_owned(), SaveTo::Album)], save_to);
-            }
+        }
+        if platform::CAN_SHARE && !form.kind.is_sound() {
+            caption(ui, "Save to", String::new());
+            segments(ui, &[("Camera roll".to_owned(), SaveTo::CameraRoll), ("App album".to_owned(), SaveTo::Album)], save_to);
         }
     }
-    bytes
 }
 
 fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) {
@@ -504,28 +565,20 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
     ui.add_space(4.0);
     ui.colored_label(DIM, t("Name"));
     ui.horizontal(|ui| {
-        let ext = match form.kind {
-            ExportKind::Video => ".mp4",
-            ExportKind::Sound(f) => {
-                if f == AudioFormat::M4a {
-                    ".m4a"
-                } else {
-                    ".wav"
-                }
-            }
-        };
         let width = ui.available_width() - 50.0;
         ui.scope(|ui| {
             ui.set_max_width(width);
             widgets::text_input(ui, "export-name", &mut form.name, "Video name", false, false);
         });
-        ui.colored_label(DIM, ext);
+        ui.colored_label(DIM, format!(".{}", form.kind.extension()));
     });
     ui.add_space(4.0);
     ui.colored_label(DIM, t("Format"));
     ui.horizontal_wrapped(|ui| {
         for (kind, label) in [
             (ExportKind::Video, "Video (MP4)"),
+            (ExportKind::Gif, "GIF"),
+            (ExportKind::Picture, "Picture (JPG)"),
             (ExportKind::Sound(AudioFormat::M4a), "Sound only (M4A)"),
             (ExportKind::Sound(AudioFormat::Wav), "Sound only (WAV)"),
         ] {
@@ -534,27 +587,32 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
             }
         }
     });
-    let estimate = match form.kind {
+    let sizes = |ui: &mut Ui, all: &[(u32, &str)], short: &mut u32| {
+        ui.add_space(4.0);
+        ui.colored_label(DIM, t("Resolution"));
+        ui.horizontal_wrapped(|ui| {
+            for (v, label) in all {
+                let (w, h) = VideoSettings::sized(project, *v);
+                if chip(ui, short == v, &format!("{}  {w}×{h}", t(label))).clicked() {
+                    *short = *v;
+                }
+            }
+        });
+    };
+    let rates = |ui: &mut Ui, all: &[u32], fps: &mut u32| {
+        ui.colored_label(DIM, t("Frame rate"));
+        ui.horizontal_wrapped(|ui| {
+            for v in all {
+                if chip(ui, fps == v, &format!("{v} fps")).clicked() {
+                    *fps = *v;
+                }
+            }
+        });
+    };
+    match form.kind {
         ExportKind::Video => {
-            ui.add_space(4.0);
-            ui.colored_label(DIM, t("Resolution"));
-            ui.horizontal_wrapped(|ui| {
-                for (short, label) in SIZES {
-                    let (w, h) = VideoSettings::sized(project, short);
-                    let text = format!("{}  {w}×{h}", t(label));
-                    if chip(ui, form.short == short, &text).clicked() {
-                        form.short = short;
-                    }
-                }
-            });
-            ui.colored_label(DIM, t("Frame rate"));
-            ui.horizontal_wrapped(|ui| {
-                for fps in RATES {
-                    if chip(ui, form.fps == fps, &format!("{fps} fps")).clicked() {
-                        form.fps = fps;
-                    }
-                }
-            });
+            sizes(ui, &SIZES, &mut form.short);
+            rates(ui, &RATES, &mut form.fps);
             ui.colored_label(DIM, t("Quality"));
             ui.horizontal_wrapped(|ui| {
                 for q in Quality::ALL {
@@ -564,25 +622,29 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
                 }
             });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut form.audio, "Include sound");
+                ui.checkbox(&mut form.audio, t("Include sound"));
             });
-            let (width, height) = VideoSettings::sized(project, form.short);
-            let s = VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio };
             if form.short >= 2160 || form.fps >= 50 {
                 ui.colored_label(DIM, t("Big and smooth videos take a while to make and need free space."));
             }
-            s.estimated_bytes(duration)
+        }
+        ExportKind::Gif => {
+            sizes(ui, &[(240, "240p"), (360, "360p"), (480, "480p"), (720, "720p")], &mut form.gif.0);
+            rates(ui, &GIF_RATES, &mut form.gif.1);
+            ui.colored_label(DIM, t(if duration > LONG_GIF { "GIFs get big quickly. A few seconds work best." } else { "It has no sound and starts over and over." }));
+        }
+        ExportKind::Picture => {
+            sizes(ui, &SIZES, &mut form.short);
+            ui.colored_label(DIM, t("The picture at the playhead"));
         }
         ExportKind::Sound(format) => {
             ui.colored_label(DIM, t(if format == AudioFormat::M4a { "Small file that plays everywhere" } else { "Uncompressed, for editing in other apps" }));
-            format.estimated_bytes(duration)
         }
-    };
+    }
     ui.add_space(4.0);
     ui.colored_label(DIM, t("Save to"));
     if platform::CAN_SHARE {
-        let sound = matches!(form.kind, ExportKind::Sound(_));
-        if sound {
+        if form.kind.is_sound() {
             ui.label(format!("{} / {}", t("Music"), crate::APP_NAME));
         } else {
             ui.horizontal_wrapped(|ui| {
@@ -605,7 +667,9 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
         }
     }
     ui.add_space(6.0);
-    ui.colored_label(DIM, tf!("Length {time} · about {size}", time = fmt_time(duration), size = megabytes(estimate)));
+    let size = megabytes(expected_bytes(form, project));
+    let text = if form.kind == ExportKind::Picture { tf!("About {size}", size = size) } else { tf!("Length {time} · about {size}", time = fmt_time(duration), size = size) };
+    ui.colored_label(DIM, text);
 }
 
 #[cfg(test)]

@@ -178,8 +178,8 @@ inspector for wide ones).
   Turkish, Uzbek and Russian, chosen by the device or in the app. The words are
   in `crates/app/assets/languages`, and a test finds every one that is missing
 - **Undo / redo**, projects saved automatically
-- **Export settings**: the file's name; video (MP4, H.264 + AAC) or sound
-  only (M4A or WAV); resolution 720p, 1080p, 2K or 4K; 24, 25, 30, 50 or 60
+- **Export settings**: the file's name; video (MP4, H.264 + AAC), a GIF, the
+  picture at the playhead (JPG) or sound only (M4A or WAV); resolution 720p, 1080p, 2K or 4K; 24, 25, 30, 50 or 60
   fps; quality (smaller file, standard, high, best); with or without sound;
   and where it goes, with the expected file size. On Android videos go
   straight into the phone's gallery (the camera roll, or an album of the
@@ -283,7 +283,8 @@ key, the store page and everything else about publishing.
   `android/app/src/main/java/…/MainActivity.java`; the Rust side of it is
   `crates/app/src/platform/android.rs`.
 - Exports go to the gallery through MediaStore: `DCIM/Camera` (the camera
-  roll) by default, or `Movies/Video Editor`; sound-only exports go to
+  roll) by default, or `Movies/Video Editor` (`Pictures/Video Editor` for
+  GIFs and pictures); sound-only exports go to
   `Music/Video Editor`.
 
 CI builds the app on every push, checks the package, and uses it on emulators

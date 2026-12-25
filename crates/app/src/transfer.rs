@@ -134,6 +134,8 @@ fn save(ctx: &egui::Context, project_file: PathBuf, place: PathBuf) -> Job<Strin
                 !stop.load(Ordering::Relaxed)
             })?;
             let done = done.ok_or_else(|| CANCELLED.to_owned())?;
+            let whole = out.into_inner().map_err(|e| e.into_error()).and_then(|f| f.sync_all().or(Ok(())));
+            whole.and_then(|()| platform::finish_file()).map_err(|e| tf!("It cannot be saved there: {e}", e = e))?;
             log::info!("project saved: {} files, {} missing", done.files, done.missing);
             let name = &project.name;
             Ok(match done.missing {

@@ -336,7 +336,9 @@ alive "saving the project"
 shot 17-saved
 tap -67 251 3
 shot 17-which
-tap_node "videoproject" 8 || fail "the saved project cannot be picked"
+# Not the button for a closer look, which has the name in it, too.
+if find_node "^0 B$" > /dev/null; then fail "the saved project is empty for other apps"; fi
+tap_node "^Video 1\.videoproject$" 8 || fail "the saved project cannot be picked"
 said=$(in_log "project opened: ")
 echo "$said"
 echo "$said" | grep -qE "[1-9][0-9]* files, 0 missing" || fail "the project did not come back with its files"

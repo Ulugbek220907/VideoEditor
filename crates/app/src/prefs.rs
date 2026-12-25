@@ -18,6 +18,35 @@ pub enum SaveTo {
 pub enum ExportKind {
     Video,
     Sound(AudioFormat),
+    /// A silent moving picture that starts over and over.
+    Gif,
+    /// The one picture at the playhead.
+    Picture,
+}
+
+impl ExportKind {
+    pub fn is_sound(self) -> bool {
+        matches!(self, ExportKind::Sound(_))
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            ExportKind::Video => "mp4",
+            ExportKind::Sound(f) => f.extension(),
+            ExportKind::Gif => "gif",
+            ExportKind::Picture => "jpg",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            ExportKind::Video => "video/mp4",
+            ExportKind::Sound(AudioFormat::M4a) => "audio/mp4",
+            ExportKind::Sound(AudioFormat::Wav) => "audio/wav",
+            ExportKind::Gif => "image/gif",
+            ExportKind::Picture => "image/jpeg",
+        }
+    }
 }
 
 /// The export settings used last time.
@@ -30,13 +59,15 @@ pub struct ExportPrefs {
     pub fps: u32,
     pub quality: Quality,
     pub audio: bool,
+    /// Short side and pictures per second of GIFs.
+    pub gif: (u32, u32),
     /// Where videos are saved on a computer; `None`: the Videos folder.
     pub folder: Option<PathBuf>,
 }
 
 impl Default for ExportPrefs {
     fn default() -> Self {
-        ExportPrefs { kind: ExportKind::Video, short: None, fps: 30, quality: Quality::High, audio: true, folder: None }
+        ExportPrefs { kind: ExportKind::Video, short: None, fps: 30, quality: Quality::High, audio: true, gif: (360, 15), folder: None }
     }
 }
 

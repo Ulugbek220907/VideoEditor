@@ -351,19 +351,51 @@ public final class MainActivity extends NativeActivity {
         Words.language = language;
     }
 
+    /** The file createFile() began. Whoever keeps it (an app for files in the
+     * cloud, perhaps) waits for this to be closed before it looks inside. */
+    private volatile ParcelFileDescriptor writing;
+
     /** A file descriptor for writing a new file at a place the user chose,
-     * for the caller to close; -1 when that cannot be done. */
+     * for the caller to close, and then to call finishFile(); -1 when that
+     * cannot be done. */
     public int createFile(String uri) {
         try {
             ParcelFileDescriptor file = getContentResolver().openFileDescriptor(Uri.parse(uri), "wt");
-            return file == null ? -1 : file.detachFd();
+            if (file == null) {
+                return -1;
+            }
+            writing = file;
+            return ParcelFileDescriptor.dup(file.getFileDescriptor()).detachFd();
         } catch (Exception e) {
             return -1;
         }
     }
 
+    /** All of the file is written. Returns whether it arrived. */
+    public boolean finishFile() {
+        ParcelFileDescriptor file = writing;
+        writing = null;
+        try {
+            if (file != null) {
+                file.close();
+            }
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
     /** Deletes a file that createFile() began and nobody finished. */
     public void discardFile(String uri) {
+        ParcelFileDescriptor file = writing;
+        writing = null;
+        try {
+            if (file != null) {
+                file.closeWithError("not finished");
+            }
+        } catch (Exception e) {
+            // It is deleted in any case.
+        }
         try {
             android.provider.DocumentsContract.deleteDocument(getContentResolver(), Uri.parse(uri));
         } catch (Exception e) {

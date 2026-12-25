@@ -116,6 +116,9 @@ Copyright Brendan Zabarauskas
 color 0.3.3 (MIT licence)
 Copyright the color authors
 
+color_quant 1.1.0 (MIT licence)
+Copyright (c) 2016 PistonDevelopers
+
 colorchoice 1.0.5 (MIT licence)
 Copyright (c) Individual contributors
 
@@ -274,6 +277,9 @@ Copyright Sebastian Wiesner
 
 getrandom 0.3.4 (MIT licence)
 Copyright (c) 2018-2025 The rust-random Project Developers; Copyright (c) 2014 The Rust Project Developers
+
+gif 0.14.2 (MIT licence)
+Copyright (c) 2015 nwin
 
 glifo 0.3.0 (MIT licence)
 Copyright 2025 the Vello Authors

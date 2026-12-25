@@ -21,3 +21,6 @@ rayon = "1"
 nnnoiseless = { version = "0.5", default-features = false }
 rustfft = "6"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+# Moving pictures, and choosing the few colours they may have.
+gif = { version = "0.14", default-features = false, features = ["std"] }
+color_quant = "1.1"
