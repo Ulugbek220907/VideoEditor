@@ -175,7 +175,7 @@ fn android_main(app: platform::AndroidApp) {
     android_logger::init_once(android_logger::Config::default().with_max_level(log::LevelFilter::Info).with_tag("editor"));
     std::panic::set_hook(Box::new(|info| log::error!("{info}")));
     platform::init_android(&app);
-    let options = eframe::NativeOptions { android_app: Some(app), ..Default::default() };
+    let options = eframe::NativeOptions { android_app: Some(app), wgpu_options: platform::graphics(), ..Default::default() };
     if let Err(e) = eframe::run_native(APP_NAME, options, Box::new(|cc| Ok(Box::new(EditorApp::new(cc))))) {
         log::error!("eframe: {e}");
     }

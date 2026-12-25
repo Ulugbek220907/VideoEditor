@@ -6,6 +6,7 @@
 //! directly.
 
 use super::{Saved, SaveTo};
+use eframe::{egui_wgpu, wgpu};
 use editor_core::Frame;
 use jni::objects::{JIntArray, JObject, JString, JValue};
 use jni::JNIEnv;
@@ -572,4 +573,46 @@ pub fn share(target: &str) -> Result<(), String> {
 /// to "show in folder" on a phone.
 pub fn reveal(target: &str) -> Result<(), String> {
     open(target)
+}
+
+/// The graphics the window is drawn with: Vulkan where the phone has it, else
+/// OpenGL ES.
+///
+/// It is settled before there is a window. With both to choose from, wgpu
+/// ties both to the window, and Android lets a window have only one: the app
+/// would end at the start on every phone without a good Vulkan.
+pub fn graphics() -> egui_wgpu::WgpuConfiguration {
+    let ready = graphics_with(wgpu::Backends::VULKAN).or_else(|| graphics_with(wgpu::Backends::GL));
+    let mut config = egui_wgpu::WgpuConfiguration::default();
+    if let Some(ready) = ready {
+        config.wgpu_setup = ready.into();
+    }
+    config
+}
+
+fn graphics_with(backends: wgpu::Backends) -> Option<egui_wgpu::WgpuSetupExisting> {
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+        backends,
+        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    });
+    for adapter in pollster::block_on(instance.enumerate_adapters(backends)) {
+        let has = adapter.limits();
+        let asked = wgpu::DeviceDescriptor {
+            label: Some("editor"),
+            // Little is needed to draw the app; asking for more than that
+            // would shut out cheaper phones.
+            required_limits: wgpu::Limits::downlevel_webgl2_defaults().using_resolution(has.clone()).or_worse_values_from(&has),
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..Default::default()
+        };
+        let info = adapter.get_info();
+        match pollster::block_on(adapter.request_device(&asked)) {
+            Ok((device, queue)) => {
+                log::info!("drawing with {:?} on {}", info.backend, info.name);
+                return Some(egui_wgpu::WgpuSetupExisting { instance, adapter, device, queue });
+            }
+            Err(e) => log::warn!("{:?} on {} cannot be used: {e}", info.backend, info.name),
+        }
+    }
+    None
 }
