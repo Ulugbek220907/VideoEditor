@@ -45,8 +45,14 @@ inspector for wide ones).
 - **Phone layout**: everything in reach of one thumb. The picture on top, the
   timeline under it, and one row of tools at the bottom that changes with what
   is selected; a tool's settings take the place of the tools. Trim start / end
-  to the playhead, freeze, replace, copy to a layer, full screen preview. Back
-  closes the innermost open thing first
+  to the playhead, freeze, replace, copy to a layer. Back closes the innermost
+  open thing first. In full screen a wide video turns the phone sideways
+- **Tablets and unfolded phones** use the same layout, held any way: projects
+  as a grid, and settings beside the picture when there is room for both
+- **One set of layout rules** (`widgets::gap`, `widgets::FINGER`): spaces of 4,
+  8, 12, 16, 24 or 32 points, 16 from the edge on phones and 24 on tablets,
+  and nothing to tap smaller than 48 points. A test checks the last one on
+  every screen
 - **Phone timeline**: the playhead stays in the middle and the clips scroll
   under it. Press and hold any clip to pick it up and drag it to a new place
   (clips shrink to tiles while you do, and the timeline scrolls when you drag
