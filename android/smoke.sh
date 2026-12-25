@@ -170,8 +170,17 @@ if ! tap_node "$video" 8; then
   tap_node "$video" 5 || no_video
 fi
 shot 3-picked
-tap_node "^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$" 4 || true
+add="^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$"
+tap_node "$add" 4 || true
 sleep 4
+# A picker that finds new files meanwhile forgets what was chosen in it.
+for _ in 1 2; do
+  adb shell dumpsys activity activities | grep -E "ResumedActivity" | grep -q "$id/" && break
+  echo "The picker is still there: choosing again"
+  tap_node "$video" 3 || break
+  tap_node "$add" 4 || true
+  sleep 4
+done
 alive "picking"
 shot 4-editor
 
