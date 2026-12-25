@@ -1,0 +1,583 @@
+//! The Android side of [`super`]: the system's photo picker and keyboard,
+//! files behind content URIs, the gallery and sharing.
+//!
+//! What needs Java is a method of the app's activity (`MainActivity.java`),
+//! called through JNI; the gallery and sharing use the system's classes
+//! directly.
+
+use super::{Saved, SaveTo};
+use editor_core::Frame;
+use jni::objects::{JIntArray, JObject, JString, JValue};
+use jni::JNIEnv;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+pub use winit::platform::android::activity::AndroidApp;
+use winit::platform::android::activity::WindowManagerFlags;
+
+static APP: OnceLock<AndroidApp> = OnceLock::new();
+
+enum Fail {
+    Jni(jni::errors::Error),
+    Msg(String),
+}
+
+impl From<jni::errors::Error> for Fail {
+    fn from(e: jni::errors::Error) -> Self {
+        Fail::Jni(e)
+    }
+}
+
+/// Turns a failed call into an error, taking the message out of a
+/// thrown Java exception (which must be cleared before any other call).
+fn check<T>(env: &mut JNIEnv, result: jni::errors::Result<T>) -> Result<T, Fail> {
+    result.map_err(|e| {
+        if matches!(e, jni::errors::Error::JavaException) {
+            let message = (|| -> Option<String> {
+                let thrown = env.exception_occurred().ok()?;
+                env.exception_clear().ok()?;
+                let text = env.call_method(&thrown, "toString", "()Ljava/lang/String;", &[]).ok()?.l().ok()?;
+                env.get_string(&JString::from(text)).ok().map(Into::into)
+            })();
+            let _ = env.exception_clear();
+            Fail::Msg(message.unwrap_or_else(|| "Android reported an error".into()))
+        } else {
+            Fail::Jni(e)
+        }
+    })
+}
+
+macro_rules! java {
+    ($env:ident, $call:expr) => {{
+        let result = $call;
+        check($env, result)?
+    }};
+}
+
+/// Runs `f` with the JNI environment and the activity, freeing every
+/// local reference it made.
+fn with_env<T>(f: impl FnOnce(&mut JNIEnv, &JObject) -> Result<T, Fail>) -> Result<T, String> {
+    let app = APP.get().ok_or("The app is still starting")?;
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast()) }.map_err(|e| e.to_string())?;
+    let mut env = vm.attach_current_thread().map_err(|e| e.to_string())?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let result = env.with_local_frame(64, |env| f(env, &activity));
+    let _ = env.exception_clear();
+    result.map_err(|e| match e {
+        Fail::Msg(m) => m,
+        Fail::Jni(e) => format!("Android call failed: {e}"),
+    })
+}
+
+/// Remembers the app and teaches the engine to open what was picked.
+pub fn init_android(app: &AndroidApp) {
+    let _ = APP.set(app.clone());
+    editor_core::media::set_file_source(Box::new(|path| is_content(path).then(|| open_content(path))));
+    editor_core::media::set_image_source(Box::new(decode_photo));
+}
+
+pub(super) fn data_folder() -> PathBuf {
+    APP.get().and_then(|app| app.internal_data_path()).unwrap_or_else(|| PathBuf::from("/data/local/tmp"))
+}
+
+/// Keeps the screen from turning off, while a video is being made.
+pub fn keep_awake(on: bool) {
+    if let Some(app) = APP.get() {
+        let (add, remove) = if on { (WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON) };
+        app.set_window_flags(add, remove);
+    }
+}
+
+/// Calls a method of the activity that returns nothing.
+fn tell(name: &str, signature: &str, arguments: &[JValue]) {
+    let result = with_env(|env, activity| {
+        java!(env, env.call_method(activity, name, signature, arguments));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("{name}: {e}");
+    }
+}
+
+/// Calls a method of the activity that returns text or null.
+fn ask_text(name: &str) -> Option<String> {
+    with_env(|env, activity| {
+        let text = java!(env, env.call_method(activity, name, "()Ljava/lang/String;", &[])).l()?;
+        Ok(if text.is_null() { None } else { Some(env.get_string(&JString::from(text))?.into()) })
+    })
+    .unwrap_or_else(|e| {
+        log::warn!("{name}: {e}");
+        None
+    })
+}
+
+/// A light tap felt in the hand, when something snaps into place.
+pub fn haptic() {
+    tell("haptic", "()V", &[]);
+}
+
+/// Back on the start screen: puts the app away, as on every phone.
+pub fn leave() {
+    tell("leave", "()V", &[]);
+}
+
+/// Opens the system's picker for videos and photos, or for sounds. What was
+/// picked comes from [`picked`].
+pub fn pick(sounds: bool, many: bool) {
+    tell("pick", "(ZZ)V", &[JValue::Bool(sounds as u8), JValue::Bool(many as u8)]);
+}
+
+/// What was picked; empty when the picker was closed without picking.
+pub fn picked() -> Option<Result<Vec<PathBuf>, String>> {
+    let answer = ask_text("takePicked")?;
+    Some(match answer.strip_prefix('!') {
+        Some(problem) => Err(problem.to_owned()),
+        None => Ok(answer.lines().filter(|l| !l.is_empty()).map(PathBuf::from).collect()),
+    })
+}
+
+/// Android 9 wants to be asked before files are written to the gallery;
+/// newer versions do not.
+pub fn may_save() -> bool {
+    may("maySave")
+}
+
+/// Whether the microphone may be used; asks for it the first time.
+pub fn may_record() -> bool {
+    may("mayRecord")
+}
+
+fn may(what: &str) -> bool {
+    with_env(|env, activity| Ok(java!(env, env.call_method(activity, what, "()Z", &[])).z()?)).unwrap_or(true)
+}
+
+/// The key of the text being typed in the system's window.
+static TYPING: Mutex<Option<String>> = Mutex::new(None);
+
+/// Opens the system's window for typing. What is typed comes back from
+/// [`edited_text`] under the same `key`, letter by letter. With `select` the
+/// first letter typed replaces everything.
+pub fn edit_text(key: &str, text: &str, hint: &str, many_lines: bool, select: bool) {
+    *TYPING.lock().unwrap() = Some(key.to_owned());
+    let result = with_env(|env, activity| {
+        let (text, hint) = (env.new_string(text)?, env.new_string(hint)?);
+        let arguments = [JValue::Object(&text), JValue::Object(&hint), JValue::Bool(many_lines as u8), JValue::Bool(select as u8)];
+        java!(env, env.call_method(activity, "editText", "(Ljava/lang/String;Ljava/lang/String;ZZ)V", &arguments));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("editText: {e}");
+    }
+}
+
+/// The text typed since the last call, if any.
+pub fn edited_text(key: &str) -> Option<String> {
+    if TYPING.lock().unwrap().as_deref() != Some(key) {
+        return None;
+    }
+    // Asked first, so that nothing typed at the very end is lost.
+    let open = with_env(|env, activity| Ok(java!(env, env.call_method(activity, "isTyping", "()Z", &[])).z()?)).unwrap_or(false);
+    let text = ask_text("takeTyped");
+    if !open {
+        *TYPING.lock().unwrap() = None;
+    }
+    text
+}
+
+/// Whether the system's window for typing is open for `key`.
+pub fn typing(key: &str) -> bool {
+    TYPING.lock().unwrap().as_deref() == Some(key)
+}
+
+/// The system's picture of an emoji.
+pub fn emoji(what: &str, size: u32) -> Option<Frame> {
+    let pixels = with_env(|env, activity| {
+        let what = env.new_string(what)?;
+        let array = java!(env, env.call_method(activity, "drawEmoji", "(Ljava/lang/String;I)[I", &[JValue::Object(&what), JValue::Int(size as i32)])).l()?;
+        ints(env, array)
+    })
+    .ok()??;
+    (pixels.len() == (size * size) as usize).then(|| Frame { width: size, height: size, data: rgba(&pixels) })
+}
+
+/// Copies an `int[]` out of Java; `None` for null.
+fn ints(env: &mut JNIEnv, array: JObject) -> Result<Option<Vec<i32>>, Fail> {
+    if array.is_null() {
+        return Ok(None);
+    }
+    let array = JIntArray::from(array);
+    let mut out = vec![0; env.get_array_length(&array)? as usize];
+    env.get_int_array_region(&array, 0, &mut out)?;
+    Ok(Some(out))
+}
+
+/// Java's 0xAARRGGBB colours as bytes.
+fn rgba(pixels: &[i32]) -> Vec<u8> {
+    pixels.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8, (p >> 24) as u8]).collect()
+}
+
+fn is_content(path: &Path) -> bool {
+    path.to_str().is_some_and(|p| p.starts_with("content:"))
+}
+
+/// The URI without the name behind its `#`.
+fn address(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    if is_content(path) { text.split('#').next().unwrap_or_default().to_owned() } else { text.into_owned() }
+}
+
+fn open_content(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::fd::FromRawFd;
+    let fd = with_env(|env, activity| {
+        let uri = env.new_string(address(path))?;
+        Ok(java!(env, env.call_method(activity, "openFile", "(Ljava/lang/String;)I", &[JValue::Object(&uri)])).i()?)
+    })
+    .map_err(std::io::Error::other)?;
+    if fd < 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "The file is gone, or access to it ended"));
+    }
+    // Java handed the descriptor over: it is ours to close.
+    Ok(unsafe { std::fs::File::from_raw_fd(fd) })
+}
+
+/// Photos the engine cannot read itself (HEIC, AVIF…), by the system.
+fn decode_photo(path: &Path, max_w: u32, max_h: u32) -> Result<(Frame, (u32, u32)), String> {
+    let data = with_env(|env, activity| {
+        let uri = env.new_string(address(path))?;
+        let arguments = [JValue::Object(&uri), JValue::Int(max_w.min(16_384) as i32), JValue::Int(max_h.min(16_384) as i32)];
+        let array = java!(env, env.call_method(activity, "decodePhoto", "(Ljava/lang/String;II)[I", &arguments)).l()?;
+        ints(env, array)
+    })?;
+    // The photo's size, the picture's size, then its pixels.
+    match data.as_deref() {
+        Some([full_w, full_h, w, h, pixels @ ..]) if pixels.len() as i64 == *w as i64 * *h as i64 => {
+            Ok((Frame { width: *w as u32, height: *h as u32, data: rgba(pixels) }, (*full_w as u32, *full_h as u32)))
+        }
+        _ => Err(format!("{} can't be read", editor_core::media::display_name(path))),
+    }
+}
+
+/// Space at the top and bottom of the window, in points, that is covered by
+/// system bars or the on-screen keyboard.
+pub fn safe_insets(ctx: &egui::Context) -> (f32, f32) {
+    use std::time::{Duration, Instant};
+    static CACHE: Mutex<Option<(Instant, (f32, f32))>> = Mutex::new(None);
+    // The keyboard changes the bottom inset, so look more often while typing.
+    let typing = ctx.egui_wants_keyboard_input();
+    let max_age = Duration::from_millis(if typing { 200 } else { 1000 });
+    let mut cache = CACHE.lock().unwrap();
+    let pixels = match *cache {
+        Some((at, value)) if at.elapsed() < max_age => value,
+        _ => {
+            let value = APP.get().map_or((0.0, 0.0), insets_px);
+            *cache = Some((Instant::now(), value));
+            value
+        }
+    };
+    ctx.request_repaint_after(max_age);
+    let ppp = ctx.pixels_per_point();
+    (pixels.0 / ppp, pixels.1 / ppp)
+}
+
+/// Window insets in pixels: asks the window itself, falls back to the
+/// activity's content rectangle, then to a typical status bar height.
+fn insets_px(app: &AndroidApp) -> (f32, f32) {
+    match window_insets(app) {
+        Ok(Some(insets)) => return insets,
+        Ok(None) => {}
+        Err(e) => log::warn!("window insets: {e}"),
+    }
+    let content = app.content_rect();
+    let height = app.native_window().map_or(0, |w| w.height());
+    if content.bottom > content.top && height > 0 && (content.top > 0 || content.bottom < height) {
+        return (content.top as f32, (height - content.bottom).max(0) as f32);
+    }
+    let density = app.config().density().unwrap_or(160) as f32 / 160.0;
+    (28.0 * density, 0.0)
+}
+
+fn window_insets(app: &AndroidApp) -> Result<Option<(f32, f32)>, jni::errors::Error> {
+    let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
+    let mut env = vm.attach_current_thread()?;
+    let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
+    let result = (|| {
+        let window = env.call_method(&activity, "getWindow", "()Landroid/view/Window;", &[])?.l()?;
+        let decor = env.call_method(&window, "getDecorView", "()Landroid/view/View;", &[])?.l()?;
+        let insets = env.call_method(&decor, "getRootWindowInsets", "()Landroid/view/WindowInsets;", &[])?.l()?;
+        if insets.is_null() {
+            return Ok(None);
+        }
+        let top = env.call_method(&insets, "getSystemWindowInsetTop", "()I", &[])?.i()?;
+        let mut bottom = env.call_method(&insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?;
+        // Android 11+: make room for the on-screen keyboard too.
+        let ime = (|| -> Result<i32, jni::errors::Error> {
+            let kind = env.call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])?.i()?;
+            let area = env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(kind)])?.l()?;
+            env.get_field(&area, "bottom", "I")?.i()
+        })();
+        match ime {
+            Ok(keyboard) => bottom = bottom.max(keyboard),
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
+        }
+        Ok(Some((top.max(0) as f32, bottom.max(0) as f32)))
+    })();
+    if result.is_err() {
+        let _ = env.exception_clear();
+    }
+    result
+}
+
+const FLAG_GRANT_READ_URI_PERMISSION: i32 = 0x0000_0001;
+
+fn put<'a>(env: &mut JNIEnv<'a>, values: &JObject, key: &str, value: JObject<'a>, class: &str) -> Result<(), Fail> {
+    let key = env.new_string(key)?;
+    let sig = format!("(Ljava/lang/String;L{class};)V");
+    java!(env, env.call_method(values, "put", &sig, &[JValue::Object(&key), JValue::Object(&value)]));
+    Ok(())
+}
+
+fn put_str(env: &mut JNIEnv, values: &JObject, key: &str, value: &str) -> Result<(), Fail> {
+    let value = env.new_string(value)?;
+    put(env, values, key, value.into(), "java/lang/String")
+}
+
+fn put_int(env: &mut JNIEnv, values: &JObject, key: &str, value: i32) -> Result<(), Fail> {
+    let boxed = java!(env, env.call_static_method("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;", &[JValue::Int(value)])).l()?;
+    put(env, values, key, boxed, "java/lang/Integer")
+}
+
+fn put_long(env: &mut JNIEnv, values: &JObject, key: &str, value: i64) -> Result<(), Fail> {
+    let boxed = java!(env, env.call_static_method("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;", &[JValue::Long(value)])).l()?;
+    put(env, values, key, boxed, "java/lang/Long")
+}
+
+fn uri<'a>(env: &mut JNIEnv<'a>, text: &str) -> Result<JObject<'a>, Fail> {
+    let text = env.new_string(text)?;
+    Ok(java!(env, env.call_static_method("android/net/Uri", "parse", "(Ljava/lang/String;)Landroid/net/Uri;", &[JValue::Object(&text)])).l()?)
+}
+
+fn intent<'a>(env: &mut JNIEnv<'a>, action: &str) -> Result<JObject<'a>, Fail> {
+    let action = env.new_string(action)?;
+    Ok(java!(env, env.new_object("android/content/Intent", "(Ljava/lang/String;)V", &[JValue::Object(&action)])))
+}
+
+fn folder(to: SaveTo, sound: bool) -> String {
+    match (sound, to) {
+        (true, _) => format!("Music/{}", crate::APP_NAME),
+        (false, SaveTo::CameraRoll) => "DCIM/Camera".to_owned(),
+        (false, SaveTo::Album) => format!("Movies/{}", crate::APP_NAME),
+    }
+}
+
+fn place(to: SaveTo, folder: &str, sound: bool) -> String {
+    match (sound, to) {
+        (true, _) => format!("Music · {} ({folder})", crate::APP_NAME),
+        (false, SaveTo::CameraRoll) => format!("Gallery · Camera ({folder})"),
+        (false, SaveTo::Album) => format!("Gallery · {} album ({folder})", crate::APP_NAME),
+    }
+}
+
+pub fn publish(file: &Path, to: SaveTo, mime: &str) -> Result<Saved, String> {
+    let name = file.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "video.mp4".into());
+    let sound = mime.starts_with("audio/");
+    let folder = folder(to, sound);
+    let result = with_env(|env, activity| {
+        let sdk = env.get_static_field("android/os/Build$VERSION", "SDK_INT", "I")?.i()?;
+        if sdk >= 29 {
+            let uri = insert(env, activity, file, &name, &folder, mime)?;
+            Ok(Saved { name: name.clone(), place: place(to, &folder, sound), target: format!("{mime} {uri}"), shareable: true })
+        } else {
+            let path = copy_and_scan(env, activity, file, &name, &folder, mime)?;
+            Ok(Saved { name: name.clone(), place: place(to, &folder, sound), target: format!("{mime} {path}"), shareable: false })
+        }
+    });
+    let _ = std::fs::remove_file(file);
+    result
+}
+
+/// `target` is the MIME type, a space, then the URI or path.
+fn split_target(target: &str) -> (&str, &str) {
+    target.split_once(' ').unwrap_or(("video/mp4", target))
+}
+
+/// Adds the video to MediaStore (no permission needed for our own
+/// files), copies it in and marks it finished. Returns its content URI.
+fn insert(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str, mime: &str) -> Result<String, Fail> {
+    let resolver = java!(env, env.call_method(activity, "getContentResolver", "()Landroid/content/ContentResolver;", &[])).l()?;
+    let values = java!(env, env.new_object("android/content/ContentValues", "()V", &[]));
+    put_str(env, &values, "_display_name", name)?;
+    put_str(env, &values, "mime_type", mime)?;
+    put_str(env, &values, "relative_path", folder)?;
+    put_int(env, &values, "is_pending", 1)?;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    put_long(env, &values, "datetaken", now)?;
+    let volume = env.new_string("external_primary")?;
+    let class = if mime.starts_with("audio/") { "android/provider/MediaStore$Audio$Media" } else { "android/provider/MediaStore$Video$Media" };
+    let collection = java!(
+        env,
+        env.call_static_method(
+            class,
+            "getContentUri",
+            "(Ljava/lang/String;)Landroid/net/Uri;",
+            &[JValue::Object(&volume)]
+        )
+    )
+    .l()?;
+    let item = java!(
+        env,
+        env.call_method(
+            &resolver,
+            "insert",
+            "(Landroid/net/Uri;Landroid/content/ContentValues;)Landroid/net/Uri;",
+            &[JValue::Object(&collection), JValue::Object(&values)]
+        )
+    )
+    .l()?;
+    if item.is_null() {
+        return Err(Fail::Msg("The gallery did not accept the video".into()));
+    }
+    if let Err(e) = copy_into(env, &resolver, &item, file) {
+        // Do not leave a broken entry behind.
+        let null = JObject::null();
+        let _ = env.call_method(
+            &resolver,
+            "delete",
+            "(Landroid/net/Uri;Ljava/lang/String;[Ljava/lang/String;)I",
+            &[JValue::Object(&item), JValue::Object(&null), JValue::Object(&null)],
+        );
+        let _ = env.exception_clear();
+        return Err(e);
+    }
+    let done = java!(env, env.new_object("android/content/ContentValues", "()V", &[]));
+    put_int(env, &done, "is_pending", 0)?;
+    let null = JObject::null();
+    java!(
+        env,
+        env.call_method(
+            &resolver,
+            "update",
+            "(Landroid/net/Uri;Landroid/content/ContentValues;Ljava/lang/String;[Ljava/lang/String;)I",
+            &[JValue::Object(&item), JValue::Object(&done), JValue::Object(&null), JValue::Object(&null)]
+        )
+    );
+    let text = java!(env, env.call_method(&item, "toString", "()Ljava/lang/String;", &[])).l()?;
+    Ok(env.get_string(&JString::from(text))?.into())
+}
+
+fn copy_into(env: &mut JNIEnv, resolver: &JObject, item: &JObject, file: &Path) -> Result<(), Fail> {
+    use std::os::fd::FromRawFd;
+    let mode = env.new_string("w")?;
+    let pfd = java!(
+        env,
+        env.call_method(
+            resolver,
+            "openFileDescriptor",
+            "(Landroid/net/Uri;Ljava/lang/String;)Landroid/os/ParcelFileDescriptor;",
+            &[JValue::Object(item), JValue::Object(&mode)]
+        )
+    )
+    .l()?;
+    if pfd.is_null() {
+        return Err(Fail::Msg("Could not write into the gallery".into()));
+    }
+    let fd = java!(env, env.call_method(&pfd, "getFd", "()I", &[])).i()?;
+    let copied = (|| -> std::io::Result<u64> {
+        // The descriptor stays owned by the ParcelFileDescriptor.
+        let mut out = std::mem::ManuallyDrop::new(unsafe { std::fs::File::from_raw_fd(fd) });
+        let mut src = std::fs::File::open(file)?;
+        let n = std::io::copy(&mut src, &mut *out)?;
+        let _ = out.sync_all();
+        Ok(n)
+    })();
+    java!(env, env.call_method(&pfd, "close", "()V", &[]));
+    copied.map(|_| ()).map_err(|e| Fail::Msg(format!("Could not save the video: {e}")))
+}
+
+/// Android 9: copy into the shared folder and ask the media scanner to
+/// add it to the gallery.
+fn copy_and_scan(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, folder: &str, mime: &str) -> Result<String, Fail> {
+    let dir = Path::new("/storage/emulated/0").join(folder);
+    let dest = dir.join(name);
+    std::fs::create_dir_all(&dir)
+        .and_then(|_| std::fs::copy(file, &dest))
+        .map_err(|e| Fail::Msg(format!("Could not save to {}: {e}", dir.display())))?;
+    let path = env.new_string(dest.to_string_lossy())?;
+    let paths = env.new_object_array(1, "java/lang/String", &path)?;
+    let mime = env.new_string(mime)?;
+    let mimes = env.new_object_array(1, "java/lang/String", &mime)?;
+    let null = JObject::null();
+    java!(
+        env,
+        env.call_static_method(
+            "android/media/MediaScannerConnection",
+            "scanFile",
+            "(Landroid/content/Context;[Ljava/lang/String;[Ljava/lang/String;Landroid/media/MediaScannerConnection$OnScanCompletedListener;)V",
+            &[JValue::Object(activity), JValue::Object(&paths), JValue::Object(&mimes), JValue::Object(&null)]
+        )
+    );
+    Ok(dest.to_string_lossy().into_owned())
+}
+
+/// Opens a published video in the phone's player / gallery.
+pub fn open(target: &str) -> Result<(), String> {
+    let (mime, target) = split_target(target);
+    with_env(|env, activity| {
+        let view = intent(env, "android.intent.action.VIEW")?;
+        let item = uri(env, target)?;
+        let mime = env.new_string(mime)?;
+        java!(
+            env,
+            env.call_method(
+                &view,
+                "setDataAndType",
+                "(Landroid/net/Uri;Ljava/lang/String;)Landroid/content/Intent;",
+                &[JValue::Object(&item), JValue::Object(&mime)]
+            )
+        );
+        java!(env, env.call_method(&view, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAG_GRANT_READ_URI_PERMISSION)]));
+        java!(env, env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&view)]));
+        Ok(())
+    })
+}
+
+/// Offers a published video to other apps (messengers, social apps...).
+pub fn share(target: &str) -> Result<(), String> {
+    let (mime, target) = split_target(target);
+    with_env(|env, activity| {
+        let send = intent(env, "android.intent.action.SEND")?;
+        let mime = env.new_string(mime)?;
+        java!(env, env.call_method(&send, "setType", "(Ljava/lang/String;)Landroid/content/Intent;", &[JValue::Object(&mime)]));
+        let item = uri(env, target)?;
+        let key = env.new_string("android.intent.extra.STREAM")?;
+        java!(
+            env,
+            env.call_method(
+                &send,
+                "putExtra",
+                "(Ljava/lang/String;Landroid/os/Parcelable;)Landroid/content/Intent;",
+                &[JValue::Object(&key), JValue::Object(&item)]
+            )
+        );
+        java!(env, env.call_method(&send, "addFlags", "(I)Landroid/content/Intent;", &[JValue::Int(FLAG_GRANT_READ_URI_PERMISSION)]));
+        let null = JObject::null();
+        let chooser = java!(
+            env,
+            env.call_static_method(
+                "android/content/Intent",
+                "createChooser",
+                "(Landroid/content/Intent;Ljava/lang/CharSequence;)Landroid/content/Intent;",
+                &[JValue::Object(&send), JValue::Object(&null)]
+            )
+        )
+        .l()?;
+        java!(env, env.call_method(activity, "startActivity", "(Landroid/content/Intent;)V", &[JValue::Object(&chooser)]));
+        Ok(())
+    })
+}
+
+/// The gallery shows where it is; opening it there is the closest thing
+/// to "show in folder" on a phone.
+pub fn reveal(target: &str) -> Result<(), String> {
+    open(target)
+}

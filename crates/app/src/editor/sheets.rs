@@ -33,6 +33,8 @@ pub(crate) enum Sheet {
     Animate,
     Crop,
     Stickers,
+    /// Speaking over the video.
+    Record,
 }
 
 impl Sheet {
@@ -58,6 +60,7 @@ impl Sheet {
             Sheet::Animate => "Animate",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
+            Sheet::Record => "Voice-over",
         }
     }
 }
@@ -409,6 +412,7 @@ impl Editor {
         match (self.sheet, self.selection) {
             (Sheet::Settings, _) => self.settings_ui(ui),
             (Sheet::Stickers, _) => self.stickers_ui(ui),
+            (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {
                     ui.colored_label(DIM, "Boxes, circles and arrows to point things out, or banners behind text");

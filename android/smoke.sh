@@ -1,0 +1,160 @@
+#!/bin/bash
+# Uses the app on a connected phone or emulator like a person would: picks a
+# video with the system's picker, adds text, records a voice, exports, and
+# checks the exported file. CI runs it on an emulator.
+#
+#   android/smoke.sh path/to/app.apk [folder for the pictures]
+#
+# Needs adb and ffmpeg. It puts two files named "smoke-…" into the camera
+# folder of the device.
+set -euo pipefail
+apk=$1
+out=${2:-smoke}
+id=$(sed -n 's/^applicationId=//p' "$(dirname "$0")/gradle.properties")
+mkdir -p "$out"
+
+density=$(adb shell wm density | grep -o '[0-9]*' | tail -1)
+read -r W H < <(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr x ' ')
+px() { echo $(($1 * density / 160)); }
+# Taps at a place given in dp. A negative place counts from the far edge.
+tap() {
+  local x y
+  x=$(px "$1") y=$(px "$2")
+  ((x < 0)) && x=$((W + x))
+  ((y < 0)) && y=$((H + y))
+  adb shell input tap "$x" "$y"
+  sleep "${3:-1.5}"
+}
+shot() { adb exec-out screencap -p > "$out/$1.png"; echo "picture: $1"; }
+fail() {
+  echo "FAILED: $1"
+  shot failed || true
+  adb logcat -d -t 400 > "$out/logcat.txt" || true
+  grep -iE "panick|fatal|AndroidRuntime|RustStdout|editor_app|videoeditor" "$out/logcat.txt" | tail -60 || true
+  exit 1
+}
+alive() { adb shell pidof "$id" > /dev/null || fail "the app is gone after: $1"; }
+# Waits for something of the system's own screens and taps it. Takes a regular
+# expression for its text or description.
+find_node() {
+  adb shell uiautomator dump /sdcard/smoke-ui.xml > /dev/null 2>&1 || return 1
+  adb shell cat /sdcard/smoke-ui.xml | tr '>' '\n' > "$out/ui.txt"
+  python3 - "$out/ui.txt" "$1" <<'P'
+import re, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    words = re.findall(r'(?:text|content-desc|resource-id)="([^"]*)"', line)
+    b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', line)
+    if b and any(re.search(sys.argv[2], w) for w in words):
+        x1, y1, x2, y2 = map(int, b.groups())
+        if x2 > x1 and y2 > y1:
+            print((x1 + x2) // 2, (y1 + y2) // 2)
+            sys.exit(0)
+sys.exit(1)
+P
+}
+tap_node() {
+  local at
+  for _ in $(seq "${2:-10}"); do
+    if at=$(find_node "$1"); then
+      # shellcheck disable=SC2086
+      adb shell input tap $at
+      sleep 1.5
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
+# A video with sound, upright like phones film, and a photo.
+ffmpeg -y -v error -f lavfi -i testsrc2=size=720x1280:rate=30:duration=6 -f lavfi -i "sine=frequency=440:duration=6" \
+  -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$out/smoke-video.mp4"
+ffmpeg -y -v error -f lavfi -i testsrc=size=1200x900 -frames:v 1 "$out/smoke-photo.jpg"
+adb shell mkdir -p /sdcard/DCIM/Camera
+adb push "$out/smoke-photo.jpg" "$out/smoke-video.mp4" /sdcard/DCIM/Camera/ > /dev/null
+adb shell content call --uri content://media --method scan_volume --arg external_primary > /dev/null 2>&1 ||
+  for f in smoke-photo.jpg smoke-video.mp4; do
+    adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/DCIM/Camera/$f" > /dev/null
+  done
+
+adb uninstall "$id" > /dev/null 2>&1 || true
+adb install "$apk" > /dev/null
+adb logcat -c
+adb shell am start -W -n "$id/videoeditor.app.MainActivity" | grep -E "Status|TotalTime"
+sleep 5
+alive "starting"
+shot 1-home
+
+echo "--- picking a video"
+tap 206 150 4
+shot 2-picker
+tap_node "^(Video taken|smoke-video)|, [Vv]ideo|Video,|icon_thumbnail" || fail "the picker shows no video"
+shot 3-picked
+tap_node "^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$" 4 || true
+sleep 4
+alive "picking"
+shot 4-editor
+
+echo "--- playing"
+tap 206 -235 2
+shot 5-playing
+tap 206 -235
+
+echo "--- text"
+tap 262 -66 3
+shot 6-typing
+adb shell input text "Hello%sphone"
+sleep 1
+shot 7-typed
+tap_node "^Done$" 5 || fail "no field for typing"
+alive "typing"
+shot 8-text
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+
+echo "--- voice"
+tap 187 -66 2
+shot 9-voice
+tap 206 -200 2
+if tap_node "(?i)^(while using the app|allow)$" 3; then
+  tap 206 -200 1
+fi
+sleep 2
+shot 10-recording
+tap 206 -200 2
+alive "recording"
+shot 11-voice-added
+
+echo "--- exporting"
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+before=$(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort)
+tap -47 63 3
+shot 12-export
+tap 206 -78 3
+if tap_node "(?i)^allow$" 2; then
+  tap 206 -78 3
+fi
+shot 13-exporting
+made=""
+for _ in $(seq 60); do
+  made=$(comm -13 <(echo "$before") <(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort) | grep '\.mp4$' | head -1 || true)
+  [ -n "$made" ] && break
+  adb shell pidof "$id" > /dev/null || fail "the app is gone while exporting"
+  sleep 2
+done
+[ -n "$made" ] || fail "no exported video appeared"
+sleep 3
+shot 14-exported
+adb pull "/sdcard/DCIM/Camera/$made" "$out/exported.mp4" > /dev/null
+ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate:format=duration -of compact "$out/exported.mp4"
+seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/exported.mp4")
+python3 -c "import sys; sys.exit(not 5.5 < float('$seconds') < 6.6)" || fail "the export is $seconds s long, not 6"
+ffmpeg -y -v error -ss 2 -i "$out/exported.mp4" -frames:v 1 "$out/15-frame.png"
+adb logcat -d > "$out/logcat.txt"
+if grep -E "panicked|FATAL EXCEPTION|Fatal signal" "$out/logcat.txt"; then
+  fail "the log has a crash in it"
+fi
+echo "All good."

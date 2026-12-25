@@ -80,8 +80,8 @@ struct Extractor {
 
 impl Extractor {
     fn open(path: &Path) -> Result<Self> {
-        let unreadable = || format!("{} is not a readable media file", path.display());
-        let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let unreadable = || format!("{} is not a readable media file", editor_core::media::display_name(path));
+        let file = editor_core::media::open_file(path).map_err(|e| format!("{}: {e}", editor_core::media::display_name(path)))?;
         let len = file.metadata().map_err(|_| unreadable())?.len();
         let ptr = unsafe { ffi::AMediaExtractor_new() };
         let ex = Extractor { ptr, _file: file };
@@ -184,7 +184,7 @@ impl Decoder {
     fn open(path: &Path, prefix: &str, start_us: i64, seek: ffi::SeekMode, tweak: impl FnOnce(&Format)) -> Result<(Self, Format)> {
         let ex = Extractor::open(path)?;
         let (index, format, mime) =
-            ex.track(prefix).ok_or_else(|| format!("{} has no {} track", path.display(), prefix.trim_end_matches('/')))?;
+            ex.track(prefix).ok_or_else(|| format!("{} has no {} track", editor_core::media::display_name(path), prefix.trim_end_matches('/')))?;
         let first_us = unsafe {
             ffi::AMediaExtractor_selectTrack(ex.ptr, index);
             ffi::AMediaExtractor_seekTo(ex.ptr, start_us.max(0), seek);
@@ -692,7 +692,7 @@ impl AndroidBackend {
             info.duration = info.duration.max(duration(&f));
         }
         if !info.has_video && !info.has_audio {
-            return Err(format!("{} is not a readable media file", path.display()));
+            return Err(format!("{} is not a readable media file", editor_core::media::display_name(path)));
         }
         Ok(info)
     }
@@ -712,7 +712,7 @@ impl AndroidBackend {
     ) -> Result<AndroidVideo> {
         let info = self.probe(path)?;
         if !info.has_video {
-            return Err(format!("{} has no video", path.display()));
+            return Err(format!("{} has no video", editor_core::media::display_name(path)));
         }
         // Ask for a standard YUV layout rather than a vendor specific one.
         let (dec, format) = Decoder::open(path, "video/", start_us, seek, |f| f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE))?;
@@ -758,7 +758,7 @@ impl MediaBackend for AndroidBackend {
         // The key frame closest to `time`: one frame to decode, not dozens.
         let seek = ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_CLOSEST_SYNC;
         let mut reader = self.video_reader(path, (time.max(0.0) * 1e6) as i64, seek, 1e6, max_w, max_h, true)?;
-        reader.next_frame().ok_or_else(|| format!("{}: no picture", path.display()))
+        reader.next_frame().ok_or_else(|| format!("{}: no picture", editor_core::media::display_name(path)))
     }
 
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>> {

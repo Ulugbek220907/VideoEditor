@@ -90,6 +90,11 @@ impl Editor {
     }
 
     fn start_export(&mut self, ctx: &egui::Context, shared: &Shared, form: Form) {
+        if !platform::may_save() {
+            self.export = ExportState::Form(Box::new(form));
+            self.say(ctx, "Allow saving to the gallery, then tap Export again");
+            return;
+        }
         // Remember the choices for next time.
         let e = &mut self.prefs.export;
         e.kind = form.kind;
@@ -136,7 +141,6 @@ impl Editor {
             ctx.request_repaint();
         });
         self.export = ExportState::Running { progress, cancel, done, sound: matches!(kind, ExportKind::Sound(_)), since: Instant::now() };
-        platform::keep_awake(true);
     }
 
     /// Whether the phone's export page covers the editor.
@@ -148,7 +152,6 @@ impl Editor {
     fn poll_export(&mut self, ctx: &egui::Context) {
         let ExportState::Running { done, .. } = &self.export else { return };
         if let Ok(result) = done.try_recv() {
-            platform::keep_awake(false);
             platform::haptic();
             self.export = match result {
                 Err(e) if e == CANCELLED => ExportState::Idle,
@@ -485,7 +488,11 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
                 }
             }
         };
-        ui.add(egui::TextEdit::singleline(&mut form.name).desired_width(ui.available_width() - 50.0).hint_text("Video name"));
+        let width = ui.available_width() - 50.0;
+        ui.scope(|ui| {
+            ui.set_max_width(width);
+            widgets::text_input(ui, "export-name", &mut form.name, "Video name", false, false);
+        });
         ui.colored_label(DIM, ext);
     });
     ui.add_space(4.0);

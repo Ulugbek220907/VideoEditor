@@ -1042,6 +1042,11 @@ impl Editor {
             self.desk_paint_target(&rows, ctx, v, item, at, start);
         }
 
+        if let Some(from) = self.recording_from() {
+            let strip = Rect::from_min_max(pos2(v.x(from), v.rows_rect.top()), pos2(v.x(self.time), v.rows_rect.bottom()));
+            crate::editor::voice::paint_recording(&rows, strip);
+        }
+
         // Snap guide, end of the project and the playhead.
         if let Some(t) = self.tl.guide {
             let x = v.x(t);

@@ -8,6 +8,7 @@ mod looks;
 mod platform;
 mod player;
 mod prefs;
+mod record;
 mod sound;
 mod thumbs;
 mod timeline;
@@ -102,6 +103,7 @@ impl eframe::App for EditorApp {
                         if editor.unused() {
                             let _ = std::fs::remove_file(editor.file());
                         }
+                        platform::keep_awake(false);
                         self.screen = Screen::Home(home::Home::new(&self.shared));
                     }
                 }

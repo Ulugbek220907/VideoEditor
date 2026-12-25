@@ -34,6 +34,7 @@ impl Editor {
         Panel::bottom("transport").frame(bar(BG, 8, 0)).show_separator_line(false).show(ui, |ui| {
             ui.add_enabled_ui(!empty, |ui| self.phone_transport(ui));
         });
+        self.picture_bottom = ui.available_rect_before_wrap().bottom();
         let ask = egui::CentralPanel::default().frame(bar(BG, 8, 0)).show(ui, |ui| self.preview_ui(ui)).inner;
         (action, ask)
     }

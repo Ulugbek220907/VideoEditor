@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Also APP_NAME in crates/app/src/lib.rs. -->
+    <string name="app_name">Video Editor</string>
+    <string name="done">Done</string>
+</resources>

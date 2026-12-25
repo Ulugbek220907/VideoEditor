@@ -487,6 +487,10 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
                 resp.mark_changed();
             }
         }
+        if crate::platform::typing(key) {
+            // Shows what is typed as it is typed.
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(50));
+        }
         return resp;
     }
     let id = egui::Id::NULL.with(("text-input", key));
@@ -595,8 +599,6 @@ pub enum Icon {
     AlignRight,
     /// A frame with overlapping corners.
     Crop,
-    /// An arrow running backwards.
-    Reverse,
     Mic,
     /// A smiling face.
     Smile,
@@ -914,11 +916,6 @@ impl Icon {
             Icon::Crop => {
                 p.add(egui::Shape::line(vec![v(-5.0, -10.0), v(-5.0, 5.0), v(10.0, 5.0)], s));
                 p.add(egui::Shape::line(vec![v(-10.0, -5.0), v(5.0, -5.0), v(5.0, 10.0)], s));
-            }
-            Icon::Reverse => {
-                for x in [-1.0, 8.0] {
-                    p.add(egui::Shape::convex_polygon(vec![v(x, -7.0), v(x, 7.0), v(x - 8.5, 0.0)], color, Stroke::NONE));
-                }
             }
             Icon::Mic => {
                 p.rect_filled(egui::Rect::from_min_max(v(-3.5, -9.5), v(3.5, 2.0)), 3.5 * k, color);

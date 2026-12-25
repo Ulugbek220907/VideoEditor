@@ -12,9 +12,11 @@ inspector for wide ones).
 ## What it does
 
 - **Project format** chosen up front and changeable later:
-  - orientation **9:16** or **16:9**
-  - resolution **1K** (1080p), **2K** (1440p) or **4K** (2160p)
-- **Media picker**: a gallery grid ("Recent" gathers videos and photos from
+  - shape **9:16**, **16:9**, **1:1**, **4:5** or **3:4** and more; on phones a
+    new video takes the shape of the first clip put in
+  - resolution **1080p**, **2K** (1440p) or **4K** (2160p)
+- **Media picker**: on Android the system's own photo picker, so the app needs
+  no access to the gallery. On computers a gallery grid ("Recent" gathers videos and photos from
   the usual folders, newest first; or browse folders), filter by videos /
   photos, video lengths on the thumbnails. Tap to select several: each gets a
   numbered tick in the order it will be added, and a place in a tray at the
@@ -40,6 +42,11 @@ inspector for wide ones).
   edges to trim; click or drag the ruler to move the playhead; the wheel
   scrolls, Ctrl + wheel zooms, "Fit to view" shows everything, and a right
   click opens the item's menu. Drag the timeline's top edge to resize it.
+- **Phone layout**: everything in reach of one thumb. The picture on top, the
+  timeline under it, and one row of tools at the bottom that changes with what
+  is selected; a tool's settings take the place of the tools. Trim start / end
+  to the playhead, freeze, replace, copy to a layer, full screen preview. Back
+  closes the innermost open thing first
 - **Phone timeline**: the playhead stays in the middle and the clips scroll
   under it. Press and hold any clip to pick it up and drag it to a new place
   (clips shrink to tiles while you do, and the timeline scrolls when you drag
@@ -93,9 +100,15 @@ inspector for wide ones).
 - **Masks**: show a clip only inside a circle, box, rounded box, heart, star,
   one side of a line (split screens) or a band, with soft edges and invert.
   Drag the mask on the preview to place it
-- **Transitions** between clips: fade, dip to black, slide, wipe. Tap the
+- **Crop** by hand or to a shape, and **freeze** the picture under the playhead
+- **Animations** for clips, texts, shapes and stickers coming in and going out
+- **Stickers and emoji**, resized, turned and animated like texts
+- **Transitions** between clips. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
-- **Text**: type, drag it on the preview, size, colour, background box, timing
+- **Text**: ready-made styles, fonts, colour, outline, shadow, background box,
+  spacing, timing; drag it on the preview
+- **Voice-over**: record your voice while the video plays, lined up with the
+  picture. The video's sound can be heard meanwhile (use earphones)
 - **Audio**: clip volume / mute, split, speed (0.25x to 4x). Sounds keep the
   rows you put them on: drag one in time or onto another sound row (on a
   computer), or below the last row for a new one; a sound dropped where its
@@ -122,7 +135,7 @@ inspector for wide ones).
 
 | Setting | 16:9 | 9:16 |
 | --- | --- | --- |
-| 1K | 1920 × 1080 | 1080 × 1920 |
+| 1080p | 1920 × 1080 | 1080 × 1920 |
 | 2K | 2560 × 1440 | 1440 × 2560 |
 | 4K | 3840 × 2160 | 2160 × 3840 |
 
@@ -185,31 +198,39 @@ cargo run --release -p editor-media --example make_project -- \
 
 ## Build the Android app
 
-Needs the Android SDK (platform 34, build-tools) and NDK, plus:
+Needs Rust, Java 17 or newer and the Android SDK with an NDK (Android Studio
+installs both; the versions are in `android/app/build.gradle`), plus:
 
 ```sh
-rustup target add aarch64-linux-android
-cargo install cargo-apk
-
-export ANDROID_HOME=/path/to/android-sdk
-export ANDROID_NDK_ROOT=$ANDROID_HOME/ndk/<version>
-# release builds must be signed; any keystore works for testing
-export CARGO_APK_RELEASE_KEYSTORE=/path/to/your.keystore
-export CARGO_APK_RELEASE_KEYSTORE_PASSWORD=...
-
-cd crates/app
-cargo apk build --release --lib      # -> target/release/apk/video-editor.apk
-cargo apk run --release --lib        # build, install and start on a connected phone
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
 ```
 
-Requires Android 9 (API 28) or newer, arm64. Exports are added to the
-gallery through MediaStore: `DCIM/Camera` (the camera roll) by default, or
-`Movies/Video Editor`, chosen in the export dialog; sound-only exports go to
-`Music/Video Editor`. CI builds the APK on every
-push (see the workflow's artifacts).
+```sh
+cd android
+./gradlew installRelease     # build and install on a connected phone
+./gradlew bundleRelease      # the bundle for Google Play
+```
 
-The app name (`APP_NAME` in `crates/app/src/lib.rs`) and the Android package id
-(`com.example.videoeditor` in `crates/app/Cargo.toml`) are placeholders.
+`-Pabis=arm64-v8a` builds only for 64 bit phones, which is quicker. Android
+Studio opens the `android` folder too.
+
+Without a key of your own the builds are signed with Android's debug key: fine
+for trying out, refused by Google Play. `packaging/play/README.md` explains the
+key, the store page and everything else about publishing.
+
+- Android 9 (API 28) or newer; targets API 36; 64 and 32 bit; 16 KB pages.
+- **Permissions**: the microphone, asked for when a voice is first recorded,
+  and on Android 9 only, saving to the gallery. No internet access.
+- What needs Java (picker, keyboard, decoding HEIC) is in
+  `android/app/src/main/java/…/MainActivity.java`; the Rust side of it is
+  `crates/app/src/platform/android.rs`.
+- Exports go to the gallery through MediaStore: `DCIM/Camera` (the camera
+  roll) by default, or `Movies/Video Editor`; sound-only exports go to
+  `Music/Video Editor`.
+
+CI builds the app on every push, checks the package, and uses it on emulators
+with Android 10 and 15 (`android/smoke.sh`: pick a video, add text, record a
+voice, export, check the file).
 
 ## Tests
 
@@ -227,11 +248,10 @@ export every resolution / orientation combination, then check the result.
 - Speed changes shift the pitch of the clip's sound.
 - Voice effects, echo and reverb are simple built-in effects, not studio
   quality processing.
-- The Android media backend compiles and packages, but has not been run on a
-  device yet. Expect device-specific codec issues to shake out there first
-  (4K encoding in particular depends on the phone).
-- On Android media is picked with the app's own gallery-style picker (it
-  reads the shared folders directly), not the system photo picker.
+- On Android, 4K editing and encoding depend on the phone.
+- Clips cannot be played backwards yet, and there are no automatic captions.
+- Android's file apps may lend a file only for a while. If a clip can no longer
+  be opened, use *Replace*.
 - Background removal is colour based (green screen, plain backgrounds). It
   does not cut a person out of an arbitrary scene; that needs a
   segmentation model and is a possible next step.
@@ -239,4 +259,9 @@ export every resolution / orientation combination, then check the result.
 ## Font
 
 Text overlays use DejaVu Sans Bold, bundled in `crates/core/assets` under its
-own licence (`DejaVu-LICENSE.txt`).
+own licence (`DejaVu-LICENSE.txt`). The other fonts are under the SIL Open Font
+License (`crates/core/assets/fonts/OFL.txt`).
+
+## Privacy
+
+Nothing is collected or sent anywhere: see [PRIVACY.md](PRIVACY.md).

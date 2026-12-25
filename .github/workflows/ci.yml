@@ -20,36 +20,58 @@ jobs:
         run: cargo build --release -p editor-app
 
   android:
-    name: Android APK
+    name: Android app
     runs-on: ubuntu-latest
     permissions:
       contents: write
+    env:
+      # Set these secrets to sign with your own key (see README); without
+      # them the app is signed with a throwaway key.
+      KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-linux-android
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
       - uses: Swatinem/rust-cache@v2
-      - name: Install cargo-apk
-        run: cargo install cargo-apk --locked
-      - name: Create a throwaway signing key
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Signing key
+        if: env.KEYSTORE_BASE64 != ''
         run: |
-          keytool -genkeypair -keystore "$RUNNER_TEMP/ci.keystore" -storepass android -keypass android \
-            -alias androiddebugkey -keyalg RSA -keysize 2048 -validity 10000 \
-            -dname "CN=Android Debug,O=Android,C=US"
-      - name: Build APK
-        working-directory: crates/app
-        env:
-          ANDROID_NDK_ROOT: ${{ env.ANDROID_NDK_LATEST_HOME }}
-          CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/ci.keystore
-          CARGO_APK_RELEASE_KEYSTORE_PASSWORD: android
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/play.jks"
+          echo "ANDROID_KEYSTORE=$RUNNER_TEMP/play.jks" >> "$GITHUB_ENV"
+      - name: Build
+        working-directory: android
+        run: ./gradlew --no-daemon --console=plain bundleRelease assembleRelease lintRelease
+      - name: Collect
         run: |
-          export ANDROID_NDK_ROOT="${ANDROID_NDK_ROOT:-$ANDROID_NDK_LATEST_HOME}"
-          cargo apk build --release --lib
+          mkdir dist
+          cp android/app/build/outputs/apk/release/app-release.apk dist/video-editor.apk
+          cp android/app/build/outputs/bundle/release/app-release.aab dist/video-editor.aab
+          ls -l dist
+      # Google Play refuses apps whose libraries cannot use 16 KB pages.
+      - name: Check the package
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/3[5-9]* | sort -V | tail -1)
+          "$tools/zipalign" -c -P 16 -v 4 dist/video-editor.apk | grep -E "\.so|Verif"
+          "$tools/aapt2" dump badging dist/video-editor.apk | grep -E "^package|dkVersion|uses-permission|native-code|application-label:"
+          mkdir lib && (cd lib && unzip -q ../dist/video-editor.apk 'lib/*')
+          for so in $(find lib -name '*.so'); do
+            pages=$(readelf -lW "$so" | awk '$1 == "LOAD" { print $NF }' | sort -u | tr '\n' ' ')
+            echo "$so: $pages"
+            case "$pages" in "0x4000 " | "0x10000 ") ;; *) exit 1 ;; esac
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: video-editor-apk
-          path: target/release/apk/video-editor.apk
+          name: video-editor-android
+          path: dist
           if-no-files-found: error
 
       # Publish the APK as a downloadable release so it can be installed
@@ -68,8 +90,45 @@ jobs:
 
             - **Android**: download `video-editor.apk` below and open it on your phone to install.
             - **Windows**: download `video-editor-windows.zip`, extract it and run `Video Editor.exe` (FFmpeg is included). If Windows says it protected your PC, choose *More info* → *Run anyway*.
-          files: target/release/apk/video-editor.apk
+          files: dist/video-editor.apk
           fail_on_unmatched_files: true
+
+  phone:
+    name: Use it on Android ${{ matrix.api }}
+    needs: android
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 35]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: video-editor-android
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Pick, edit, record and export
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ matrix.api }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: android/smoke.sh video-editor.apk smoke
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-${{ matrix.api }}-pictures
+          path: smoke
+          if-no-files-found: ignore
 
   windows:
     name: Windows app

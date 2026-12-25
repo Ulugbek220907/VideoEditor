@@ -22,6 +22,7 @@ mod sheets;
 mod stickers;
 mod text_ui;
 mod tools;
+pub(crate) mod voice;
 #[cfg(test)]
 mod layout_tests;
 
@@ -32,6 +33,7 @@ pub(crate) use sheets::{format_tile, paint_shape_icon, Sheet};
 pub(crate) use stickers::{emoji_picture, is_sticker, paint_sticker};
 
 use crate::browser::{Browser, BrowserEvent, Pick};
+use crate::platform;
 use crate::looks::{Looks, Previews};
 use crate::player::Player;
 use crate::prefs::Prefs;
@@ -142,6 +144,8 @@ pub struct Editor {
     preview_error: Option<String>,
     pub(crate) thumbs: Thumbs,
     browser: Option<Browser>,
+    /// What the system's picker was opened for, until it answers.
+    awaiting: Option<Pick>,
     /// Where the next picked clip goes, so several picks keep their order.
     insert_at: Option<usize>,
     export: ExportState,
@@ -185,13 +189,20 @@ pub struct Editor {
     /// Playing just a part, to show an animation: where it ends and where
     /// the playhead goes back to.
     stop_at: Option<(f64, f64)>,
+    /// Bottom of the room for the picture on phones: messages show there,
+    /// where they cover neither the timeline nor the tools.
+    picture_bottom: f32,
+    /// The voice being recorded.
+    voice: Option<voice::Voice>,
+    /// The screen is kept on.
+    awake: bool,
     /// Only the picture, as big as the screen (phones).
     fullscreen: bool,
     sticker_tab: usize,
 }
 
 impl Editor {
-    pub fn open(path: &Path, backend: Arc<dyn MediaBackend>, ctx: &egui::Context, dirs: &crate::platform::Dirs) -> Result<Self, String> {
+    pub fn open(path: &Path, backend: Arc<dyn MediaBackend>, ctx: &egui::Context, dirs: &platform::Dirs) -> Result<Self, String> {
         let prefs_path = dirs.prefs_file();
         let json = std::fs::read_to_string(path).map_err(|e| format!("Could not open the project: {e}"))?;
         let project = Project::from_json(&json).map_err(|e| format!("The project file is damaged: {e}"))?;
@@ -233,6 +244,7 @@ impl Editor {
             preview_error: None,
             thumbs: Thumbs::new(backend.clone(), ctx.clone()),
             browser: None,
+            awaiting: None,
             insert_at: None,
             export: ExportState::Idle,
             toast: None,
@@ -258,6 +270,9 @@ impl Editor {
             adjust_open: 0,
             transitions: Default::default(),
             stop_at: None,
+            picture_bottom: 0.0,
+            voice: None,
+            awake: false,
             fullscreen: false,
             sticker_tab: 0,
             backend,
@@ -347,6 +362,12 @@ impl Editor {
     /// Per-frame housekeeping: playback clock, undo history, autosave and
     /// preview requests.
     fn tick(&mut self, ctx: &egui::Context) {
+        self.voice_tick(ctx);
+        let busy = self.playing || self.voice.is_some() || matches!(self.export, ExportState::Running { .. });
+        if busy != self.awake {
+            self.awake = busy;
+            platform::keep_awake(busy);
+        }
         let duration = self.project.duration();
         if self.playing {
             // The sound starts again from the playhead when playback starts,
@@ -355,13 +376,14 @@ impl Editor {
             let now = ctx.input(|i| i.time);
             let moved = (self.time - self.play_clock).abs() > 1e-6;
             let changed = self.sound_for.as_ref().is_some_and(|p| !Arc::ptr_eq(p, &self.snapshot));
-            if self.sound_for.is_none() || moved || (changed && now - self.sound_started > 0.3) {
+            let own_clock = self.voice_clock();
+            if own_clock.is_none() && (self.sound_for.is_none() || moved || (changed && now - self.sound_started > 0.3)) {
                 self.sound.play(self.snapshot.clone(), self.time);
                 self.sound_for = Some(self.snapshot.clone());
                 self.sound_started = now;
             }
             // The sound keeps the time; without a sound device, the clock.
-            self.time = match self.sound.position() {
+            self.time = match own_clock.or_else(|| self.sound.position()) {
                 Some(t) => t,
                 None => self.time + ctx.input(|i| i.stable_dt).min(0.1) as f64,
             };
@@ -948,6 +970,26 @@ impl Editor {
             self.add_files(&ctx, files);
         }
 
+        if let Some(pick) = self.awaiting {
+            match platform::picked() {
+                None => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+                Some(answer) => {
+                    self.awaiting = None;
+                    match answer {
+                        Ok(paths) if !paths.is_empty() => self.add_picked(&ctx, paths, pick),
+                        Ok(_) => {
+                            self.replacing = None;
+                            self.want_back |= self.unused();
+                        }
+                        Err(e) => {
+                            self.replacing = None;
+                            self.say(&ctx, e);
+                        }
+                    }
+                }
+            }
+        }
+
         if let Some(mut browser) = self.browser.take() {
             let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
             match event {
@@ -1134,7 +1176,14 @@ impl Editor {
         self.playing = false;
         // New clips go after the one under the playhead.
         self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
-        self.browser = Some(Browser::new(pick, shared));
+        if platform::OWN_PICKER {
+            platform::pick(pick == Pick::Audio, self.replacing.is_none());
+            self.awaiting = Some(pick);
+        } else {
+            let mut browser = Browser::new(pick, shared);
+            browser.single = self.replacing.is_some();
+            self.browser = Some(browser);
+        }
     }
 
     /// Adds a shape at the playhead and opens its settings.
@@ -1206,8 +1255,15 @@ impl Editor {
             self.toast = None;
             return;
         }
-        // Under the picture on phones, never over it.
-        let (anchor, offset) = if self.wide { (Align2::CENTER_TOP, 64.0) } else { (Align2::CENTER_BOTTOM, -84.0 - crate::platform::safe_insets(ctx).1) };
+        // On phones over the lower edge of the picture, so that the timeline
+        // and the tools, which it is often about, stay in sight.
+        let (anchor, offset) = if self.wide {
+            (Align2::CENTER_TOP, 64.0)
+        } else if self.exporting() || self.fullscreen || self.picture_bottom <= 0.0 {
+            (Align2::CENTER_BOTTOM, -84.0 - platform::safe_insets(ctx).1)
+        } else {
+            (Align2::CENTER_BOTTOM, self.picture_bottom - ctx.content_rect().bottom() - 10.0)
+        };
         egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).anchor(anchor, [0.0, offset]).interactable(false).show(ctx, |ui| {
             egui::Frame::new().fill(Color32::from_rgb(55, 58, 68)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
                 ui.set_max_width(ctx.content_rect().width() - 64.0);
@@ -1219,5 +1275,5 @@ impl Editor {
 }
 
 fn file_label(path: &Path) -> String {
-    path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned())
+    editor_core::media::display_name(path)
 }

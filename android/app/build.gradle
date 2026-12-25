@@ -1,0 +1,156 @@
+plugins {
+    id 'com.android.application'
+}
+
+def workspace = rootProject.projectDir.parentFile
+// From gradle.properties or -P on the command line.
+def appId = findProperty('applicationId')
+def buildNumber = findProperty('versionCode') as int
+def abiList = findProperty('abis').split(',').toList()
+
+/** The version in the workspace's Cargo.toml. */
+def cargoVersion() {
+    def text = new File(rootProject.projectDir.parentFile, 'Cargo.toml').text
+    return (text =~ /(?m)^version = "([^"]+)"/)[0][1]
+}
+
+// Signing for Google Play, from the environment or from
+// android/signing.properties (which git ignores). Without them the builds are
+// signed with the debug key: fine for trying out, refused by Google Play.
+def signing = new Properties()
+def signingFile = rootProject.file('signing.properties')
+if (signingFile.exists()) {
+    signingFile.withInputStream { signing.load(it) }
+}
+def secret = { String name -> System.getenv("ANDROID_$name") ?: signing.getProperty(name) }
+
+android {
+    namespace = 'videoeditor.app'
+    compileSdk = 36
+    ndkVersion = System.getenv('ANDROID_NDK_VERSION') ?: '28.2.13676358'
+
+    defaultConfig {
+        applicationId = appId
+        minSdk = 28
+        targetSdk = 36
+        versionCode = buildNumber
+        versionName = cargoVersion()
+        ndk {
+            abiFilters.addAll(abiList)
+        }
+    }
+
+    sourceSets.main.res.srcDirs += new File(workspace, 'crates/app/res')
+
+    signingConfigs {
+        play {
+            if (secret('KEYSTORE')) {
+                storeFile = file(secret('KEYSTORE'))
+                storePassword = secret('KEYSTORE_PASSWORD')
+                keyAlias = secret('KEY_ALIAS')
+                keyPassword = secret('KEY_PASSWORD') ?: secret('KEYSTORE_PASSWORD')
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            signingConfig = secret('KEYSTORE') ? signingConfigs.play : signingConfigs.debug
+            // Lets Google Play show readable crash reports from the library.
+            ndk.debugSymbolLevel = 'SYMBOL_TABLE'
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    packaging {
+        // Loaded straight from the package, aligned to 16 KB pages.
+        jniLibs.useLegacyPackaging = false
+    }
+
+    bundle {
+        // One language, so nothing to split.
+        language.enableSplit = false
+    }
+
+    lint {
+        abortOnError = true
+        checkReleaseBuilds = false
+    }
+}
+
+// ---- The Rust library ----
+
+def targets = [
+        'arm64-v8a'  : ['aarch64-linux-android', 'aarch64-linux-android'],
+        'armeabi-v7a': ['armv7-linux-androideabi', 'armv7a-linux-androideabi'],
+        'x86_64'     : ['x86_64-linux-android', 'x86_64-linux-android'],
+]
+def os = System.getProperty('os.name').toLowerCase()
+def host = os.contains('windows') ? 'windows-x86_64' : os.contains('mac') ? 'darwin-x86_64' : 'linux-x86_64'
+def script = os.contains('windows') ? '.cmd' : ''
+
+androidComponents {
+    onVariants(selector().all()) { variant ->
+        def name = variant.name.capitalize()
+        // Phones are too slow for an unoptimised library, so the debug build
+        // has the release one too.
+        def libraries = tasks.register("cargo$name", CargoBuild) {
+            root = workspace
+            outDir = layout.buildDirectory.dir("rust/${variant.name}")
+            ndk = sdkComponents.ndkDirectory
+            abis = abiList
+            triples = targets
+            tools = host
+            suffix = script
+        }
+        variant.sources.jniLibs.addGeneratedSourceDirectory(libraries) { it.outDir }
+    }
+}
+
+/** Builds crates/app for every processor kind with cargo. */
+abstract class CargoBuild extends DefaultTask {
+    @Internal abstract Property<File> getRoot()
+    @OutputDirectory abstract DirectoryProperty getOutDir()
+    @Internal abstract DirectoryProperty getNdk()
+    @Input abstract ListProperty<String> getAbis()
+    @Internal abstract MapProperty<String, List<String>> getTriples()
+    @Internal abstract Property<String> getTools()
+    @Internal abstract Property<String> getSuffix()
+
+    @javax.inject.Inject abstract ExecOperations getExec()
+
+    CargoBuild() {
+        // Cargo knows best what has changed.
+        outputs.upToDateWhen { false }
+    }
+
+    @TaskAction
+    void build() {
+        def bin = "${ndk.get().asFile}/toolchains/llvm/prebuilt/${tools.get()}/bin"
+        abis.get().each { abi ->
+            def (triple, clang) = triples.get()[abi]
+            def linker = "$bin/${clang}28-clang${suffix.get()}".toString()
+            def key = triple.replace('-', '_')
+            exec.exec {
+                it.workingDir = root.get()
+                it.environment("CARGO_TARGET_${key.toUpperCase()}_LINKER", linker)
+                it.environment("CC_$key", linker)
+                it.environment("AR_$key", "$bin/llvm-ar")
+                // The names in it go to Google Play for crash reports; the
+                // packaged library is stripped later.
+                it.environment('CARGO_PROFILE_RELEASE_STRIP', 'none')
+                // 16 KB pages, which Google Play asks for.
+                it.environment("CARGO_TARGET_${key.toUpperCase()}_RUSTFLAGS", '-C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,-z,common-page-size=16384')
+                it.commandLine('cargo', 'build', '--release', '--locked', '--lib', '-p', 'editor-app', '--target', triple)
+            }
+            def dir = new File(outDir.get().asFile, abi)
+            dir.mkdirs()
+            def target = System.getenv('CARGO_TARGET_DIR') ?: "${root.get()}/target"
+            java.nio.file.Files.copy(new File("$target/$triple/release/libeditor_app.so").toPath(), new File(dir, 'libeditor_app.so').toPath(), java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+        }
+    }
+}

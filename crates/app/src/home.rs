@@ -101,6 +101,11 @@ impl Home {
             pending_fresh: false,
         };
         home.reload(shared);
+        // Phones have only the projects listed here; on computers a project
+        // file can be anywhere.
+        if cfg!(target_os = "android") {
+            tidy_files(&shared.dirs.data, &shared.dirs.projects, std::time::Duration::from_secs(24 * 3600));
+        }
         home
     }
 
@@ -182,6 +187,18 @@ impl Home {
         }
         let wide = ui.available_width() >= 820.0 && ui.available_width() > ui.available_height() && ui.available_height() >= 480.0;
         widgets::set_touch(ui.ctx(), !wide);
+        // The phone's back button closes what is open, then leaves.
+        if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
+            if self.about {
+                self.about = false;
+            } else if self.pending.take().is_none() {
+                if egui::Popup::is_any_open(ui.ctx()) {
+                    egui::Popup::close_all(ui.ctx());
+                } else {
+                    crate::platform::leave();
+                }
+            }
+        }
         let open = if wide { self.wide_ui(ui, shared) } else { self.narrow_ui(ui, shared) };
         self.pending_ui(ui.ctx(), shared);
         self.about_ui(ui.ctx());
@@ -306,7 +323,8 @@ impl Home {
             ui.horizontal(|ui| {
                 ui.heading("Your projects");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("Search").desired_width(220.0));
+                    ui.set_max_width(240.0);
+                    widgets::text_input(ui, "search", &mut self.search, "Search", false, false);
                 });
             });
             ui.add_space(10.0);
@@ -639,6 +657,28 @@ fn resolution_tile(ui: &mut Ui, width: f32, label: &str, pixels: &str, selected:
     resp
 }
 
+/// Deletes stills and recordings made in the editor that no project uses any
+/// more. Files younger than `age` stay: they may be on the clipboard.
+fn tidy_files(data: &std::path::Path, projects: &std::path::Path, age: std::time::Duration) {
+    let Ok(entries) = std::fs::read_dir(projects) else { return };
+    let mut used = String::new();
+    for e in entries {
+        match e.and_then(|e| std::fs::read_to_string(e.path())) {
+            Ok(text) => used += &text,
+            // Never guess about a project that cannot be read.
+            Err(_) => return,
+        }
+    }
+    for folder in ["stills", "recordings"] {
+        for e in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
+            let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= age));
+            if old && !used.contains(&*e.file_name().to_string_lossy()) {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -651,5 +691,23 @@ mod tests {
         assert_eq!(ago(SystemTime::now()), "just now");
         let week = SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
         assert_eq!(ago(week), "3 days ago");
+    }
+
+    #[test]
+    fn only_unused_files_are_tidied_away() {
+        let data = std::env::temp_dir().join(format!("tidy-{}", std::process::id()));
+        for d in ["projects", "recordings", "stills"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        std::fs::write(data.join("projects/1.json"), r#"{"path":"/x/recordings/Voice 11.wav"}"#).unwrap();
+        let (kept, gone, still) = (data.join("recordings/Voice 11.wav"), data.join("recordings/Voice 1.wav"), data.join("stills/5.png"));
+        for f in [&kept, &gone, &still] {
+            std::fs::write(f, "x").unwrap();
+        }
+        tidy_files(&data, &data.join("projects"), std::time::Duration::from_secs(3600));
+        assert!(kept.exists() && gone.exists() && still.exists(), "young files stay");
+        tidy_files(&data, &data.join("projects"), std::time::Duration::ZERO);
+        assert!(kept.exists() && !gone.exists() && !still.exists());
+        std::fs::remove_dir_all(data).unwrap();
     }
 }

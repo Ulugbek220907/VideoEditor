@@ -657,7 +657,7 @@ dependencies = [
 
 [[package]]
 name = "editor-app"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "android_logger",
  "cpal",
@@ -680,7 +680,7 @@ dependencies = [
 
 [[package]]
 name = "editor-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "ab_glyph_rasterizer",
@@ -692,7 +692,7 @@ dependencies = [
 
 [[package]]
 name = "editor-media"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "editor-core",
  "log",

@@ -49,13 +49,15 @@ pub struct Prefs {
     /// The hint about dragging clips has been shown.
     pub tip_shown: bool,
     pub export: ExportPrefs,
+    /// Play the video's sound while a voice is recorded.
+    pub hear_recording: bool,
     /// The media library on the left of the desktop layout.
     pub show_library: bool,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), show_library: true }
+        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true }
     }
 }
 

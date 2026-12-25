@@ -2,3 +2,10 @@
 *.apk
 *.keystore
 .DS_Store
+*.aab
+*.jks
+/android/signing.properties
+/android/local.properties
+/android/.gradle
+/android/build
+/android/app/build

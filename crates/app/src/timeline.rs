@@ -1119,6 +1119,11 @@ impl Editor {
             }
         }
 
+        if let Some(from) = self.recording_from() {
+            let strip = Rect::from_min_max(pos2(g.x(from), g.video.top()), pos2(g.cx, g.video.bottom()));
+            crate::editor::voice::paint_recording(&painter, strip);
+        }
+
         // Snap guide, end of the video and the playhead.
         if let Some(t) = self.tl.guide {
             let x = g.x(t);
@@ -1239,7 +1244,7 @@ pub(crate) fn clip_peaks(waveforms: &mut Waveforms, clip: &Clip) -> Option<std::
 }
 
 pub(crate) fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+    editor_core::media::display_name(path)
 }
 
 /// A main track clip: a strip of pictures from along the clip, its length,
