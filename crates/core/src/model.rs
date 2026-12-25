@@ -5,7 +5,7 @@ use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
 use crate::pace::{Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Shortest allowed clip length on the timeline, in seconds.
 pub const MIN_CLIP: f64 = 0.1;
@@ -901,6 +901,11 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 impl Clip {
+    /// Whether it was made from this file (also when it plays backwards).
+    pub fn comes_from(&self, path: &Path) -> bool {
+        self.path == path || self.forward.as_ref().is_some_and(|f| f.path == path)
+    }
+
     /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
         self.pace().lapse(self.start, self.end)
@@ -1300,6 +1305,24 @@ impl Project {
         if !self.library.contains(&path) {
             self.library.push(path);
         }
+    }
+
+    /// How many clips and sounds on the timeline come from a file.
+    pub fn uses_of(&self, path: &Path) -> usize {
+        self.clips.iter().chain(self.overlays.iter().map(|o| &o.clip)).filter(|c| c.comes_from(path)).count() + self.audio.iter().filter(|a| a.path == path).count()
+    }
+
+    /// Takes a file out of the project: out of the library, and everything
+    /// made from it off the timeline. The file itself stays. Returns how
+    /// many clips and sounds went.
+    pub fn remove_media(&mut self, path: &Path) -> usize {
+        let uses = self.uses_of(path);
+        self.library.retain(|p| p != path);
+        self.clips.retain(|c| !c.comes_from(path));
+        self.overlays.retain(|o| !o.clip.comes_from(path));
+        self.audio.retain(|a| a.path != path);
+        self.tidy_layers();
+        uses
     }
 
     /// Files from before layers existed keep every overlay on layer 0,
@@ -2577,6 +2600,24 @@ mod tests {
         let t2 = p.insert_text(text);
         assert_ne!(t, t2);
         assert_eq!(p.split_text(t2, 1.0).map(|_| p.texts.len()), Some(3));
+    }
+
+    #[test]
+    fn removing_a_file_takes_its_clips_along() {
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let info = MediaInfo { duration: 4.0, width: 100, height: 100, has_video: true, has_audio: true };
+        let (a, b) = (PathBuf::from("a.mp4"), PathBuf::from("b.mp4"));
+        p.add_clip(a.clone(), ClipKind::Video, &info, None);
+        p.add_clip(b.clone(), ClipKind::Video, &info, None);
+        p.add_overlay(a.clone(), ClipKind::Video, &info, 1.0);
+        p.add_audio(a.clone(), 4.0, 0.0);
+        // Played backwards it is another file, but still the same video.
+        p.clips[0].forward = Some(Forward { path: a.clone(), src_duration: 4.0, from: 0.0, to: 4.0 });
+        p.clips[0].path = "reversed.mp4".into();
+        assert_eq!((p.uses_of(&a), p.uses_of(&b)), (3, 1));
+        assert_eq!(p.remove_media(&a), 3);
+        assert_eq!((p.clips.len(), p.overlays.len(), p.audio.len()), (1, 0, 0));
+        assert_eq!(p.library, [b]);
     }
 
     #[test]

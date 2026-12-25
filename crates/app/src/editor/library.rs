@@ -205,8 +205,11 @@ impl Editor {
                     if resp.clicked() && over_plus {
                         action = Some((path.clone(), Pick::Media));
                     }
+                    if remove_button(ui, plus.center() - vec2(28.0, 0.0), &resp) {
+                        remove = Some(path.clone());
+                    }
                 }
-                if resp.double_clicked() {
+                if resp.double_clicked() && remove.is_none() {
                     action = Some((path.clone(), Pick::Media));
                 }
                 resp.dnd_set_drag_payload(LibraryDrag::File(path.clone()));
@@ -228,7 +231,7 @@ impl Editor {
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Remove from the library").clicked() {
+                    if ui.button("Remove from this project").clicked() {
                         remove = Some(path.clone());
                         ui.close();
                     }
@@ -239,8 +242,20 @@ impl Editor {
             self.add_library_item(&ctx, path, pick);
         }
         if let Some(path) = remove {
-            self.project.library.retain(|p| *p != path);
+            self.remove_media(&ctx, &path);
         }
+    }
+
+    /// Takes a file out of the project, with everything made from it.
+    fn remove_media(&mut self, ctx: &egui::Context, path: &std::path::Path) {
+        self.playing = false;
+        let name = crate::timeline::file_name(path);
+        let what = match self.project.remove_media(path) {
+            0 => String::new(),
+            1 => " and its clip on the timeline".into(),
+            n => format!(" and its {n} clips on the timeline"),
+        };
+        self.say(ctx, format!("Removed {name}{what} · Ctrl+Z brings it back"));
     }
 
     /// Adds a library file at the playhead.
@@ -262,7 +277,9 @@ impl Editor {
                 self.open_browser(Pick::Audio, shared);
             }
         });
-        let files: Vec<PathBuf> = self.project.library.iter().filter(|p| is_audio(p)).cloned().collect();
+        // The app's own sounds have their place below.
+        let own = self.sounds_folder();
+        let files: Vec<PathBuf> = self.project.library.iter().filter(|p| is_audio(p) && !p.starts_with(&own)).cloned().collect();
         let videos: Vec<PathBuf> = self.project.library.iter().filter(|p| is_video(p)).cloned().collect();
         if files.is_empty() && videos.is_empty() {
             ui.add_space(12.0);
@@ -289,7 +306,9 @@ impl Editor {
             ui.painter().circle_filled(plus.center(), 12.0, if resp.hovered() { ACCENT } else { RAISED });
             Icon::Plus.paint(&ui.painter().with_clip_rect(plus), plus.center(), if resp.hovered() { Color32::BLACK } else { TEXT });
             let over_plus = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| plus.contains(p));
-            if (resp.clicked() && over_plus) || resp.double_clicked() {
+            if resp.hovered() && remove_button(ui, plus.center() - vec2(28.0, 0.0), &resp) {
+                remove = Some(path.clone());
+            } else if (resp.clicked() && over_plus) || resp.double_clicked() {
                 add = Some(path.clone());
             }
             resp.dnd_set_drag_payload(LibraryDrag::File(path.clone()));
@@ -302,7 +321,7 @@ impl Editor {
                         add = Some(path.clone());
                         ui.close();
                     }
-                    if ui.button("Remove from the library").clicked() {
+                    if ui.button("Remove from this project").clicked() {
                         remove = Some(path.clone());
                         ui.close();
                     }
@@ -322,7 +341,7 @@ impl Editor {
             self.add_library_item(&ctx, path, Pick::Audio);
         }
         if let Some(path) = remove {
-            self.project.library.retain(|p| *p != path);
+            self.remove_media(&ctx, &path);
         }
         self.sounds_list(ui);
     }
@@ -524,6 +543,15 @@ impl Editor {
         self.add_picked(ctx, vec![path], pick);
         self.time = saved;
     }
+}
+
+/// The bin on a file under the mouse. Returns whether it was clicked.
+fn remove_button(ui: &Ui, at: egui::Pos2, item: &egui::Response) -> bool {
+    let rect = Rect::from_center_size(at, vec2(22.0, 22.0));
+    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
+    ui.painter().circle_filled(at, 11.0, if over { widgets::DANGER } else { Color32::from_black_alpha(190) });
+    Icon::Trash.paint_sized(&ui.painter().with_clip_rect(rect), at, if over { Color32::BLACK } else { TEXT }, 0.62);
+    over && item.clicked()
 }
 
 /// The name of what is being dragged, following the pointer.
