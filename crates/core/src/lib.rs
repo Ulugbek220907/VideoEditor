@@ -26,6 +26,7 @@ pub mod export;
 pub mod fonts;
 pub mod frames;
 pub mod fx;
+pub mod hear;
 pub mod keys;
 pub mod look;
 pub mod media;

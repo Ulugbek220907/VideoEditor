@@ -293,7 +293,7 @@ impl Editor {
             self.overflow = (ui.min_rect().width() - room).max(0.0);
         });
         if resp.clicked() {
-            self.sheet = Sheet::None;
+            self.sheet = self.sheet.before();
             self.picking_key = false;
         }
     }

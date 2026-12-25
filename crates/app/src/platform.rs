@@ -154,6 +154,12 @@ pub fn read_file(path: &Path) -> std::io::Result<Vec<u8>> {
     std::fs::read(path)
 }
 
+/// Lends the model that recognises speech.
+#[cfg(not(target_os = "android"))]
+pub fn with_speech_model<T>(work: impl FnOnce(&[u8]) -> T) -> Result<T, String> {
+    Ok(work(include_bytes!("../../speech/model/whisper-base.bin")))
+}
+
 /// Asks where a file should go and puts a copy there. How that went comes
 /// from [`saved`].
 #[cfg(not(target_os = "android"))]

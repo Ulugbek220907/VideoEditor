@@ -84,6 +84,10 @@ def paragraphs(text):
     return "\n\n".join(re.sub(r"  +", " ", b) for b in blocks if b.strip("-= "))
 
 
+# What is inside the app and is no package.
+OTHERS = ["Whisper base, the model that recognises speech (MIT licence)\nCopyright (c) 2022 OpenAI"]
+
+
 def main():
     lines, texts, used = [], {}, collections.Counter()
     for p in packages():
@@ -104,6 +108,7 @@ def main():
             owners = ["Copyright " + ", ".join(who[:4])]
         names = " and ".join(NAMES.get(k, k) for k in kept)
         lines.append(f"{p['name']} {p['version']} ({names})\n" + "; ".join(owners[:5]))
+    lines += OTHERS
     out = ["== Software\n" + "\n\n".join(lines)]
     for k in ORDER:
         if not used[k] or k not in MARKS:

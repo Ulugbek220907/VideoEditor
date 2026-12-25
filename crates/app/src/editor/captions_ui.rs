@@ -109,11 +109,15 @@ impl Editor {
         if list.is_empty() {
             widgets::note(ui, "What is said, written on the picture line by line. Many people watch without sound.");
             ui.add_space(gap::S);
-            if widgets::wide_icon_button(ui, Some(Icon::Plus), "Write the first line", true).clicked() {
+            if widgets::wide_icon_button(ui, Some(Icon::Captions), "From speech", true).clicked() {
+                self.open_captions(Sheet::Listen);
+            }
+            ui.add_space(gap::S);
+            if widgets::wide_icon_button(ui, Some(Icon::Edit), "Write them yourself", false).clicked() {
                 self.add_caption();
             }
             ui.add_space(gap::S);
-            if widgets::wide_button(ui, "Open subtitles (.srt, .vtt)").clicked() {
+            if widgets::wide_icon_button(ui, Some(Icon::Folder), "Open subtitles (.srt, .vtt)", false).clicked() {
                 self.bring(platform::Files::Subtitles);
             }
             return;
@@ -134,6 +138,9 @@ impl Editor {
                 let at = list.iter().find(|l| l.1 <= self.time && self.time < l.2).unwrap_or(&list[0]);
                 self.selection = Selection::Text(at.0);
                 (self.sheet, self.text_tab) = (Sheet::Text, 0);
+            }
+            if chip(ui, false, "From speech").on_hover_text("Write down what is said in the video").clicked() {
+                self.open_captions(Sheet::Listen);
             }
             if chip(ui, false, "Open file").on_hover_text("Subtitles from a .srt or .vtt file, in place of these").clicked() {
                 self.bring(platform::Files::Subtitles);

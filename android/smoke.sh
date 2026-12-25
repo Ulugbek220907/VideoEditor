@@ -1,7 +1,8 @@
 #!/bin/bash
 # Uses the app on a connected phone or emulator like a person would: picks a
-# video with the system's picker, adds text, records a voice, exports, and
-# checks the exported file. CI runs it on an emulator.
+# video with the system's picker, adds text, makes captions from speech,
+# records a voice, exports, and checks the exported file. CI runs it on an
+# emulator.
 #
 #   android/smoke.sh path/to/app.apk [folder for the pictures]
 #
@@ -97,9 +98,9 @@ tap_node() {
 # the app. Whether this app hangs is read from the log.
 adb shell settings put global hide_error_dialogs 1
 
-# A video with sound, upright like phones film, and a photo.
-ffmpeg -y -v error -f lavfi -i testsrc2=size=720x1280:rate=30:duration=6 -f lavfi -i "sine=frequency=440:duration=6" \
-  -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$out/smoke-video.mp4"
+# A video in which somebody speaks, upright like phones film, and a photo.
+ffmpeg -y -v error -f lavfi -i testsrc2=size=720x1280:rate=30:duration=6 -i "$(dirname "$0")/../crates/speech/tests/kitchen.wav" \
+  -af apad=whole_dur=6 -c:v libx264 -pix_fmt yuv420p -c:a aac -ar 48000 -ac 2 -t 6 "$out/smoke-video.mp4"
 ffmpeg -y -v error -f lavfi -i testsrc=size=1200x900 -frames:v 1 "$out/smoke-photo.jpg"
 # Just after starting, the shared storage takes a moment to accept files.
 for n in $(seq 20); do
@@ -189,6 +190,30 @@ shot 7-typed
 tap_node "^Done$" 5 || fail "no field for typing"
 alive "typing"
 shot 8-text
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+
+echo "--- captions from speech"
+tap 284 -32 2
+shot 8-captions
+tap 206 -166 2
+shot 8-captions-speech
+tap 206 -86 1
+shot 8-captions-listening
+heard=""
+for _ in $(seq 60); do
+  heard=$(adb logcat -d | grep -oE "captions: [0-9]+ lines .*" | tail -1 || true)
+  [ -n "$heard" ] && break
+  adb shell pidof "$id" > /dev/null || fail "the app is gone while listening"
+  sleep 2
+done
+echo "$heard"
+echo "$heard" | grep -qE "captions: [3-6] lines" || fail "no captions from what is said"
+sleep 1
+alive "captions"
+shot 8-captions-written
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 adb shell input keyevent KEYCODE_BACK

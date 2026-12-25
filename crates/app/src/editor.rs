@@ -20,6 +20,7 @@ mod graphs;
 mod jobs;
 mod keys;
 mod library;
+mod listen_ui;
 mod menu;
 mod phone;
 mod preview;
@@ -135,6 +136,10 @@ pub struct Editor {
     /// Whether all captions change together, and how the selected one was.
     captions_alike: bool,
     caption_was: Option<editor_core::TextOverlay>,
+    /// Where the captions' pages are on computers, and whose words are
+    /// written down.
+    captions_page: Sheet,
+    speaker: editor_core::hear::Speaker,
     /// The line the list last went to while playing.
     caption_seen: u64,
     /// The colour the letters fade to is being chosen, not the main one.
@@ -268,6 +273,8 @@ impl Editor {
             saving: false,
             captions_alike: true,
             caption_was: None,
+            captions_page: Sheet::Captions,
+            speaker: Default::default(),
             caption_seen: 0,
             text_fade: false,
             preview_drag: PreviewDrag::None,
@@ -519,7 +526,7 @@ impl Editor {
                 self.fullscreen = false;
             } else if self.renaming.take().is_some() || self.naming_look.take().is_some() {
             } else if self.sheet != Sheet::None {
-                self.sheet = Sheet::None;
+                self.sheet = self.sheet.before();
             } else if self.selection != Selection::None {
                 self.selection = Selection::None;
             } else {

@@ -40,6 +40,25 @@ impl Default for ExportPrefs {
     }
 }
 
+/// How captions are made from speech.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct CaptionPrefs {
+    /// The language's short name; `None`: found out by listening.
+    pub language: Option<String>,
+    /// The languages chosen last.
+    pub recent: Vec<String>,
+    /// The most letters in a line.
+    pub letters: usize,
+    pub english: bool,
+}
+
+impl Default for CaptionPrefs {
+    fn default() -> Self {
+        CaptionPrefs { language: None, recent: Vec::new(), letters: 22, english: false }
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Prefs {
@@ -53,11 +72,12 @@ pub struct Prefs {
     pub hear_recording: bool,
     /// The media library on the left of the desktop layout.
     pub show_library: bool,
+    pub captions: CaptionPrefs,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true }
+        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true, captions: CaptionPrefs::default() }
     }
 }
 

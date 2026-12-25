@@ -75,6 +75,14 @@ pub fn init_android(app: &AndroidApp) {
     editor_core::media::set_image_source(Box::new(decode_photo));
 }
 
+/// Lends the model that recognises speech. It is in the package once, not in
+/// the library for every kind of processor.
+pub fn with_speech_model<T>(work: impl FnOnce(&[u8]) -> T) -> Result<T, String> {
+    let app = APP.get().ok_or("the app is not ready")?;
+    let mut file = app.asset_manager().open(c"whisper-base.bin").ok_or("the app's speech model is missing")?;
+    Ok(work(file.buffer().map_err(|e| format!("the app's speech model cannot be read: {e}"))?))
+}
+
 pub(super) fn data_folder() -> PathBuf {
     APP.get().and_then(|app| app.internal_data_path()).unwrap_or_else(|| PathBuf::from("/data/local/tmp"))
 }

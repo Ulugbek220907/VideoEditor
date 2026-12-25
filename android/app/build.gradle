@@ -41,6 +41,12 @@ android {
     }
 
     sourceSets.main.res.srcDirs += new File(workspace, 'crates/app/res')
+    sourceSets.main.assets.srcDirs += new File(workspace, 'crates/speech/model')
+
+    androidResources {
+        // The speech model is read straight from the package.
+        noCompress += 'bin'
+    }
 
     signingConfigs {
         play {

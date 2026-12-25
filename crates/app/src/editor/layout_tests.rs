@@ -95,13 +95,18 @@ fn selections(p: &Project) -> Vec<Selection> {
 /// The panels the selected item has.
 fn sheets(editor: &mut Editor) -> Vec<Sheet> {
     let tools = editor.tool_list();
-    tools
+    let mut all: Vec<Sheet> = tools
         .iter()
         .filter_map(|t| match t.kind {
             Kind::Sheet(s) if t.enabled => Some(s),
             _ => None,
         })
-        .collect()
+        .collect();
+    if editor.selection == Selection::None {
+        // Opened from the captions.
+        all.extend([Sheet::Listen, Sheet::Language]);
+    }
+    all
 }
 
 fn draw(ctx: &egui::Context, size: (f32, f32), mut add: impl FnMut(&mut egui::Ui)) {

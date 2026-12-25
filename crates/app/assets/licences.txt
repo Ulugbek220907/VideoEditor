@@ -161,6 +161,12 @@ Copyright (c) 2020 Ashish Myles and contributors
 dpi 0.1.2 (Apache licence 2.0 and MIT licence)
 Copyright (c) 2018 Jorge Aparicio; Copyright © 2005-2020 Rich Felker, et al; Copyright © 1993,2004 Sun Microsystems or; Copyright © 2003-2011 David Schultz or; Copyright © 2003-2009 Steven G. Kargl or
 
+dyn-stack 0.13.2 (MIT licence)
+Copyright (c) 2022 sarah
+
+dyn-stack-macros 0.1.3 (MIT licence)
+Copyright (c) 2025 sarah quiñones el kazdadi
+
 easyfft 0.4.2 (MIT licence)
 Copyright (c) 2015 The RustFFT Developers
 
@@ -238,6 +244,27 @@ Copyright (c) 2024 Orson Peters
 
 font-types 0.12.7 (MIT licence)
 Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers
+
+gemm 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-c32 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-c64 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-common 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-f16 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-f32 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
+
+gemm-f64 0.18.2 (MIT licence)
+Copyright (c) 2021 sarah
 
 generic_singleton 0.5.3 (MIT licence)
 Copyright (c) 2015 The RustFFT Developers
@@ -446,6 +473,9 @@ Copyright (c) 2016 The Rust Project Developers
 parking_lot_core 0.9.12 (MIT licence)
 Copyright (c) 2016 The Rust Project Developers
 
+paste 1.0.15 (MIT licence)
+Copyright David Tolnay
+
 peniko 0.6.1 (MIT licence)
 Copyright (c) 2018 Raph Levien
 
@@ -485,6 +515,9 @@ Copyright David Tolnay, Alex Crichton
 profiling 1.0.18 (MIT licence)
 Copyright Philip Degarmo
 
+pulp 0.21.5 (MIT licence)
+Copyright (c) 2021 sarah
+
 pxfm 0.1.30 (Apache licence 2.0)
 Copyright 2024 Radzivon Bartoshyk; Copyright (c) Radzivon Bartoshyk. All rights reserved
 
@@ -500,6 +533,9 @@ Copyright David Tolnay
 range-alloc 0.1.5 (MIT licence)
 Copyright (c) 2023 The gfx-rs developers
 
+raw-cpuid 11.6.0 (MIT licence)
+Copyright (c) 2015 Gerd Zellweger
+
 raw-window-handle 0.6.2 (MIT licence)
 Copyright (c) 2019 Osspial; Copyright (c) 2020 Osspial
 
@@ -514,6 +550,9 @@ Copyright 2019 Fontations Developers; Copyright (c) 2019 Fontations Developers
 
 realfft 3.5.1 (MIT licence)
 Copyright (c) 2020 Henrik Enquist and RealFFT contributors
+
+reborrow 0.5.5 (MIT licence)
+Copyright (c) 2022 sarah
 
 regex 1.13.1 (MIT licence)
 Copyright (c) 2014 The Rust Project Developers
@@ -556,6 +595,9 @@ Copyright (c) 2016-2019 Ulrik Sverdrup "bluss" and scopeguard developers
 
 self_cell 1.3.0 (Apache licence 2.0)
 Copyright (C) 1989, 1991 Free Software Foundation, Inc.,
+
+seq-macro 0.3.6 (MIT licence)
+Copyright David Tolnay
 
 serde 1.0.229 (MIT licence)
 Copyright Erick Tryzelaar, David Tolnay
@@ -829,6 +871,9 @@ Copyright (c) zune-image developers
 
 zune-jpeg 0.5.15 (MIT licence)
 Copyright (c) zune-image developers
+
+Whisper base, the model that recognises speech (MIT licence)
+Copyright (c) 2022 OpenAI
 
 == MIT licence
 Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the "Software"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:

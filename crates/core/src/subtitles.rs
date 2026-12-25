@@ -166,30 +166,78 @@ pub fn write(lines: &[Line], vtt: bool) -> String {
     out
 }
 
-/// Breaks what was said into lines that fit on a phone's screen: short ones,
-/// ending where a sentence or a breath does. `words` are the words with their
-/// start and end.
+/// Whether a letter belongs to a script that has no spaces between words.
+fn spaceless(c: char) -> bool {
+    matches!(c as u32, 0x0E00..=0x0EFF | 0x0F00..=0x0FFF | 0x1000..=0x109F | 0x1780..=0x17FF) || wide(c)
+}
+
+/// Chinese and Japanese letters take the room of two.
+fn wide(c: char) -> bool {
+    matches!(c as u32, 0x2E80..=0x9FFF | 0xF900..=0xFAFF | 0xFF00..=0xFF60 | 0x20000..=0x3FFFF)
+}
+
+/// Breaks what was said into lines of at most about `letters` letters: ending
+/// where a sentence or a breath does, and otherwise about equally long.
+/// `words` are the words with their start and end.
 pub fn lines_from_words(words: &[(String, f64, f64)], letters: usize) -> Vec<Line> {
+    let words: Vec<(&str, f64, f64)> = words.iter().map(|(w, a, b)| (w.trim(), *a, *b)).filter(|w| !w.0.is_empty()).collect();
+    let width = |w: &str| w.chars().map(|c| if wide(c) { 2 } else { 1 }).sum::<usize>();
+    let gap = |before: &str, after: &str| !(before.ends_with(spaceless) || after.starts_with(spaceless));
+    let ends = |w: &str, marks: &[char]| w.trim_end_matches(['"', '”', '»', '」', ')']).ends_with(marks);
     let mut out: Vec<Line> = Vec::new();
-    let mut fresh = true;
-    for (word, start, end) in words {
-        let word = word.trim();
-        if word.is_empty() {
-            continue;
-        }
-        let long = |l: &Line| l.text.chars().count() + 1 + word.chars().count() > letters;
-        match out.last_mut().filter(|l| !fresh && !long(l) && start - l.end < 0.8 && end - l.start < 6.0) {
-            Some(l) => {
-                l.text.push(' ');
-                l.text += word;
-                l.words.push((start - l.start) as f32);
-                l.end = l.end.max(*end);
+    let mut from = 0;
+    while from < words.len() {
+        // Up to the end of the sentence, or a longer pause.
+        let over = |i: usize| ends(words[i].0, &['.', '!', '?', '…', '。', '！', '？', '؟', '।']) || words.get(i + 1).is_none_or(|n| n.1 - words[i].2 >= 0.8);
+        let to = (from..words.len()).find(|i| over(*i)).unwrap() + 1;
+        let part = &words[from..to];
+        from = to;
+        // The best way to break the words up to each one: how bad it is, and
+        // where its last line begins.
+        let mut best: Vec<(f64, usize)> = vec![(0.0, 0)];
+        for end in 1..=part.len() {
+            let mut long = 0;
+            let mut found = (f64::MAX, end - 1);
+            for start in (0..end).rev() {
+                long += width(part[start].0) + usize::from(start + 1 < end && gap(part[start].0, part[start + 1].0));
+                let one = start + 1 == end;
+                if !one && (long > letters || part[end - 1].2 - part[start].1 > 6.0) {
+                    break;
+                }
+                let empty = 1.0 - (long as f64 / letters as f64).min(1.0);
+                let mut bad = best[start].0 + empty * empty + 0.15;
+                if end < part.len() {
+                    // Better after a comma or a breath, and not after a
+                    // single word.
+                    let pause = (part[end].1 - part[end - 1].2).clamp(0.0, 0.5);
+                    bad += if ends(part[end - 1].0, &[',', ';', ':', '،', '、', '，']) { 0.0 } else { 0.3 } - pause * 0.5;
+                }
+                if one && part.len() > 1 {
+                    bad += 0.3;
+                }
+                if bad < found.0 {
+                    found = (bad, start);
+                }
             }
-            None => out.push(Line { start: *start, end: end.max(start + MIN_CLIP), text: word.into(), words: vec![0.0] }),
+            best.push(found);
         }
-        let l = out.last().map_or(0, |l| l.text.chars().count());
-        let ends = |marks: &[char]| word.ends_with(marks);
-        fresh = ends(&['.', '!', '?', '…', '。', '！', '？', '؟', '।']) || (l * 2 > letters && ends(&[',', ';', ':', '،', '、', '，']));
+        let mut cuts = vec![part.len()];
+        while *cuts.last().unwrap() > 0 {
+            cuts.push(best[*cuts.last().unwrap()].1);
+        }
+        cuts.reverse();
+        for c in cuts.windows(2) {
+            let line = &part[c[0]..c[1]];
+            let mut text = String::new();
+            for (i, w) in line.iter().enumerate() {
+                if i > 0 && gap(line[i - 1].0, w.0) {
+                    text.push(' ');
+                }
+                text += w.0;
+            }
+            let start = line[0].1;
+            out.push(Line { start, end: line.iter().fold(start + MIN_CLIP, |e, w| e.max(w.2)), text, words: line.iter().map(|w| (w.1 - start) as f32).collect() });
+        }
     }
     // A line stays until the next one starts, if that is soon.
     for i in 0..out.len() {
@@ -346,7 +394,13 @@ mod tests {
         assert!(lines.iter().all(|l| l.text.chars().count() <= 24 && l.words.len() == l.text.split(' ').count()), "{lines:?}");
         assert!(lines.windows(2).all(|p| p[0].end <= p[1].start + 1e-9), "never two at once");
         assert_eq!(lines.iter().map(|l| l.words.len()).sum::<usize>(), words.len());
-        assert!(lines[1].text.ends_with("long"), "{lines:?}");
+        // Lines of about the same length: no word is left over at the end.
+        assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Hello there.", "This is a rather long", "sentence, and it goes on", "and on without an end"]);
+        // One word at a time.
+        assert_eq!(lines_from_words(&words, 1).len(), words.len());
+
+        let chinese: Vec<(String, f64, f64)> = "今天我们来做饭。先切洋葱".chars().enumerate().map(|(i, c)| (c.to_string(), i as f64 * 0.2, i as f64 * 0.2 + 0.18)).collect();
+        assert_eq!(lines_from_words(&chinese, 24).iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["今天我们来做饭。", "先切洋葱"]);
     }
 
     #[test]

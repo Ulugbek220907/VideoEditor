@@ -11,6 +11,8 @@ internet.
   never uploads it.
 - **Microphone.** Used only while you record a voice-over, after you allow
   it. The recording is kept in the app's own storage on your phone.
+- **Captions from speech.** The app listens to your video on the phone itself.
+  Neither the sound nor the words go anywhere.
 - **Finished videos** are saved to your phone's gallery. They leave your phone
   only when you share them with another app yourself.
 - **Notifications** only show how far an export is and when it is done.

@@ -65,7 +65,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 
 **Short description** (up to 80 characters)
 
-> Cut, music, text, stickers and effects. Free: no watermark, ads or account.
+> Cut, captions, music, text and effects. Free: no watermark, ads or account.
 
 **Full description**
 
@@ -74,25 +74,36 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 >
 > CUT AND ARRANGE
 > • Trim, split, freeze and reorder clips with your thumb
-> • Speed from 0.25x to 4x
+> • Speed from 0.1x to 10x, or changing along a curve
+> • Play clips backwards
+> • Keyframes for position, size, turn and opacity
 > • Crop, turn, mirror, blurred background
 > • 9:16, 16:9, 1:1, 4:5 and more
+>
+> CAPTIONS
+> • Written from speech, right on your phone and without internet
+> • 99 languages, or translated into English
+> • Words that light up as they are said
+> • Open and save subtitle files
 >
 > SOUND
 > • Your own music and sounds, on as many tracks as you need
 > • Record your voice while the video plays
+> • Built-in sound effects
+> • Remove noise, and turn music down while somebody speaks
+> • Find the beat and cut to it
 > • Volume curves, fades, equaliser, echo and voice effects
 > • Take the sound out of any video
 >
 > TEXT, STICKERS AND LAYERS
-> • Styles, fonts, outlines and animations
+> • Styles, your own fonts, outlines, glow and animations
 > • Stickers, emoji and shapes
 > • Pictures and videos on top of each other, with masks and green screen
 >
 > LOOK
 > • Filters with adjustable strength, and your own saved looks
 > • Brightness, contrast, warmth and more for every clip
-> • Transitions and clip animations
+> • Transitions, clip animations and effects like glitch, film and shake
 >
 > EXPORT
 > • Up to 4K and 60 frames a second, as far as your phone can

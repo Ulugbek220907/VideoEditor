@@ -133,8 +133,11 @@ inspector for wide ones).
   Written correctly in every script: Arabic and Hebrew from right to left,
   Hindi, Thai and others with their joined letters, Chinese and Japanese broken
   into lines where they should be
-- **Captions**: a page with every line said in the video, to write, split, join
-  and time; one look for all of them; subtitle files (.srt, .vtt) open and
+- **Captions from speech**: the app listens to the video and writes down what is
+  said, in 99 languages or translated into English, each word timed. All of it
+  happens on the device, without internet
+- **Captions**: a page with every line said in the video, to correct, write,
+  split, join and time; one look for all of them; subtitle files (.srt, .vtt) open and
   save, so captions made elsewhere can be used here and the other way round
 - **Voice-over**: record your voice while the video plays, lined up with the
   picture. The video's sound can be heard meanwhile (use earphones)
@@ -180,6 +183,7 @@ inspector for wide ones).
 | --- | --- |
 | `crates/core` | The engine: project model and timeline edits, CPU compositor, audio mixer, export driver. No platform code. The preview and the export use the same compositor. |
 | `crates/media` | Decoding / encoding behind the engine's `MediaBackend` trait: the `ffmpeg` command line tool on desktop, MediaCodec / MediaExtractor / MediaMuxer (NDK) on Android. |
+| `crates/speech` | Speech recognition for captions: runs the Whisper model (`model/whisper-base.bin`) on the CPU. Knows nothing about projects or the UI. |
 | `crates/app` | The UI (egui / eframe). `android_main` for the APK, `run_desktop` for the desktop binary. |
 
 ## Windows
@@ -287,7 +291,9 @@ export every resolution / orientation combination, then check the result.
 - Voice effects, echo and reverb are simple built-in effects, not studio
   quality processing.
 - On Android, 4K editing and encoding depend on the phone.
-- There are no automatic captions yet.
+- Captions from speech are good in the big languages and weaker in small ones
+  (Uzbek among them); names and mumbled words come out wrong anywhere. The
+  small Whisper model is used because it fits into the app and runs on phones.
 - *Remove noise* is made for speech; it takes music away as well.
 - Android's file apps may lend a file only for a while. If a clip can no longer
   be opened, use *Replace*.
@@ -300,7 +306,9 @@ export every resolution / orientation combination, then check the result.
 The bundled fonts are under the SIL Open Font License
 (`crates/core/assets/fonts/OFL.txt`) and DejaVu's own licence
 (`crates/core/assets/DejaVu-LICENSE.txt`). Noise removal uses RNNoise's trained
-network (BSD licence). `python3 tools/licences.py` lists all the open source
+network (BSD licence). Captions from speech use OpenAI's Whisper *base* model
+(MIT licence); `tools/speech_model.py` makes the file in `crates/speech/model`
+from its published weights. `python3 tools/licences.py` lists all the open source
 software in the app in `crates/app/assets/licences.txt`, which the app shows on
 its About page; run it after changing dependencies.
 

@@ -38,6 +38,9 @@ pub(crate) enum Sheet {
     AddSound,
     /// What is said, line by line.
     Captions,
+    /// Captions from speech, and the language that is spoken.
+    Listen,
+    Language,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -45,6 +48,15 @@ pub(crate) enum Sheet {
 }
 
 impl Sheet {
+    /// The page this one was opened from.
+    pub(crate) fn before(self) -> Sheet {
+        match self {
+            Sheet::Language => Sheet::Listen,
+            Sheet::Listen => Sheet::Captions,
+            _ => Sheet::None,
+        }
+    }
+
     pub(crate) fn title(self) -> &'static str {
         match self {
             Sheet::None => "",
@@ -70,6 +82,8 @@ impl Sheet {
             Sheet::Effect => "Effects",
             Sheet::AddSound => "Sounds",
             Sheet::Captions => "Captions",
+            Sheet::Listen => "Captions from speech",
+            Sheet::Language => "Spoken language",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -425,6 +439,8 @@ impl Editor {
             (Sheet::Stickers, _) => self.stickers_ui(ui),
             (Sheet::AddSound, _) => self.sounds_ui(ui),
             (Sheet::Captions, _) => self.captions_ui(ui),
+            (Sheet::Listen, _) => self.listen_ui(ui),
+            (Sheet::Language, _) => self.language_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {

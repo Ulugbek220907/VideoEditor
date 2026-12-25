@@ -22,7 +22,7 @@ pub(super) struct Job {
 impl Editor {
     /// Runs `work` in the background. It gets a function to tell how far it
     /// is (0..1) and a flag that asks it to stop.
-    pub(super) fn start_job(&mut self, ctx: &egui::Context, title: &'static str, work: impl FnOnce(&dyn Fn(f32), &AtomicBool) -> Result<Finish, String> + Send + 'static) {
+    pub(super) fn start_job(&mut self, ctx: &egui::Context, title: &'static str, work: impl FnOnce(&(dyn Fn(f32) + Sync), &AtomicBool) -> Result<Finish, String> + Send + 'static) {
         self.playing = false;
         let (tx, rx) = channel();
         let (progress, cancel) = (Arc::new(AtomicU32::new(0)), Arc::new(AtomicBool::new(false)));

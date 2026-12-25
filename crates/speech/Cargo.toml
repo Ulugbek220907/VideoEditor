@@ -1,0 +1,11 @@
+[package]
+name = "editor-speech"
+description = "Speech recognition on the device itself: OpenAI's Whisper, run by plain Rust"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+gemm = { version = "0.18", default-features = false, features = ["std", "rayon"] }
+half = "2"
+rayon = "1"
+rustfft = "6"

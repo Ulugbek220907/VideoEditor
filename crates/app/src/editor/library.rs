@@ -113,7 +113,7 @@ impl Editor {
             Tab::Media => self.media_tab(ui, shared),
             Tab::Audio => self.audio_tab(ui, shared),
             Tab::Text => self.texts_tab(ui),
-            Tab::Captions => self.captions_ui(ui),
+            Tab::Captions => self.captions_tab(ui),
             Tab::Shapes => self.shapes_tab(ui),
             Tab::Filters => self.filters_tab(ui),
             Tab::Effects => self.effects_tab(ui),

@@ -925,7 +925,7 @@ impl Editor {
         for (row, r) in &v.rows {
             let named = |head: Option<Row>, name: &str| if head == Some(*row) { name.to_owned() } else { String::new() };
             let (tint, name, icon) = match *row {
-                Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & shapes"), Some(Icon::Text)),
+                Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & more"), Some(Icon::Text)),
                 Row::Filter(_) => (EFFECT_COLOR, named(filter_head, "Effects"), Some(Icon::Effects)),
                 Row::NewLayer => (ACCENT, String::new(), None),
                 Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
