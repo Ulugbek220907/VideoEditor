@@ -181,7 +181,7 @@ shot 5-playing
 tap 206 -216
 
 echo "--- text"
-tap 222 -32 3
+tap 158 -32 3
 shot 6-typing
 adb shell input text "Hello%sphone"
 sleep 1
@@ -195,7 +195,7 @@ adb shell input keyevent KEYCODE_BACK
 sleep 1
 
 echo "--- voice"
-tap 158 -32 2
+tap 222 -32 2
 shot 9-voice
 tap 206 -156 2
 if tap_node "(?i)^(while using the app|allow)$" 3; then
