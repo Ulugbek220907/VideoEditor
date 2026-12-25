@@ -31,7 +31,7 @@
 
         <activity
             android:name="videoeditor.app.MainActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|locale|colorMode"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|density|uiMode|fontScale|layoutDirection|locale|colorMode|mcc|mnc|touchscreen|fontWeightAdjustment|grammaticalGender"
             android:exported="true"
             android:launchMode="singleTask"
             android:resizeableActivity="true"

@@ -257,13 +257,12 @@ fn decode_photo(path: &Path, max_w: u32, max_h: u32) -> Result<(Frame, (u32, u32
 }
 
 /// Space at the top and bottom of the window, in points, that is covered by
-/// system bars or the on-screen keyboard.
+/// system bars.
 pub fn safe_insets(ctx: &egui::Context) -> (f32, f32) {
     use std::time::{Duration, Instant};
     static CACHE: Mutex<Option<(Instant, (f32, f32))>> = Mutex::new(None);
-    // The keyboard changes the bottom inset, so look more often while typing.
-    let typing = ctx.egui_wants_keyboard_input();
-    let max_age = Duration::from_millis(if typing { 200 } else { 1000 });
+    static BEGUN: OnceLock<Instant> = OnceLock::new();
+    let max_age = Duration::from_secs(1);
     let mut cache = CACHE.lock().unwrap();
     let pixels = match *cache {
         Some((at, value)) if at.elapsed() < max_age => value,
@@ -273,7 +272,11 @@ pub fn safe_insets(ctx: &egui::Context) -> (f32, f32) {
             value
         }
     };
-    ctx.request_repaint_after(max_age);
+    // They settle while the app opens. Later, when something is drawn is soon
+    // enough: an idle app must not keep the phone busy.
+    if BEGUN.get_or_init(Instant::now).elapsed() < Duration::from_secs(10) {
+        ctx.request_repaint_after(max_age);
+    }
     let ppp = ctx.pixels_per_point();
     (pixels.0 / ppp, pixels.1 / ppp)
 }
@@ -307,19 +310,9 @@ fn window_insets(app: &AndroidApp) -> Result<Option<(f32, f32)>, jni::errors::Er
             return Ok(None);
         }
         let top = env.call_method(&insets, "getSystemWindowInsetTop", "()I", &[])?.i()?;
-        let mut bottom = env.call_method(&insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?;
-        // Android 11+: make room for the on-screen keyboard too.
-        let ime = (|| -> Result<i32, jni::errors::Error> {
-            let kind = env.call_static_method("android/view/WindowInsets$Type", "ime", "()I", &[])?.i()?;
-            let area = env.call_method(&insets, "getInsets", "(I)Landroid/graphics/Insets;", &[JValue::Int(kind)])?.l()?;
-            env.get_field(&area, "bottom", "I")?.i()
-        })();
-        match ime {
-            Ok(keyboard) => bottom = bottom.max(keyboard),
-            Err(_) => {
-                let _ = env.exception_clear();
-            }
-        }
+        // The keyboard is left out: typing has a field of its own above it,
+        // and the picture stays as it is behind them.
+        let bottom = env.call_method(&insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?;
         Ok(Some((top.max(0) as f32, bottom.max(0) as f32)))
     })();
     if result.is_err() {

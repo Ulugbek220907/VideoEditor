@@ -81,7 +81,7 @@ adb uninstall "$id" > /dev/null 2>&1 || true
 adb install "$apk" > /dev/null
 adb logcat -c
 adb shell am start -W -n "$id/videoeditor.app.MainActivity" | grep -E "Status|TotalTime"
-sleep 5
+sleep 6
 alive "starting"
 shot 1-home
 
@@ -153,6 +153,21 @@ ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate:for
 seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/exported.mp4")
 python3 -c "import sys; sys.exit(not 5.5 < float('$seconds') < 6.6)" || fail "the export is $seconds s long, not 6"
 ffmpeg -y -v error -ss 2 -i "$out/exported.mp4" -frames:v 1 "$out/15-frame.png"
+
+echo "--- leaving and coming back"
+start() { adb shell am start -W -n "$id/videoeditor.app.MainActivity" | grep -E "Status|LaunchState"; sleep 4; }
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+start
+alive "coming back"
+shot 16-back-again
+# Swiped away from the list of recent apps, then opened again.
+task=$(adb shell dumpsys activity activities | grep "$id" | grep -oE "(taskId=|Task\{[0-9a-f]+ #|t)[0-9]+" | grep -oE "[0-9]+$" | head -1)
+adb shell am stack remove "$task" || true
+sleep 2
+start
+alive "opening it again"
+shot 17-reopened
 adb logcat -d > "$out/logcat.txt"
 if grep -E "panicked|FATAL EXCEPTION|Fatal signal" "$out/logcat.txt"; then
   fail "the log has a crash in it"

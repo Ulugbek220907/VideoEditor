@@ -1,6 +1,7 @@
 package videoeditor.app;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.app.Dialog;
 import android.app.NativeActivity;
 import android.content.ActivityNotFoundException;
@@ -18,6 +19,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.ParcelFileDescriptor;
+import android.os.Process;
 import android.os.ext.SdkExtensions;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
@@ -70,9 +72,19 @@ public final class MainActivity extends NativeActivity {
         super.onCreate(null);
     }
 
+    /** The library's window loop can run only once in a process, so the
+     * process ends with the window and the next start is a fresh one. Every
+     * finished edit is already saved. */
+    @SuppressLint("MissingSuperCall")
+    @Override
+    protected void onDestroy() {
+        Process.killProcess(Process.myPid());
+    }
+
     // ---- Picking media ----
 
     /** Opens the system's picker for videos and photos, or for sounds. */
+    @SuppressLint("NewApi") // hasPhotoPicker() checks.
     public void pick(boolean sounds, boolean many) {
         runOnUiThread(() -> {
             if (!sounds && hasPhotoPicker()) {
