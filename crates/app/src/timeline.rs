@@ -52,6 +52,9 @@ pub(crate) const SNAP_COLOR: Color32 = Color32::from_rgb(250, 204, 21);
 /// Filters on the timeline.
 pub(crate) const FILTER_COLOR: Color32 = Color32::from_rgb(163, 230, 53);
 
+/// Effects on the timeline.
+pub(crate) const EFFECT_COLOR: Color32 = Color32::from_rgb(167, 139, 250);
+
 /// Something on the timeline.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Item {
@@ -1149,7 +1152,11 @@ impl Editor {
 
     fn paint_item(&mut self, painter: &egui::Painter, ctx: &egui::Context, p: &Placed, bounds: Rect) {
         let r = p.rect;
-        let color = if matches!(p.item, Item::Filter(_)) { FILTER_COLOR } else { p.track.color() };
+        let color = match p.item {
+            Item::Filter(id) if self.project.filter_item(id).is_some_and(|f| f.effect.is_some()) => EFFECT_COLOR,
+            Item::Filter(_) => FILTER_COLOR,
+            _ => p.track.color(),
+        };
         painter.rect_filled(r, 6, color.gamma_multiply(0.45));
         painter.rect_stroke(r, 6, Stroke::new(1.0, color), StrokeKind::Inside);
         let inner = painter.with_clip_rect(r.shrink(2.0).intersect(bounds));
@@ -1188,9 +1195,10 @@ impl Editor {
                 s.kind.label().to_owned()
             }),
             Item::Filter(id) => self.project.filter_item(id).map(|f| {
-                widgets::Icon::Filter.paint_sized(&inner, pos2(r.left() + 15.0, r.center().y), Color32::WHITE, 0.7);
+                let icon = if f.effect.is_some() { widgets::Icon::Effects } else { widgets::Icon::Filter };
+                icon.paint_sized(&inner, pos2(r.left() + 15.0, r.center().y), Color32::WHITE, 0.7);
                 text_x = r.left() + 29.0;
-                f.filter.label().to_owned()
+                f.label().to_owned()
             }),
             Item::Clip(_) => None,
         };

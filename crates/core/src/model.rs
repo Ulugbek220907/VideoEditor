@@ -1,5 +1,6 @@
 //! Project data model and timeline editing operations.
 
+use crate::effects::{Effect, Moment};
 use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
 use crate::pace::{Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};
@@ -1172,7 +1173,8 @@ pub const FILTER_DURATION: f64 = 3.0;
 
 /// A filter with a place of its own on the timeline: for its stretch of
 /// time it colours everything under it (the main track and the layers), the
-/// way an adjustment layer does. Shapes and texts keep their colours.
+/// way an adjustment layer does. Shapes and texts keep their colours. An
+/// [`Effect`] sits on the timeline in the same way.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct FilterItem {
     pub id: u64,
@@ -1183,18 +1185,37 @@ pub struct FilterItem {
     /// Colour adjustments on top of the filter.
     #[serde(default)]
     pub adjust: Adjust,
+    /// What it does to the picture when it is an effect; `strength` is then
+    /// how much of it there is.
+    #[serde(default)]
+    pub effect: Option<Effect>,
+    /// How fast a moving effect moves.
+    #[serde(default = "one")]
+    pub speed: f32,
+    /// Whether the effect follows the beats marked on the music.
+    #[serde(default)]
+    pub on_beat: bool,
     pub start: f64,
     pub duration: f64,
 }
 
 impl FilterItem {
     pub fn new(filter: Filter, start: f64) -> Self {
-        FilterItem { id: 0, filter, strength: 1.0, adjust: Adjust::default(), start, duration: FILTER_DURATION }
+        FilterItem { id: 0, filter, strength: 1.0, adjust: Adjust::default(), effect: None, speed: 1.0, on_beat: false, start, duration: FILTER_DURATION }
+    }
+
+    pub fn effect(effect: Effect, start: f64) -> Self {
+        FilterItem { strength: 0.7, effect: Some(effect), ..FilterItem::new(Filter::None, start) }
     }
 
     /// Whether it changes the picture at all.
     pub fn is_neutral(&self) -> bool {
-        (self.filter == Filter::None || self.strength <= 0.0) && self.adjust.is_identity()
+        let plain = (self.filter == Filter::None || self.strength <= 0.0) && self.adjust.is_identity();
+        plain && self.effect.is_none_or(|e| e.has_amount() && self.strength <= 0.0)
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.effect.map_or(self.filter.label(), Effect::label)
     }
 }
 
@@ -2101,6 +2122,37 @@ impl Project {
         let id = item.id;
         self.filters.push(item);
         id
+    }
+
+    /// Where in its movement an effect is at timeline time `t`.
+    pub fn moment(&self, item: &FilterItem, t: f64) -> Moment {
+        let Some(effect) = item.effect else { return Moment { t: 0.0, beat: None } };
+        let beat = (item.on_beat && effect.has_beat()).then(|| self.last_beat(t, effect.rest())).flatten();
+        Moment { t: (t - item.start) * effect.pace(item.speed), beat }
+    }
+
+    /// Whether any sound has beats marked on it.
+    pub fn has_beats(&self) -> bool {
+        self.audio.iter().any(|a| a.beat_times().next().is_some())
+    }
+
+    /// Seconds since the last beat at timeline time `t` and how many there
+    /// were before it, leaving out those that come sooner than `rest`
+    /// seconds after another one. `None` without any beats.
+    fn last_beat(&self, t: f64, rest: f64) -> Option<(f64, u32)> {
+        let mut beats: Vec<f64> = self.audio.iter().flat_map(|a| a.beat_times()).collect();
+        if beats.is_empty() {
+            return None;
+        }
+        beats.sort_by(f64::total_cmp);
+        let (mut last, mut n) = (f64::NEG_INFINITY, 0);
+        for b in beats.into_iter().take_while(|b| *b <= t + 1e-6) {
+            if b - last >= rest {
+                (last, n) = (b, n + 1);
+            }
+        }
+        // Before the first one, nothing has hit yet.
+        Some(((t - last).min(1e6), n))
     }
 
     pub fn filter_item(&self, id: u64) -> Option<&FilterItem> {

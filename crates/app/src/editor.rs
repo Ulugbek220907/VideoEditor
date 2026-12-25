@@ -14,6 +14,7 @@
 mod animate;
 mod export_ui;
 mod beats;
+mod effects_ui;
 mod graphs;
 mod jobs;
 mod keys;
@@ -205,6 +206,9 @@ pub struct Editor {
     /// Slow work the editor waits for.
     job: Option<jobs::Job>,
     beats: beats::Beats,
+    effect_tiles: effects_ui::EffectTiles,
+    /// Which group of effects is open, and for which item.
+    effect_tab: Option<(u64, editor_core::EffectGroup)>,
     /// Which page for speed is open, and for which clip.
     speed_page: Option<(u64, bool)>,
     /// Clips that were made to play forwards again, and their files.
@@ -293,6 +297,8 @@ impl Editor {
             voice: None,
             job: None,
             beats: Default::default(),
+            effect_tiles: Default::default(),
+            effect_tab: None,
             speed_page: None,
             reversed: Vec::new(),
             awake: false,

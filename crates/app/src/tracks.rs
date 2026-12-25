@@ -13,7 +13,7 @@
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
 use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
-use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
+use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -623,6 +623,7 @@ impl Editor {
         let t = v.t(pos.x).max(0.0);
         let file = match drag {
             LibraryDrag::File(path) => path,
+            LibraryDrag::Effect(_) => return LibraryDrop::FilterRow(t),
             LibraryDrag::Shape(_) | LibraryDrag::Text(_) => return LibraryDrop::Graphics(t),
             // A filter onto a clip colours that clip; anywhere else it gets a
             // place of its own on the timeline.
@@ -681,7 +682,7 @@ impl Editor {
             LibraryDrop::Layer(None, _) => "On a new layer",
             LibraryDrop::Audio(_) => "As a sound",
             LibraryDrop::Graphics(_) => "Here",
-            LibraryDrop::FilterRow(_) => "A filter over everything under it",
+            LibraryDrop::FilterRow(_) => "Over everything under it",
             LibraryDrop::OnClip(_) => "",
         };
         p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), ACCENT);
@@ -925,7 +926,7 @@ impl Editor {
             let named = |head: Option<Row>, name: &str| if head == Some(*row) { name.to_owned() } else { String::new() };
             let (tint, name, icon) = match *row {
                 Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & shapes"), Some(Icon::Text)),
-                Row::Filter(_) => (FILTER_COLOR, named(filter_head, "Filters"), Some(Icon::Filter)),
+                Row::Filter(_) => (EFFECT_COLOR, named(filter_head, "Effects"), Some(Icon::Effects)),
                 Row::NewLayer => (ACCENT, String::new(), None),
                 Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
                 Row::Main => (Color32::WHITE, "Main track".to_owned(), Some(Icon::Film)),
@@ -1127,8 +1128,9 @@ impl Editor {
             }
             Item::Filter(id) => {
                 if let Some(f) = self.project.filter_item(id) {
-                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", f.filter.label(), f.strength * 100.0) } else { f.filter.label().to_owned() };
-                    paint_box(p, r, bounds, FILTER_COLOR, Some(Icon::Filter), &label);
+                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", f.label(), f.strength * 100.0) } else { f.label().to_owned() };
+                    let (color, icon) = if f.effect.is_some() { (EFFECT_COLOR, Icon::Effects) } else { (FILTER_COLOR, Icon::Filter) };
+                    paint_box(p, r, bounds, color, Some(icon), &label);
                 }
             }
             Item::Audio(id) => {

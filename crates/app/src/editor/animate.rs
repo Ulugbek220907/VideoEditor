@@ -278,7 +278,7 @@ impl TransitionTiles {
 }
 
 /// The middle of a picture at the given size (or one colour without one).
-fn square(src: Option<Frame>, w: u32, h: u32, spare: [u8; 3]) -> Frame {
+pub(super) fn square(src: Option<Frame>, w: u32, h: u32, spare: [u8; 3]) -> Frame {
     let mut out = Frame::new(w, h);
     let src = src.filter(|s| s.width > 0 && s.height > 0);
     for y in 0..h {

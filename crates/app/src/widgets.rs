@@ -776,6 +776,8 @@ pub enum Icon {
     Key,
     Reverse,
     Beats,
+    /// Stars.
+    Effects,
     /// Two arrows in a circle: put another file in its place.
     Replace,
     /// A square leaving a trail: animations.
@@ -1057,6 +1059,18 @@ impl Icon {
             Icon::Reverse => {
                 for x in [-1.0, 8.5] {
                     p.add(egui::Shape::closed_line(vec![v(x - 8.0, 0.0), v(x, -6.0), v(x, 6.0)], s));
+                }
+            }
+            Icon::Effects => {
+                for (x, y, r) in [(-2.5, 1.5, 8.5), (7.0, -6.5, 4.0)] {
+                    let star: Vec<egui::Pos2> = (0..=32)
+                        .map(|i| {
+                            let a = i as f32 / 32.0 * std::f32::consts::TAU;
+                            // Pulled in between its four points.
+                            v(x + r * a.cos().powi(3), y + r * a.sin().powi(3))
+                        })
+                        .collect();
+                    p.add(egui::Shape::line(star, s));
                 }
             }
             Icon::Beats => {

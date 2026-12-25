@@ -21,10 +21,11 @@ pub(crate) enum Tab {
     Text,
     Shapes,
     Filters,
+    Effects,
 }
 
 impl Tab {
-    const ALL: [Tab; 5] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Shapes, Tab::Filters];
+    const ALL: [Tab; 6] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Shapes, Tab::Filters, Tab::Effects];
 
     fn label(self) -> &'static str {
         match self {
@@ -33,6 +34,7 @@ impl Tab {
             Tab::Text => "Text",
             Tab::Shapes => "Shapes",
             Tab::Filters => "Filters",
+            Tab::Effects => "Effects",
         }
     }
 
@@ -43,6 +45,7 @@ impl Tab {
             Tab::Text => Icon::Text,
             Tab::Shapes => Icon::Shape,
             Tab::Filters => Icon::Filter,
+            Tab::Effects => Icon::Effects,
         }
     }
 }
@@ -55,6 +58,7 @@ pub(crate) enum LibraryDrag {
     Text(TextStyle),
     /// A filter (or a saved look: filter, strength and adjustments).
     Filter(editor_core::Filter, f32, Option<editor_core::Adjust>),
+    Effect(editor_core::Effect),
 }
 
 /// Where on the timeline a library item was dropped.
@@ -70,7 +74,7 @@ pub(crate) enum LibraryDrop {
     Graphics(f64),
     /// A filter onto this clip (main track or layer).
     OnClip(u64),
-    /// A filter onto the timeline at a time: a filter item of its own.
+    /// A filter or effect onto the timeline at a time: an item of its own.
     FilterRow(f64),
 }
 
@@ -106,6 +110,7 @@ impl Editor {
             Tab::Text => self.texts_tab(ui),
             Tab::Shapes => self.shapes_tab(ui),
             Tab::Filters => self.filters_tab(ui),
+            Tab::Effects => self.effects_tab(ui),
         });
     }
 
@@ -395,7 +400,7 @@ impl Editor {
         };
         let current = match self.selection {
             Selection::Clip(id) | Selection::Overlay(id) => p.any_clip(id).map(|c| (c.filter, c.filter_strength, c.adjust)),
-            Selection::Filter(id) => p.filter_item(id).map(|f| (f.filter, f.strength, f.adjust)),
+            Selection::Filter(id) => p.filter_item(id).filter(|f| f.effect.is_none()).map(|f| (f.filter, f.strength, f.adjust)),
             _ => None,
         };
         let (filter, strength, adjust) = current.unwrap_or((editor_core::Filter::None, 1.0, editor_core::Adjust::default()));
@@ -409,7 +414,7 @@ impl Editor {
                     }
                 }
             }
-            Selection::Filter(id) => {
+            Selection::Filter(id) if self.project.filter_item(id).is_some_and(|f| f.effect.is_none()) => {
                 if let Some(item) = self.project.filter_item_mut(id) {
                     (item.filter, item.strength) = (f, s);
                     if let Some(a) = a {
@@ -455,6 +460,9 @@ impl Editor {
                         item.adjust = *a;
                     }
                 }
+            }
+            (LibraryDrag::Effect(effect), drop) => {
+                self.add_effect(*effect, drop_time(drop, self.time));
             }
             (LibraryDrag::Shape(kind), drop) => {
                 let t = drop_time(drop, self.time);

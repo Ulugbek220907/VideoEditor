@@ -53,6 +53,30 @@ impl Editor {
         None
     }
 
+    /// Makes sure the music has beats marked on it for the effect `id` to
+    /// follow; false while it is still being listened to.
+    pub(super) fn mark_music(&mut self, ctx: &egui::Context, id: u64) -> bool {
+        if self.project.has_beats() {
+            return true;
+        }
+        let from = self.project.filter_item(id).map_or(0.0, |f| f.start);
+        // The sound that plays with the effect, or else any.
+        let sounds = &self.project.audio;
+        let Some(a) = sounds.iter().find(|a| a.start <= from && a.start + a.duration() > from).or(sounds.first()) else { return true };
+        let (sound, path) = (a.id, a.path.clone());
+        let Some(found) = self.beats_of(ctx, &path) else { return false };
+        if found.is_empty() {
+            if let Some(f) = self.project.filter_item_mut(id) {
+                f.on_beat = false;
+            }
+            self.say(ctx, "There is no steady beat in this music");
+        } else if let Some(a) = self.project.audio_mut(sound) {
+            a.beats = every(&found, 1);
+            self.beats.offered.insert(sound);
+        }
+        true
+    }
+
     pub(super) fn beats_ui(&mut self, ui: &mut Ui, id: u64) {
         let ctx = ui.ctx().clone();
         let Some(a) = self.project.audio.iter().find(|a| a.id == id) else { return };

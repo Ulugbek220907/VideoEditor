@@ -68,6 +68,7 @@ fn project(orientation: Orientation) -> Project {
     p.add_shape(ShapeKind::Star, 1.0);
     p.add_audio(PathBuf::from("Background music with a long file name.mp3"), 30.0, 0.0);
     p.add_filter(editor_core::Filter::Cinematic, 1.0);
+    p.insert_filter(editor_core::FilterItem::effect(editor_core::Effect::NightVision, 2.0));
     // The first of each kind has keyframes.
     let key = |t: f64| editor_core::Key { t, x: 0.1 * t as f32, y: 0.2, size: 0.3 + 0.1 * t as f32, turn: 20.0 * t as f32, opacity: 1.0 };
     let keys = editor_core::Keys { list: vec![key(0.0), key(1.5)], ..Default::default() };

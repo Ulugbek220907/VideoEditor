@@ -132,6 +132,10 @@ impl Editor {
                     self.add_filter_item(editor_core::Filter::Film, self.time);
                     ui.close();
                 }
+                if item(ui, true, "Effect on the timeline", "") {
+                    self.add_effect(editor_core::Effect::Glitch, self.time);
+                    ui.close();
+                }
                 if item(ui, true, "Music or sound…", "") {
                     self.open_browser(Pick::Audio, shared);
                     ui.close();

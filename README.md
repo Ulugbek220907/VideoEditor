@@ -107,6 +107,12 @@ inspector for wide ones).
   one side of a line (split screens) or a band, with soft edges and invert.
   Drag the mask on the preview to place it
 - **Crop** by hand or to a shape, and **freeze** the picture under the playhead
+- **Effects**: 38 of them on rows of their own on the timeline (glitch, VHS,
+  old TV, shake, pulse, flash, glow, light leak, blur, miniature, mosaic, old
+  film, sketch, comic, mirror, kaleidoscope, snow, rain, confetti and more),
+  picked from moving previews, with their amount and speed. One switch lets an
+  effect hit on every beat of the music. Flashing light stays under three
+  times a second, whatever is set
 - **Speed**: 0.1x to 10x, or a **speed curve** (Montage, Hero, Bullet, Jump,
   Flash in / out, or your own points on a graph). The sound keeps its pitch
   unless you switch that off

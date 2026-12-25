@@ -83,10 +83,13 @@ impl Compositor {
                 }
             }
         }
-        // Filters on the timeline colour the picture so far (main track and
-        // layers), not the shapes and texts drawn over it.
+        // Filters and effects on the timeline change the picture so far (main
+        // track and layers), not the shapes and texts drawn over it.
         for f in &project.filters {
             if t >= f.start && t < f.start + f.duration && !f.is_neutral() {
+                if let Some(effect) = f.effect {
+                    effect.draw(f.strength, project.moment(f, t), out, &mut self.a);
+                }
                 crate::look::grade_frame(out, f.filter, f.strength, &f.adjust, seed);
             }
         }
@@ -1060,6 +1063,46 @@ mod tests {
         assert_eq!(back.filters, p.filters);
         let old = p.to_json().replace("\"filters\":", "\"unused\":");
         assert!(Project::from_json(&old).unwrap().filters.is_empty());
+    }
+
+    #[test]
+    fn effects_sit_on_the_timeline() {
+        let mut p = project(Orientation::Landscape);
+        let plain = render(&p, 1.0, 32, 18);
+        let id = p.insert_filter(crate::model::FilterItem::effect(crate::Effect::Negative, 0.5));
+        p.filter_item_mut(id).unwrap().strength = 1.0;
+        let shown = render(&p, 1.0, 32, 18);
+        assert_eq!(shown.pixel(16, 9)[0], 255 - plain.pixel(16, 9)[0]);
+        assert_eq!(render(&p, 0.2, 32, 18), render(&project(Orientation::Landscape), 0.2, 32, 18));
+        // On the beat it is there with each beat, and gone in between.
+        let audio = p.add_audio("a".into(), 10.0, 0.0);
+        p.audio_mut(audio).unwrap().beats = vec![1.0, 2.0];
+        p.filter_item_mut(id).unwrap().on_beat = true;
+        assert_eq!(render(&p, 1.0, 32, 18), shown);
+        assert_eq!(render(&p, 1.9, 32, 18), render(&project(Orientation::Landscape), 1.9, 32, 18));
+        assert_eq!(render(&p, 0.8, 32, 18), render(&project(Orientation::Landscape), 0.8, 32, 18));
+        // Without any beats it is simply there.
+        p.audio.clear();
+        assert_eq!(render(&p, 1.0, 32, 18), shown);
+        let back = Project::from_json(&p.to_json()).unwrap();
+        assert_eq!(back.filters, p.filters);
+    }
+
+    #[test]
+    fn flashes_stay_calm() {
+        let mut p = project(Orientation::Landscape);
+        let id = p.insert_filter(crate::model::FilterItem::effect(crate::Effect::Flash, 0.0));
+        let audio = p.add_audio("a".into(), 10.0, 0.0);
+        p.audio_mut(audio).unwrap().beats = (0..40).map(|i| i as f64 * 0.1).collect();
+        for on_beat in [false, true] {
+            let f = p.filter_item_mut(id).unwrap();
+            (f.speed, f.on_beat, f.strength, f.duration) = (4.0, on_beat, 1.0, 3.0);
+            let f = f.clone();
+            // Counts how often it lights up in two seconds.
+            let light: Vec<f64> = (0..240).map(|i| p.moment(&f, i as f64 / 120.0)).map(|m| m.beat.map_or(m.t % 0.5, |b| b.0)).collect();
+            let hits = light.windows(2).filter(|w| w[1] < w[0]).count();
+            assert!((4..=6).contains(&hits), "{hits} flashes in two seconds");
+        }
     }
 
     #[test]

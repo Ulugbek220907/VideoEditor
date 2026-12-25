@@ -18,6 +18,7 @@
 pub mod audio;
 pub mod beats;
 pub mod compose;
+pub mod effects;
 pub mod export;
 pub mod frames;
 pub mod fx;
@@ -32,6 +33,7 @@ pub mod sdf;
 mod stretch;
 pub mod text;
 
+pub use effects::{Effect, EffectGroup, Moment, EFFECT_SPEED};
 pub use keys::{Glide, Key, Keyed, Keys};
 pub use media::{Frame, MediaBackend};
 pub use model::*;

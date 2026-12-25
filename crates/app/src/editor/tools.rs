@@ -14,6 +14,7 @@ use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
 pub(crate) enum Act {
     AddMedia,
     AddFilter,
+    AddEffect,
     AddLayer,
     AddText,
     AddAudio,
@@ -77,6 +78,7 @@ impl Editor {
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
                 t.push(act(Icon::Layers, "Overlay", Act::AddLayer, true, ""));
+                t.push(act(Icon::Effects, "Effects", Act::AddEffect, some, ""));
                 t.push(act(Icon::Filter, "Filters", Act::AddFilter, some, ""));
                 t.push(sheet(Icon::Shape, "Shapes", Sheet::AddShape, true));
                 t.push(sheet(Icon::Format, "Format", Sheet::Settings, true));
@@ -88,6 +90,7 @@ impl Editor {
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(sheet(Icon::Shape, "Shape", Sheet::AddShape, true));
                 t.push(act(Icon::Filter, "Filter", Act::AddFilter, true, "Put a filter on the timeline at the playhead"));
+                t.push(act(Icon::Effects, "Effect", Act::AddEffect, true, "Put an effect on the timeline at the playhead"));
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, "Add music or sounds"));
                 t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
                 t.push(act(Icon::Split, "Split", Act::Split, some, "Split the clip under the playhead (Ctrl+B)"));
@@ -160,6 +163,10 @@ impl Editor {
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 self.common_tools(&mut t);
             }
+            Selection::Filter(id) if p.filter_item(id).is_some_and(|f| f.effect.is_some()) => {
+                t.push(sheet(Icon::Effects, "Effects", Sheet::Effect, true));
+                self.common_tools(&mut t);
+            }
             Selection::Filter(_) => {
                 t.push(sheet(Icon::Filter, "Filter", Sheet::Filter, true));
                 t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
@@ -192,6 +199,9 @@ impl Editor {
             Act::AddMedia => self.open_browser(Pick::Media, shared),
             Act::AddFilter => {
                 self.add_filter_item(editor_core::Filter::Film, self.time);
+            }
+            Act::AddEffect => {
+                self.add_effect(editor_core::Effect::Glitch, self.time);
             }
             Act::AddLayer => self.open_browser(Pick::Overlay, shared),
             Act::AddAudio => self.open_browser(Pick::Audio, shared),
@@ -378,7 +388,11 @@ impl Editor {
             }
             Selection::Text(id) => ("Text".into(), p.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default()),
             Selection::Shape(id) => ("Shape".into(), p.shape(id).map(|s| format!("{} · {:.1} s", s.kind.label(), s.duration)).unwrap_or_default()),
-            Selection::Filter(id) => ("Filter".into(), p.filter_item(id).map(|f| format!("{} · {:.1} s", f.filter.label(), f.duration)).unwrap_or_default()),
+            Selection::Filter(id) => {
+                let f = p.filter_item(id);
+                let kind = if f.is_some_and(|f| f.effect.is_some()) { "Effect" } else { "Filter" };
+                (kind.into(), f.map(|f| format!("{} · {:.1} s", f.label(), f.duration)).unwrap_or_default())
+            }
             Selection::Audio(id) => {
                 let detail = p.audio.iter().find(|a| a.id == id).map(|a| format!("{} · {:.1} s", name(&a.path), a.duration())).unwrap_or_default();
                 ("Sound".into(), detail)

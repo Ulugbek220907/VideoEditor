@@ -33,6 +33,7 @@ pub(crate) enum Sheet {
     Animate,
     Keys,
     Beats,
+    Effect,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -62,6 +63,7 @@ impl Sheet {
             Sheet::Animate => "Animate",
             Sheet::Keys => "Keyframes",
             Sheet::Beats => "Beats",
+            Sheet::Effect => "Effects",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -448,6 +450,7 @@ impl Editor {
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => self.filter_ui(ui, id),
             (Sheet::Filter, Selection::Filter(id)) => self.filter_item_ui(ui, id),
+            (Sheet::Effect, Selection::Filter(id)) => self.effect_ui(ui, id),
             (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => self.clip_speed_ui(ui, id),
             (Sheet::Speed, Selection::Audio(id)) => self.sound_speed_ui(ui, id),
             (Sheet::Beats, Selection::Audio(id)) => self.beats_ui(ui, id),
