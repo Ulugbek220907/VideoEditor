@@ -119,6 +119,9 @@ impl Editor {
                 }
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, video));
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, sound));
+                if main {
+                    t.push(sheet(Icon::Pauses, "Pauses", Sheet::Pauses, sound && !detached));
+                }
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
@@ -187,6 +190,7 @@ impl Editor {
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, true));
                 t.push(sheet(Icon::Fade, "Fade", Sheet::Fade, true));
                 t.push(sheet(Icon::Beats, "Beats", Sheet::Beats, true));
+                t.push(sheet(Icon::Pauses, "Pauses", Sheet::Pauses, true));
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, true));
                 t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
                 self.common_tools(&mut t);

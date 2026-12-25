@@ -104,6 +104,14 @@ impl Default for Anims {
 }
 
 impl Anims {
+    /// For something that is cut in two: it still comes in at its start and
+    /// goes at its end, but does neither at the cut. Returns the second half's.
+    pub fn cut(&mut self) -> Anims {
+        let second = Anims { enter: Anim::None, ..*self };
+        self.exit = Anim::None;
+        second
+    }
+
     pub fn is_still(&self) -> bool {
         self.enter == Anim::None && self.exit == Anim::None
     }

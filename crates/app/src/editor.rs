@@ -23,6 +23,7 @@ mod library;
 mod listen_ui;
 mod look_ui;
 mod menu;
+mod pauses_ui;
 mod people_ui;
 mod phone;
 mod preview;
@@ -234,6 +235,7 @@ pub struct Editor {
     /// The project is being saved as a file.
     transfer: Option<crate::transfer::Transfer>,
     beats: beats::Beats,
+    pauses: pauses_ui::Pauses,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -339,6 +341,7 @@ impl Editor {
             job: None,
             transfer: None,
             beats: Default::default(),
+            pauses: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,

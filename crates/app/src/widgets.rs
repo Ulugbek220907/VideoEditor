@@ -653,7 +653,7 @@ impl<'a> Slide<'a> {
                 let galley = fitting(ui.painter(), self.label, FontId::proportional(14.0), DIM, rect.width());
                 ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DIM);
             }
-            ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x - 76.0).clamp(40.0, 420.0);
+            ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x - 84.0).clamp(40.0, 420.0);
             let (lo, hi) = self.range;
             let show = self.show;
             let mut v = value.to_f64();
@@ -866,6 +866,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// Speech with a quiet moment in it.
+    Pauses,
     /// Something behind a person.
     Behind,
     Front,
@@ -1249,6 +1251,14 @@ impl Icon {
             Icon::Beats => {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
+                }
+            }
+            Icon::Pauses => {
+                for (x, h) in [(-9.0, 4.0), (-5.5, 7.5), (5.5, 7.5), (9.0, 4.0)] {
+                    line((x, -h), (x, h));
+                }
+                for y in [-7.0, -2.0, 3.0] {
+                    line((0.0, y), (0.0, y + 4.0));
                 }
             }
             Icon::Freeze => {

@@ -1126,6 +1126,7 @@ impl Editor {
             }
         }
 
+        self.paint_pauses(&painter, g.video.y_range(), |t| g.x(t));
         if let Some(from) = self.recording_from() {
             let strip = Rect::from_min_max(pos2(g.x(from), g.video.top()), pos2(g.cx, g.video.bottom()));
             crate::editor::voice::paint_recording(&painter, strip);

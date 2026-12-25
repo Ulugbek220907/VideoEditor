@@ -148,6 +148,9 @@ inspector for wide ones).
   save, so captions made elsewhere can be used here and the other way round
 - **Projects as files**: a project with all its videos, sounds and fonts in one
   file, to keep it safe or go on with it on another phone or computer
+- **Cut out pauses**: finds the moments in which nobody speaks, shows them on
+  the timeline and takes them out in one go. Captions, texts and layers stay
+  with their pictures, music goes on through the cuts
 - **Voice-over**: record your voice while the video plays, lined up with the
   picture. The video's sound can be heard meanwhile (use earphones)
 - **Audio**: clip volume / mute, split, speed (0.1x to 10x). Sounds keep the

@@ -1461,7 +1461,7 @@ impl Project {
         }
     }
 
-    fn new_id(&mut self) -> u64 {
+    pub(crate) fn new_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -1622,6 +1622,7 @@ impl Project {
         second.id = self.new_id();
         let id = second.id;
         self.clips[index].end = cut;
+        second.anim = self.clips[index].anim.cut();
         self.clips.insert(index + 1, second);
         Some(id)
     }
@@ -1935,6 +1936,7 @@ impl Project {
         second.clip.id = self.new_id();
         let new_id = second.clip.id;
         self.overlays[index].clip.end = cut;
+        second.clip.anim = self.overlays[index].clip.anim.cut();
         self.overlays.insert(index + 1, second);
         Some(new_id)
     }
@@ -1967,6 +1969,7 @@ impl Project {
             }
         }
         first.duration = local;
+        second.anim = first.anim.cut();
         second.words.iter_mut().for_each(|w| *w -= local as f32);
         self.texts.insert(index + 1, second);
         Some(new_id)
@@ -2274,6 +2277,7 @@ impl Project {
         second.id = self.new_id();
         let new_id = second.id;
         self.shapes[index].duration = local;
+        second.anim = self.shapes[index].anim.cut();
         self.shapes.insert(index + 1, second);
         Some(new_id)
     }

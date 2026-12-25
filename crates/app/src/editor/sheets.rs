@@ -43,6 +43,8 @@ pub(crate) enum Sheet {
     PasteLook,
     /// Captions from speech, and the language that is spoken.
     Listen,
+    /// Moments in which nobody speaks.
+    Pauses,
     Language,
     Crop,
     Stickers,
@@ -90,6 +92,7 @@ impl Sheet {
             Sheet::Language => "Spoken language",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
+            Sheet::Pauses => "Cut out pauses",
             Sheet::Record => "Voice-over",
         }
     }
@@ -447,6 +450,7 @@ impl Editor {
             (Sheet::PasteLook, _) if self.can_paste_look() => self.paste_look_ui(ui),
             (Sheet::Language, _) => self.language_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
+            (Sheet::Pauses, selection) => self.pauses_ui(ui, selection),
             (Sheet::AddShape, _) => {
                 if wide {
                     widgets::note(ui, "Boxes, circles and arrows to point things out, or banners behind text");

@@ -84,6 +84,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > • Written from speech, right on your phone and without internet
 > • 99 languages, or translated into English
 > • Words that light up as they are said
+> • Pauses in what is said, cut out in one tap
 > • Open and save subtitle files
 >
 > SOUND
