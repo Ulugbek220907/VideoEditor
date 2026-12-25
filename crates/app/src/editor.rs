@@ -198,6 +198,8 @@ pub struct Editor {
     awake: bool,
     /// Only the picture, as big as the screen (phones).
     fullscreen: bool,
+    /// The phone was turned sideways for it.
+    sideways: bool,
     sticker_tab: usize,
 }
 
@@ -274,6 +276,7 @@ impl Editor {
             voice: None,
             awake: false,
             fullscreen: false,
+            sideways: false,
             sticker_tab: 0,
             backend,
         })
@@ -1260,7 +1263,7 @@ impl Editor {
         let (anchor, offset) = if self.wide {
             (Align2::CENTER_TOP, 64.0)
         } else if self.exporting() || self.fullscreen || self.picture_bottom <= 0.0 {
-            (Align2::CENTER_BOTTOM, -84.0 - platform::safe_insets(ctx).1)
+            (Align2::CENTER_BOTTOM, -84.0 - platform::safe_insets(ctx).bottom)
         } else {
             (Align2::CENTER_BOTTOM, self.picture_bottom - ctx.content_rect().bottom() - 10.0)
         };

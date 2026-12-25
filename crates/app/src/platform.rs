@@ -90,12 +90,16 @@ impl Dirs {
     }
 }
 
-/// Space at the top and bottom of the window, in points, that is covered by
-/// system bars (status bar, navigation bar) or the on-screen keyboard.
+/// Space at the sides of the window, in points, that is covered by system
+/// bars (status bar, navigation bar) or the camera.
 #[cfg(not(target_os = "android"))]
-pub fn safe_insets(_ctx: &egui::Context) -> (f32, f32) {
-    (0.0, 0.0)
+pub fn safe_insets(_ctx: &egui::Context) -> egui::epaint::MarginF32 {
+    egui::epaint::MarginF32::ZERO
 }
+
+/// Turns a phone sideways, or upright again. Computers have no need to.
+#[cfg(not(target_os = "android"))]
+pub fn sideways(_on: bool) {}
 
 /// A light tap felt in the hand, when something snaps into place. Computers
 /// have none.

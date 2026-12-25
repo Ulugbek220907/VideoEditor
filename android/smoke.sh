@@ -57,26 +57,25 @@ alive() {
   if adb logcat -d | grep -q "ANR in $id"; then fail "the app hangs after: $1"; fi
 }
 # Waits for something of the system's own screens and taps it. Takes a regular
-# expression for its text or description, and "last" for the last one that
+# expression for its text or description, and "second" for the second one that
 # fits instead of the first.
 find_node() {
   adb shell uiautomator dump /sdcard/smoke-ui.xml > /dev/null 2>&1 || return 1
   adb shell cat /sdcard/smoke-ui.xml | tr '>' '\n' > "$out/ui.txt"
   python3 - "$out/ui.txt" "$1" "${2:-first}" <<'P'
 import re, sys
-found = None
+found = False
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     words = re.findall(r'(?:text|content-desc|resource-id)="([^"]*)"', line)
     b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', line)
     if b and any(re.search(sys.argv[2], w) for w in words):
         x1, y1, x2, y2 = map(int, b.groups())
         if x2 > x1 and y2 > y1:
-            found = ((x1 + x2) // 2, (y1 + y2) // 2)
-            if sys.argv[3] == "first":
-                break
-if not found:
-    sys.exit(1)
-print(*found)
+            if found or sys.argv[3] == "first":
+                print((x1 + x2) // 2, (y1 + y2) // 2)
+                sys.exit(0)
+            found = True
+sys.exit(1)
 P
 }
 tap_node() {
@@ -115,6 +114,8 @@ for n in $(seq 15); do
   [ "$n" = 15 ] && echo "the video is still not in the media library"
   sleep 2
 done
+# The file picker remembers from before that there were none.
+for p in com.google.android.documentsui com.android.documentsui; do adb shell am force-stop "$p" || true; done
 
 adb uninstall "$id" > /dev/null 2>&1 || true
 adb install "$apk" > /dev/null
@@ -128,14 +129,24 @@ echo "--- picking a video"
 tap 206 150 4
 shot 2-picker
 video="^(Video([^s]|$)|smoke-video)"
-if ! tap_node "$video" 5; then
+no_video() {
+  echo "What the picker could know:"
+  adb shell content query --uri content://media/external/file --projection _id:_data:media_type:date_modified 2>&1 | grep smoke || true
+  adb shell content query --uri content://com.android.providers.media.documents/root 2>&1 | head -8 || true
+  adb shell content query --uri content://com.android.providers.media.documents/root/videos_root/recent 2>&1 | head -4 || true
+  adb logcat -d | grep -iE "documentsui|MediaDocumentsProvider|MediaProvider" | tail -30 | cut -c1-220 || true
+  fail "the picker shows no video"
+}
+if ! tap_node "$video" 8; then
   # Older systems open their file picker, which may start at an empty list of
   # recent files. All videos are in its side menu, by folder.
-  tap_node "^Show roots$" 2 || fail "the picker shows no video"
-  tap_node "^Videos$" 3 last || true
+  tap_node "^Show roots$" 2 || no_video
+  shot 2-picker-menu
+  # The first one is the button above the list.
+  tap_node "^Videos$" 3 second || no_video
   shot 2-picker-videos
   tap_node "^Camera$" 3 || true
-  tap_node "$video" 5 || fail "the picker shows no video"
+  tap_node "$video" 5 || no_video
 fi
 shot 3-picked
 tap_node "^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$" 4 || true
@@ -217,6 +228,25 @@ sleep 2
 start
 alive "opening it again"
 shot 17-reopened
+
+echo "--- a wide video in full screen"
+held() { adb shell dumpsys window displays | grep -oE "cur=[0-9]+x[0-9]+" | head -1 | tr -c '0-9\n' ' ' | awk '{ print ($1 > $2) ? "sideways" : "upright" }'; }
+tap 206 300 5
+tap -138 63 2
+tap 130 -174 2
+shot 18-wide
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+tap -28 -255 5
+alive "turning sideways"
+shot 19-full-screen
+[ "$(held)" = sideways ] || fail "a wide video does not turn the phone sideways"
+adb shell input keyevent KEYCODE_BACK
+sleep 5
+alive "turning back"
+shot 20-upright
+[ "$(held)" = upright ] || fail "the phone stays sideways after the full screen"
+
 adb logcat -d > "$out/logcat.txt"
 if grep -E "panicked|FATAL EXCEPTION|Fatal signal" "$out/logcat.txt"; then
   fail "the log has a crash in it"

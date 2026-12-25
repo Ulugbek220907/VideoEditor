@@ -114,8 +114,9 @@ fn every_panel_fits_its_space() {
     let (shared, backend, tmp) = shared("layout");
 
     // Window sizes in points: laptops and monitors (also at 125% and 150%
-    // scaling), phones, and a tablet held upright.
-    let sizes = [(1024.0, 640.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0), (360.0, 740.0), (412.0, 915.0), (800.0, 1280.0)];
+    // scaling), phones, a tablet held upright, and what phones show for a
+    // moment while they are turned, or beside another app.
+    let sizes = [(1024.0, 640.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0), (360.0, 740.0), (412.0, 915.0), (800.0, 1280.0), (780.0, 360.0), (320.0, 300.0)];
     let mut problems = Vec::new();
     let mut checked = 0;
     for orientation in [Orientation::Portrait, Orientation::Landscape] {

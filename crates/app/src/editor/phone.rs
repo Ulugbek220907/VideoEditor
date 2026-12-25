@@ -31,6 +31,12 @@ fn bar(fill: Color32, x: i8, y: i8) -> egui::Frame {
 
 impl Editor {
     pub(super) fn phone_ui(&mut self, ui: &mut Ui, shared: &Shared, back: &mut bool) -> (Option<Action>, PreviewAsk) {
+        // A wide video would be a small strip on an upright phone.
+        let turn = self.fullscreen && self.project.settings.aspect() > 1.0;
+        if turn != self.sideways {
+            self.sideways = turn;
+            crate::platform::sideways(turn);
+        }
         if self.fullscreen {
             self.fullscreen_ui(ui);
             return (None, PreviewAsk::Nothing);

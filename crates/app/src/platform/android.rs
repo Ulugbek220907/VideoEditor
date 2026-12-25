@@ -256,34 +256,50 @@ fn decode_photo(path: &Path, max_w: u32, max_h: u32) -> Result<(Frame, (u32, u32
     }
 }
 
-/// Space at the top and bottom of the window, in points, that is covered by
-/// system bars.
-pub fn safe_insets(ctx: &egui::Context) -> (f32, f32) {
+/// Turns a phone sideways, or upright again. Tablets stay as they are held.
+pub fn sideways(on: bool) {
+    tell("sideways", "(Z)V", &[JValue::Bool(on as u8)]);
+}
+
+/// Space at the sides of the window, in points, that is covered by system
+/// bars or the camera.
+pub fn safe_insets(ctx: &egui::Context) -> egui::epaint::MarginF32 {
     use std::time::{Duration, Instant};
-    static CACHE: Mutex<Option<(Instant, (f32, f32))>> = Mutex::new(None);
-    static BEGUN: OnceLock<Instant> = OnceLock::new();
-    let max_age = Duration::from_secs(1);
-    let mut cache = CACHE.lock().unwrap();
-    let pixels = match *cache {
-        Some((at, value)) if at.elapsed() < max_age => value,
+    struct Known {
+        at: Instant,
+        pixels: egui::epaint::MarginF32,
+        /// The window's size, and since when it has been that.
+        window: egui::Vec2,
+        since: Instant,
+    }
+    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
+    let window = ctx.viewport_rect().size();
+    let now = Instant::now();
+    let mut known = KNOWN.lock().unwrap();
+    let since = known.as_ref().filter(|k| k.window == window).map_or(now, |k| k.since);
+    // They settle a moment after the app opens or the screen is turned.
+    // Later, when something is drawn is soon enough: an idle app must not
+    // keep the phone busy.
+    let settling = now - since < Duration::from_secs(5);
+    let max_age = Duration::from_millis(if settling { 250 } else { 1000 });
+    let pixels = match &*known {
+        Some(k) if k.window == window && k.at.elapsed() < max_age => k.pixels,
         _ => {
-            let value = APP.get().map_or((0.0, 0.0), insets_px);
-            *cache = Some((Instant::now(), value));
-            value
+            let pixels = APP.get().map_or(egui::epaint::MarginF32::ZERO, insets_px);
+            *known = Some(Known { at: now, pixels, window, since });
+            pixels
         }
     };
-    // They settle while the app opens. Later, when something is drawn is soon
-    // enough: an idle app must not keep the phone busy.
-    if BEGUN.get_or_init(Instant::now).elapsed() < Duration::from_secs(10) {
+    if settling {
         ctx.request_repaint_after(max_age);
     }
-    let ppp = ctx.pixels_per_point();
-    (pixels.0 / ppp, pixels.1 / ppp)
+    pixels / ctx.pixels_per_point()
 }
 
 /// Window insets in pixels: asks the window itself, falls back to the
 /// activity's content rectangle, then to a typical status bar height.
-fn insets_px(app: &AndroidApp) -> (f32, f32) {
+fn insets_px(app: &AndroidApp) -> egui::epaint::MarginF32 {
+    let upright = |top: f32, bottom: f32| egui::epaint::MarginF32 { left: 0.0, right: 0.0, top, bottom };
     match window_insets(app) {
         Ok(Some(insets)) => return insets,
         Ok(None) => {}
@@ -292,13 +308,13 @@ fn insets_px(app: &AndroidApp) -> (f32, f32) {
     let content = app.content_rect();
     let height = app.native_window().map_or(0, |w| w.height());
     if content.bottom > content.top && height > 0 && (content.top > 0 || content.bottom < height) {
-        return (content.top as f32, (height - content.bottom).max(0) as f32);
+        return upright(content.top as f32, (height - content.bottom).max(0) as f32);
     }
     let density = app.config().density().unwrap_or(160) as f32 / 160.0;
-    (28.0 * density, 0.0)
+    upright(28.0 * density, 0.0)
 }
 
-fn window_insets(app: &AndroidApp) -> Result<Option<(f32, f32)>, jni::errors::Error> {
+fn window_insets(app: &AndroidApp) -> Result<Option<egui::epaint::MarginF32>, jni::errors::Error> {
     let vm = unsafe { jni::JavaVM::from_raw(app.vm_as_ptr().cast())? };
     let mut env = vm.attach_current_thread()?;
     let activity = unsafe { JObject::from_raw(app.activity_as_ptr().cast()) };
@@ -312,9 +328,13 @@ fn window_insets(app: &AndroidApp) -> Result<Option<(f32, f32)>, jni::errors::Er
         // The stable ones are the system's bars alone, without the keyboard:
         // typing has a field of its own above that, and the picture stays as
         // it is behind them.
-        let top = env.call_method(&insets, "getStableInsetTop", "()I", &[])?.i()?;
-        let bottom = env.call_method(&insets, "getStableInsetBottom", "()I", &[])?.i()?;
-        Ok(Some((top.max(0) as f32, bottom.max(0) as f32)))
+        let camera = env.call_method(&insets, "getDisplayCutout", "()Landroid/view/DisplayCutout;", &[])?.l()?;
+        let mut side = |name: &str| -> Result<f32, jni::errors::Error> {
+            let bar = env.call_method(&insets, format!("getStableInset{name}"), "()I", &[])?.i()?;
+            let camera = if camera.is_null() { 0 } else { env.call_method(&camera, format!("getSafeInset{name}"), "()I", &[])?.i()? };
+            Ok(bar.max(camera).max(0) as f32)
+        };
+        Ok(Some(egui::epaint::MarginF32 { left: side("Left")?, right: side("Right")?, top: side("Top")?, bottom: side("Bottom")? }))
     })();
     if result.is_err() {
         let _ = env.exception_clear();

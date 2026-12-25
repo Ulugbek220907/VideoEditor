@@ -8,7 +8,9 @@ import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
+import android.content.res.Configuration;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Canvas;
@@ -65,11 +67,43 @@ public final class MainActivity extends NativeActivity {
     private Dialog typing;
     /** Whether the field above the keyboard is open or about to be. */
     private boolean isTyping;
+    /** Whether a wide video fills the screen. */
+    private boolean sideways;
 
     @Override
     protected void onCreate(Bundle state) {
         // The app keeps its own state in files; it always starts afresh.
         super.onCreate(null);
+        turn();
+    }
+
+    // ---- Which way up ----
+
+    /** Turns phones sideways for a wide video that fills the screen, or back. */
+    public void sideways(boolean on) {
+        runOnUiThread(() -> {
+            sideways = on;
+            turn();
+        });
+    }
+
+    /** Phones are held upright here. Tablets, and phones folded open, may be
+     * held any way. */
+    @SuppressLint("SourceLockedOrientationActivity")
+    private void turn() {
+        boolean big = getResources().getConfiguration().smallestScreenWidthDp >= 600;
+        int wanted = big ? ActivityInfo.SCREEN_ORIENTATION_FULL_USER
+                : sideways ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : ActivityInfo.SCREEN_ORIENTATION_PORTRAIT;
+        if (getRequestedOrientation() != wanted) {
+            setRequestedOrientation(wanted);
+        }
+    }
+
+    @Override
+    public void onConfigurationChanged(Configuration now) {
+        super.onConfigurationChanged(now);
+        turn();
     }
 
     /** The library's window loop can run only once in a process, so the

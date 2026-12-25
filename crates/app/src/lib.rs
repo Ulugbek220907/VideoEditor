@@ -71,11 +71,10 @@ impl eframe::App for EditorApp {
         let began = std::time::Instant::now();
         // The whole of the last frame, without waiting for the screen.
         let last = frame.info().cpu_usage.unwrap_or(0.0);
-        // Keep clear of the status bar, navigation bar and keyboard.
+        // Keep clear of the status bar, the navigation bar and the camera.
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, widgets::BG);
-        let (top, bottom) = platform::safe_insets(ui.ctx());
-        let safe = egui::Rect::from_min_max(full.min + egui::vec2(0.0, top), full.max - egui::vec2(0.0, bottom));
+        let safe = full - platform::safe_insets(ui.ctx());
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| match &mut self.screen {
                 Screen::Home(home) => {
