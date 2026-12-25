@@ -14,6 +14,7 @@
 mod animate;
 mod export_ui;
 mod beats;
+mod blend_ui;
 mod captions_ui;
 mod effects_ui;
 mod graphs;
@@ -236,6 +237,7 @@ pub struct Editor {
     transfer: Option<crate::transfer::Transfer>,
     beats: beats::Beats,
     pauses: pauses_ui::Pauses,
+    mixes: blend_ui::Mixes,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -342,6 +344,7 @@ impl Editor {
             transfer: None,
             beats: Default::default(),
             pauses: Default::default(),
+            mixes: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,

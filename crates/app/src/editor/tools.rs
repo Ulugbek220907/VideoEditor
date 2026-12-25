@@ -122,6 +122,9 @@ impl Editor {
                 if main {
                     t.push(sheet(Icon::Pauses, "Pauses", Sheet::Pauses, sound && !detached));
                 }
+                if !main {
+                    t.push(sheet(Icon::Blend, "Blend", Sheet::Blend, true));
+                }
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
                 t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
@@ -134,8 +137,8 @@ impl Editor {
                     t.push(sheet(Icon::Transition, "Transition", Sheet::Transition, index > 0));
                 }
                 t.push(sheet(Icon::Mask, "Mask", Sheet::Mask, true));
-                t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
                 if main {
+                    t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
                     t.push(act(Icon::Freeze, "Freeze", Act::Freeze, video, "Hold the picture under the playhead for 2 seconds"));
                 }
                 let back = c.is_some_and(|c| c.forward.is_some());

@@ -132,6 +132,10 @@ pub fn set_touch(ctx: &egui::Context, on: bool) {
 fn named(resp: &Response, ui: &Ui, on: bool, name: &str) {
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+    if on {
+        // For a row that wants to start where the choice is.
+        ui.data_mut(|d| d.insert_temp(egui::Id::unique(CHOSEN), Some(resp.rect)));
+    }
 }
 
 /// `v` kept between `lo` and `hi`. The usual `clamp` stops the program when
@@ -452,6 +456,9 @@ pub fn fade_ends(ui: &Ui, rect: Rect, offset: f32, length: f32, color: Color32) 
     }
 }
 
+/// Where the last chosen thing on the screen is remembered.
+const CHOSEN: &str = "chosen";
+
 /// A row that is swiped sideways. It starts at the margin like everything
 /// else, but runs on to the edge of the screen, fading into `back` there, so
 /// that one sees it goes on.
@@ -468,7 +475,21 @@ pub fn swipe_row(ui: &mut Ui, id: &str, back: Color32, add: impl FnOnce(&mut Ui)
         .content_margin(egui::Margin::symmetric(gap::L as i8, 0))
         .scroll_source(no_bar())
         .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut wide, |ui| ui.horizontal(add));
+        .show(&mut wide, |ui| {
+            let chosen = egui::Id::unique(CHOSEN);
+            let shown = ui.scope_id().with("shown");
+            let now = ui.ctx().cumulative_frame_nr();
+            let before = ui.data_mut(|d| {
+                d.insert_temp(chosen, None::<Rect>);
+                std::mem::replace(d.get_temp_mut_or(shown, 0), now)
+            });
+            ui.horizontal(add);
+            // What is chosen may be further along the row than one sees.
+            if let Some(r) = ui.data(|d| d.get_temp::<Option<Rect>>(chosen)).flatten().filter(|_| before + 1 < now) {
+                let y = ui.clip_rect().center().y;
+                ui.scroll_to_rect_animation(Rect::from_x_y_ranges(r.x_range().expand(40.0), y..=y), None, egui::style::ScrollAnimation::none());
+            }
+        });
     let seen = row.inner_rect.with_max_y(row.inner_rect.top() + row.content_size.y);
     fade_ends(&wide, seen, row.state.unclamped_offset().x, row.content_size.x, back);
     ui.advance_cursor_after_rect(Rect::from_min_size(room.min, vec2(room.width(), row.content_size.y)));
@@ -838,6 +859,26 @@ pub fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnc
     resp
 }
 
+/// A square picture to pick, `side` points wide, with its name under it.
+pub fn picture_tile(ui: &mut Ui, side: f32, picture: Option<&egui::TextureHandle>, selected: bool, label: &str, sense: Sense) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side + 16.0), sense);
+    let pic = Rect::from_min_size(rect.min, Vec2::splat(side));
+    ui.painter().rect_filled(pic, 10, RAISED);
+    if let Some(tex) = picture {
+        rounded_image(ui.painter(), tex, pic, 10);
+    }
+    if selected {
+        ui.painter().rect_stroke(pic, 10, Stroke::new(2.5, ACCENT), StrokeKind::Inside);
+    } else if resp.hovered() {
+        ui.painter().rect_stroke(pic, 10, Stroke::new(1.5, Color32::from_white_alpha(160)), StrokeKind::Inside);
+    }
+    let color = if selected { ACCENT } else { TEXT };
+    let galley = fitting(ui.painter(), t(label), FontId::proportional(11.0), color, side);
+    ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, pic.bottom() + 2.0), galley, color);
+    named(&resp, ui, selected, t(label));
+    resp
+}
+
 /// Icons are drawn with lines so they look the same on every device,
 /// whatever fonts it has.
 #[derive(Clone, Copy, PartialEq)]
@@ -866,6 +907,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// Two pictures in one.
+    Blend,
     /// Speech with a quiet moment in it.
     Pauses,
     /// Something behind a person.
@@ -1251,6 +1294,15 @@ impl Icon {
             Icon::Beats => {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
+                }
+            }
+            Icon::Blend => {
+                for x in [-3.5, 3.5] {
+                    p.circle_stroke(c + vec2(x, 0.0) * k, 6.0 * k, s);
+                }
+                // The part they share.
+                for (y, w) in [(-3.0, 1.2), (0.0, 1.6), (3.0, 1.2)] {
+                    line((-w, y), (w, y));
                 }
             }
             Icon::Pauses => {

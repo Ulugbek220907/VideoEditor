@@ -1,5 +1,6 @@
 //! Project data model and timeline editing operations.
 
+use crate::mix::Mix;
 use crate::effects::{Effect, Moment};
 use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
@@ -838,6 +839,9 @@ pub struct Clip {
     /// Used by overlays: 0 is invisible, 1 solid.
     #[serde(default = "one")]
     pub opacity: f32,
+    /// Used by overlays: how its colours and those under it become one.
+    #[serde(default)]
+    pub mix: Mix,
     /// Used by overlays: background removal.
     #[serde(default)]
     pub key: Option<ChromaKey>,
@@ -1557,6 +1561,7 @@ impl Project {
             xform: Transform::default(),
             adjust: Adjust::default(),
             opacity: 1.0,
+            mix: Mix::Normal,
             key: None,
             person: None,
             filter_strength: 1.0,

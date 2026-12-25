@@ -6,6 +6,7 @@
 use crate::keys::{keyed, keyed_text};
 use crate::media::Frame;
 use crate::look::Grade;
+use crate::mix::mixed;
 use crate::model::{Behind, Clip, Crop, Fit, Person, Project, ShapeItem, TransitionKind};
 use crate::motion::{posed, Pose};
 use crate::person::{Cut, Matte};
@@ -576,6 +577,7 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32, people: Op
     let mirror = if clip.xform.mirror { -1.0 } else { 1.0 };
     let (max_x, max_y) = (sw - 1.0, sh - 1.0);
     let look = Paint::new(clip, src, seed, people);
+    let mix = clip.mix.table();
     let stride = src.width as usize * 4;
     // Only the rows the picture can reach need any work.
     let reach = (sw.hypot(sh) * p.scale / 2.0).ceil();
@@ -605,6 +607,7 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32, people: Op
             if a == 0 {
                 continue;
             }
+            let c = mixed(mix, px, c);
             for k in 0..3 {
                 px[k] = ((px[k] as u32 * (256 - a) + c[k] as u32 * a) >> 8) as u8;
             }

@@ -33,6 +33,7 @@ pub mod hear;
 pub mod keys;
 pub mod look;
 pub mod media;
+pub mod mix;
 pub mod model;
 pub mod motion;
 pub mod pace;
@@ -48,6 +49,7 @@ pub mod text;
 
 pub use effects::{Effect, EffectGroup, Moment, EFFECT_SPEED};
 pub use keys::{Glide, Key, Keyed, Keys};
+pub use mix::Mix;
 pub use media::{Frame, MediaBackend};
 pub use model::*;
 pub use motion::{Anim, Anims, Motion};

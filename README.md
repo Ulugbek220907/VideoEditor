@@ -28,7 +28,9 @@ inspector for wide ones).
   split screens). Each layer covers the ones below it; a clip dropped where
   its layer is taken gets a new layer just above. "To layer" / "To main
   track", "Layer up" / "Layer down", or (on a computer) drag clips between
-  the rows. The picker adds into the main track or onto a new layer.
+  the rows. The picker adds into the main track or onto a new layer. A layer
+  covers what is under it or blends with it in ten ways (screen, multiply,
+  soft light…), shown as small pictures of the two
 - **Desktop layout** (landscape windows): a start screen with the projects
   as a grid of thumbnails (search, rename, duplicate, delete), and in the
   editor a menu bar (File, Edit, Insert, View, Help), a media library on the

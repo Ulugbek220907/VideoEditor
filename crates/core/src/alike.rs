@@ -91,7 +91,7 @@ impl Clip {
             Part::Mask => self.mask = from.mask,
             Part::Cutout => (self.key, self.person) = (from.key, from.person),
             Part::Opacity => {
-                self.opacity = from.opacity;
+                (self.opacity, self.mix) = (from.opacity, from.mix);
                 settle(&mut self.keys, |k| k.opacity = from.opacity);
             }
             Part::Animation => (self.anim, self.motion) = (from.anim, from.motion),

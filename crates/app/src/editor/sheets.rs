@@ -25,6 +25,8 @@ pub(crate) enum Sheet {
     Text,
     Fade,
     Opacity,
+    /// A layer's opacity, and how it mixes with what is under it.
+    Blend,
     Cutout,
     Settings,
     Mask,
@@ -75,6 +77,7 @@ impl Sheet {
             Sheet::Text => "Text",
             Sheet::Fade => "Fade",
             Sheet::Opacity => "Opacity",
+            Sheet::Blend => "Blend",
             Sheet::Cutout => "Background",
             Sheet::Settings => "Format",
             Sheet::Mask => "Mask",
@@ -536,6 +539,7 @@ impl Editor {
                 Slide::new("Fade in", 0.0..=5.0, &seconds).ui(ui, &mut a.fade_in);
                 Slide::new("Fade out", 0.0..=5.0, &seconds).ui(ui, &mut a.fade_out);
             }
+            (Sheet::Blend, Selection::Overlay(id)) => self.blend_ui(ui, id),
             (Sheet::Opacity, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = self.project.any_clip_mut(id) {
                     Slide::new("Opacity", 0.0..=1.0, &pct).neutral(1.0).ui(ui, &mut c.opacity);
@@ -815,27 +819,11 @@ impl Editor {
         }
         let mut choice: Option<(Filter, f32, Option<Adjust>)> = None;
         let mut remove = None;
-        let tile = if self.wide { Vec2::new(64.0, 64.0) } else { Vec2::new(70.0, 70.0) };
+        let tile = if self.wide { 64.0 } else { 70.0 };
         let wide = self.wide;
         let sense = if drag { Sense::click_and_drag() } else { Sense::click() };
         let show = |ui: &mut Ui, swatch: &Swatch, selected: bool, label: &str| -> egui::Response {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile.x, tile.y + 16.0), sense);
-            let pic = egui::Rect::from_min_size(rect.min, tile);
-            ui.painter().rect_filled(pic, 10, RAISED);
-            if let Some(tex) = self.previews.tile(swatch) {
-                widgets::rounded_image(ui.painter(), tex, pic, 10);
-            }
-            if selected {
-                ui.painter().rect_stroke(pic, 10, Stroke::new(2.5, ACCENT), egui::StrokeKind::Inside);
-            } else if resp.hovered() {
-                ui.painter().rect_stroke(pic, 10, Stroke::new(1.5, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
-            }
-            let color = if selected { ACCENT } else { TEXT };
-            let font = egui::FontId::proportional(11.0);
-            let galley = ui.painter().layout_no_wrap(t(label).to_owned(), font, color);
-            let clip = ui.painter().with_clip_rect(rect);
-            clip.galley(egui::pos2(rect.center().x - galley.size().x.min(tile.x) / 2.0, pic.bottom() + 2.0), galley, color);
-            resp
+            widgets::picture_tile(ui, tile, self.previews.tile(swatch), selected, label, sense)
         };
         if !wide {
             // One row to swipe, a tab for every group.

@@ -27,7 +27,7 @@ impl Editor {
             (Sheet::Crop, _) => Part::Crop,
             (Sheet::Mask, _) => Part::Mask,
             (Sheet::Cutout, _) => Part::Cutout,
-            (Sheet::Opacity, _) => Part::Opacity,
+            (Sheet::Opacity | Sheet::Blend, _) => Part::Opacity,
             (Sheet::Animate, _) => Part::Animation,
             (Sheet::Speed, _) => Part::Speed,
             (Sheet::Volume, _) => Part::Volume,
