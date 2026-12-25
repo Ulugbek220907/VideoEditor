@@ -70,8 +70,13 @@ tap_node() {
 ffmpeg -y -v error -f lavfi -i testsrc2=size=720x1280:rate=30:duration=6 -f lavfi -i "sine=frequency=440:duration=6" \
   -c:v libx264 -pix_fmt yuv420p -c:a aac -shortest "$out/smoke-video.mp4"
 ffmpeg -y -v error -f lavfi -i testsrc=size=1200x900 -frames:v 1 "$out/smoke-photo.jpg"
-adb shell mkdir -p /sdcard/DCIM/Camera
-adb push "$out/smoke-photo.jpg" "$out/smoke-video.mp4" /sdcard/DCIM/Camera/ > /dev/null
+# Just after starting, the shared storage takes a moment to accept files.
+for n in $(seq 20); do
+  adb shell mkdir -p /sdcard/DCIM/Camera || true
+  adb push "$out/smoke-photo.jpg" "$out/smoke-video.mp4" /sdcard/DCIM/Camera/ > /dev/null 2>&1 && break
+  [ "$n" = 20 ] && fail "the device takes no files"
+  sleep 3
+done
 adb shell content call --uri content://media --method scan_volume --arg external_primary > /dev/null 2>&1 ||
   for f in smoke-photo.jpg smoke-video.mp4; do
     adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///sdcard/DCIM/Camera/$f" > /dev/null
