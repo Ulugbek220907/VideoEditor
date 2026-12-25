@@ -115,8 +115,9 @@ impl Editor {
         #[cfg(not(target_os = "android"))]
         {
             let _ = shared;
-            let media = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "jpg", "jpeg", "png", "webp"];
-            let audio = ["mp3", "m4a", "aac", "wav", "ogg", "flac", "opus"];
+            use editor_core::media::{AUDIO_EXT, IMAGE_EXT, VIDEO_EXT};
+            let media = [&VIDEO_EXT[..], &IMAGE_EXT].concat();
+            let audio = AUDIO_EXT;
             let dialog = rfd::FileDialog::new().set_title(if sound { "Import sounds" } else { "Import videos, photos and sounds" });
             let dialog = if sound {
                 dialog.add_filter("Sounds", &audio)

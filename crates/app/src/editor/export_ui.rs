@@ -168,6 +168,8 @@ impl Editor {
         let duration = self.project.duration();
         let aspect = self.project.settings.aspect();
         let picture = self.preview.as_ref().map(|t| t.id());
+        // What was exported last, for the page shown afterwards.
+        let sound_only = matches!(self.prefs.export.kind, ExportKind::Sound(_));
         let mut save_to = self.prefs.save_to;
         let (mut next, mut start, mut failed) = (None, false, None);
         let page = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 12 });
@@ -181,8 +183,9 @@ impl Editor {
                 }
             }
             let title = match &self.export {
+                ExportState::Running { sound: true, .. } => "Making your sound",
                 ExportState::Running { .. } => "Making your video",
-                ExportState::Finished(Ok(_)) => "Your video is ready",
+                ExportState::Finished(Ok(_)) => if sound_only { "Your sound is ready" } else { "Your video is ready" },
                 ExportState::Finished(Err(_)) => "It didn't work",
                 _ => "Export",
             };
@@ -251,7 +254,7 @@ impl Editor {
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 10.0;
                         let quiet = |text: &str| egui::Button::new(egui::RichText::new(text).font(strong(15.0))).min_size(half).corner_radius(14);
-                        if ui.add(quiet("Watch it")).clicked() {
+                        if ui.add(quiet(if sound_only { "Listen" } else { "Watch it" })).clicked() {
                             failed = platform::open(&saved.target).err();
                         }
                         if ui.add(quiet("Keep editing")).clicked() {

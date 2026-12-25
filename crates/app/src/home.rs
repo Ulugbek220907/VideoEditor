@@ -302,7 +302,8 @@ impl Home {
                 ui.add_space(6.0);
                 #[cfg(not(target_os = "android"))]
                 if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_icon_button(ui, None, "Start with media…", false)).inner.on_hover_text("Pick videos and photos to begin a new video with").clicked() {
-                    let media = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "jpg", "jpeg", "png", "webp", "mp3", "m4a", "wav", "ogg", "flac"];
+                    use editor_core::media::{AUDIO_EXT, IMAGE_EXT, VIDEO_EXT};
+                    let media = [&VIDEO_EXT[..], &IMAGE_EXT, &AUDIO_EXT].concat();
                     if let Some(files) = rfd::FileDialog::new().set_title("Start a video with").add_filter("Videos, photos and sounds", &media).pick_files() {
                         self.files = files;
                     }
