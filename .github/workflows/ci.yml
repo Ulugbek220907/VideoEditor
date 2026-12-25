@@ -47,6 +47,8 @@ jobs:
         run: |
           echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/play.jks"
           echo "ANDROID_KEYSTORE=$RUNNER_TEMP/play.jks" >> "$GITHUB_ENV"
+      - name: Use the newest NDK of the runner
+        run: echo "ANDROID_NDK_VERSION=$(ls "$ANDROID_HOME/ndk" | sort -V | tail -1)" | tee -a "$GITHUB_ENV"
       - name: Build
         working-directory: android
         run: ./gradlew --no-daemon --console=plain bundleRelease assembleRelease lintRelease

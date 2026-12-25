@@ -171,7 +171,7 @@ impl Editor {
             }
         }
         ui.add_enabled_ui(!recording, |ui| {
-            if widgets::switch(ui, "Hear the video while recording", "Use earphones, or the microphone records it too", &mut self.prefs.hear_recording).changed() {
+            if widgets::switch(ui, "Hear the video while recording", "Use earphones, or it is recorded too", &mut self.prefs.hear_recording).changed() {
                 self.save_prefs();
             }
         });
