@@ -146,7 +146,7 @@ impl Editor {
             if widgets::primary_button(ui, "Import…").on_hover_text("Bring videos and photos from your computer (Ctrl+I)").clicked() {
                 self.import(&ctx, shared, false);
             }
-            if ui.button("Browse…").on_hover_text("The built-in picker with your recent videos and photos").clicked() {
+            if widgets::chip(ui, false, "Browse…").on_hover_text("The built-in picker with your recent videos and photos").clicked() {
                 self.open_browser(Pick::Media, shared);
             }
         });
@@ -253,7 +253,7 @@ impl Editor {
             if widgets::primary_button(ui, "Import…").on_hover_text("Bring music and sounds from your computer").clicked() {
                 self.import(&ctx, shared, true);
             }
-            if ui.button("Browse…").clicked() {
+            if widgets::chip(ui, false, "Browse…").clicked() {
                 self.open_browser(Pick::Audio, shared);
             }
         });

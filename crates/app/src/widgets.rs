@@ -227,6 +227,14 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
     resp
 }
 
+/// How wide equal tiles are that fill a row, each at least `least` wide with
+/// `gap` between them.
+pub fn cell(ui: &Ui, least: f32, gap: f32) -> f32 {
+    let room = ui.available_width();
+    let n = ((room + gap) / (least + gap)).floor().max(1.0);
+    ((room - gap * (n - 1.0)) / n).floor()
+}
+
 /// A sentence that explains what is above it.
 pub fn note(ui: &mut Ui, text: impl Into<String>) {
     ui.add_space(gap::XS);
@@ -262,7 +270,11 @@ pub fn wide_icon_button(ui: &mut Ui, icon: Option<Icon>, text: &str, filled: boo
 
 /// The filled call-to-action button.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    let (fill, ink) = if ui.is_enabled() { (ACCENT, ON_ACCENT) } else { (RAISED, DIM) };
+    filled_button(ui, text, ACCENT, ON_ACCENT)
+}
+
+fn filled_button(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> Response {
+    let (fill, ink) = if ui.is_enabled() { (fill, ink) } else { (RAISED, DIM) };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(14.5), ink);
     let tall = if touch(ui.ctx()) { 40.0 } else { CLICK };
     let width = (galley.size().x + 2.0 * gap::L).max(72.0);
@@ -275,13 +287,55 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
     resp
 }
 
-/// Square toolbar button: a drawn icon above a caption.
-pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    tool_button_sized(ui, icon, label, active, 62.0)
+/// A window in the middle of the screen, never closer to its edges than
+/// everything else is.
+pub fn dialog<R>(ctx: &egui::Context, id: &str, width: f32, add: impl FnOnce(&mut Ui) -> R) -> egui::ModalResponse<R> {
+    let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(gap::XL).corner_radius(20);
+    let width = width.min(ctx.content_rect().width() - 2.0 * (gap::L + gap::XL));
+    egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
+        ui.set_width(width);
+        add(ui)
+    })
 }
 
-/// [`tool_button`] as wide as asked (wider when its caption needs it).
-pub fn tool_button_sized(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> Response {
+/// The two buttons a dialog ends with: `Some(true)` when the one that does it
+/// was pressed, `Some(false)` for Cancel. `danger` is for what can't be undone.
+pub fn dialog_buttons(ui: &mut Ui, does: &str, danger: bool) -> Option<bool> {
+    ui.add_space(gap::S);
+    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+        let (fill, ink) = if danger { (DANGER, BG) } else { (ACCENT, ON_ACCENT) };
+        let yes = filled_button(ui, does, fill, ink).clicked();
+        let no = chip(ui, false, "Cancel").clicked();
+        if yes { Some(true) } else if no { Some(false) } else { None }
+    })
+    .inner
+}
+
+/// The menu a button opens; returns the entry chosen.
+pub fn menu(button: &Response, entries: &[&str]) -> Option<usize> {
+    let frame = egui::Frame::popup(&button.ctx.global_style()).inner_margin(egui::Margin::symmetric(0, gap::S as i8)).corner_radius(14);
+    let mut chosen = None;
+    egui::Popup::menu(button).align(egui::RectAlign::BOTTOM_END).frame(frame).width(176.0).show(|ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        for (i, name) in entries.iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(176.0, hit(ui)), Sense::click());
+            if resp.hovered() || resp.is_pointer_button_down_on() {
+                ui.painter().rect_filled(rect, 0, RAISED);
+            }
+            ui.painter().text(rect.left_center() + vec2(gap::L, 0.0), egui::Align2::LEFT_CENTER, *name, FontId::proportional(15.0), TEXT);
+            named(&resp, ui, false, name);
+            if resp.clicked() {
+                chosen = Some(i);
+                ui.close();
+            }
+        }
+    });
+    chosen
+}
+
+/// Toolbar button: a drawn icon above a caption, as wide as asked (wider when
+/// its caption needs it).
+pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> Response {
     let color = if !ui.is_enabled() {
         DIM.gamma_multiply(0.5)
     } else if active {
@@ -632,7 +686,7 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
     }
     let id = egui::Id::NULL.with(("text-input", key));
     let edit = if many_lines { egui::TextEdit::multiline(text).desired_rows(2) } else { egui::TextEdit::singleline(text) };
-    let resp = ui.add(edit.id(id).hint_text(hint).font(FontId::proportional(16.0)).margin(vec2(12.0, 10.0)).desired_width(f32::INFINITY));
+    let resp = ui.add(edit.id(id).hint_text(hint).font(FontId::proportional(16.0)).margin(vec2(12.0, 10.0)).align(egui::Align2::LEFT_CENTER).desired_width(f32::INFINITY));
     if focus {
         resp.request_focus();
         let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();

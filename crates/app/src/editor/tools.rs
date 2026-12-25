@@ -4,7 +4,7 @@
 
 use super::{Editor, Selection, Sheet};
 use crate::browser::Pick;
-use crate::widgets::{icon_button, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{self, icon_button, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::ClipKind;
 use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
@@ -250,7 +250,7 @@ impl Editor {
         let tools = self.tool_list();
         {
             let (title, detail) = self.selection_title();
-            ui.horizontal(|ui| {
+            ui.horizontal_top(|ui| {
                 // The close button gets its room first; long names are cut
                 // short in what is left.
                 let selected = self.selection != Selection::None;
@@ -269,11 +269,12 @@ impl Editor {
             ui.add_space(4.0);
             if self.selection == Selection::None {
                 // Things to add, then the project's settings.
+                let width = widgets::cell(ui, 62.0, 0.0);
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
+                    ui.spacing_mut().item_spacing = Vec2::ZERO;
                     for tool in &tools {
                         let active = tool.kind == Kind::Sheet(self.sheet);
-                        let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active));
+                        let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active, width));
                         let resp = if tool.hint.is_empty() { resp } else { resp.on_hover_text(tool.hint) };
                         if resp.clicked() {
                             match tool.kind {
@@ -296,12 +297,11 @@ impl Editor {
                 ui.label(egui::RichText::new(tip).color(DIM).size(12.5));
                 return;
             }
-            // Actions as small buttons, sized to fit on one row.
+            // Actions as small buttons, sized to fill the rows they need.
             let acts: Vec<&Tool> = tools.iter().filter(|t| matches!(t.kind, Kind::Act(_))).collect();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
-                let n = acts.len().max(1) as f32;
-                let size = ((ui.available_width() - 4.0 * (n - 1.0)) / n).floor().clamp(32.0, 38.0);
+                let size = widgets::cell(ui, 36.0, 4.0);
                 for tool in acts {
                     let Kind::Act(a) = tool.kind else { continue };
                     let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon, size));
@@ -328,9 +328,11 @@ impl Editor {
             let named = named_w <= ui.available_width();
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(gap, gap);
+                // In the same columns as the actions above.
+                let size = widgets::cell(ui, 36.0, gap);
                 for tool in &tabs {
                     let Kind::Sheet(s) = tool.kind else { continue };
-                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon).on_hover_text(tool.label) };
+                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, size).on_hover_text(tool.label) };
                     if resp.clicked() {
                         self.sheet = s;
                     }
@@ -378,7 +380,7 @@ impl Editor {
 
 /// A small square action button with an icon (its name is in the tooltip).
 fn small_action(ui: &mut Ui, icon: Icon, size: f32) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size, 36.0), Sense::click());
     let color = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.5) };
     ui.painter().rect_filled(rect, 8, if resp.hovered() { RAISED.gamma_multiply(1.4) } else { RAISED });
     icon.paint(ui.painter(), rect.center(), color);
@@ -391,8 +393,8 @@ fn tab_width(ui: &Ui, label: &str) -> f32 {
 }
 
 /// A compact tab of the inspector: just its icon, lit when open.
-fn icon_tab(ui: &mut Ui, open: bool, icon: Icon) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(40.0, 34.0), Sense::click());
+fn icon_tab(ui: &mut Ui, open: bool, icon: Icon, size: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(size, 36.0), Sense::click());
     let fill = if open { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.3) };
     ui.painter().rect_filled(rect, 10, fill);
     if open {

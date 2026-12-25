@@ -228,9 +228,8 @@ impl Home {
             return;
         }
         let back = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack) | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
-        let shown = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
+        let shown = widgets::dialog(ctx, "about", 420.0, |ui| {
             let screen = ctx.content_rect().size();
-            ui.set_width(440.0f32.min(screen.x - 40.0));
             ui.heading(crate::APP_NAME);
             ui.colored_label(DIM, format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
@@ -262,9 +261,10 @@ impl Home {
         ui.colored_label(DIM, "Shape");
         let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
         ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.spacing_mut().item_spacing = Vec2::splat(gap::S);
+            let width = widgets::cell(ui, 72.0, gap::S);
             for o in Orientation::ALL {
-                if crate::editor::format_tile(ui, self.orientation == o, o).clicked() {
+                if crate::editor::format_tile(ui, self.orientation == o, o, width).clicked() {
                     self.orientation = o;
                     self.shape_chosen = true;
                 }
@@ -297,10 +297,10 @@ impl Home {
         ui.painter().line_segment([side.right_top(), side.right_bottom()], Stroke::new(1.0, Color32::from_black_alpha(140)));
 
         // The new project panel on the left.
-        ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink2(vec2(22.0, 20.0))), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(side.shrink2(vec2(gap::XL, 20.0))), |ui| {
             egui::ScrollArea::vertical().id_salt("home-side").auto_shrink(false).show(ui, |ui| {
                 self.header(ui);
-                ui.add_space(18.0);
+                ui.add_space(gap::L);
                 open = self.new_project(ui, shared);
                 ui.add_space(6.0);
                 #[cfg(not(target_os = "android"))]
@@ -313,7 +313,7 @@ impl Home {
                 }
                 ui.add_space(6.0);
                 ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos anywhere on this window").small()));
-                ui.add_space(18.0);
+                ui.add_space(gap::L);
                 let total: f64 = self.saved.iter().map(|s| s.duration).sum();
                 if !self.saved.is_empty() {
                     let n = self.saved.len();
@@ -323,7 +323,7 @@ impl Home {
         });
 
         // The projects on the right.
-        ui.scope_builder(egui::UiBuilder::new().max_rect(main.shrink2(vec2(28.0, 20.0))), |ui| {
+        ui.scope_builder(egui::UiBuilder::new().max_rect(main.shrink2(vec2(gap::XL, 20.0))), |ui| {
             ui.horizontal(|ui| {
                 ui.heading("Your projects");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -411,22 +411,7 @@ impl Home {
         let path = s.path.clone();
         let name = s.name.clone();
         let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).on_hover_text("Rename, duplicate or delete");
-        let mut action = None;
-        egui::Popup::menu(&more_resp).show(|ui| {
-            if ui.button("Open").clicked() {
-                action = Some(0);
-            }
-            if ui.button("Rename…").clicked() {
-                action = Some(1);
-            }
-            if ui.button("Duplicate").clicked() {
-                action = Some(2);
-            }
-            ui.separator();
-            if ui.button("Delete…").clicked() {
-                action = Some(3);
-            }
-        });
+        let mut action = widgets::menu(&more_resp, &["Open", "Rename…", "Duplicate", "Delete…"]);
         resp.context_menu(|ui| {
             if ui.button("Open").clicked() {
                 action = Some(0);
@@ -570,25 +555,13 @@ impl Home {
         let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(48.0, 48.0));
         let (path, name) = (s.path.clone(), s.name.clone());
         let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 48.0));
-        let mut action = None;
-        egui::Popup::menu(&more_resp).show(|ui| {
-            if ui.button("Rename…").clicked() {
-                action = Some(1);
-            }
-            if ui.button("Duplicate").clicked() {
-                action = Some(2);
-            }
-            if ui.button("Delete…").clicked() {
-                action = Some(3);
-            }
-        });
-        match action {
-            Some(1) => {
+        match widgets::menu(&more_resp, &["Rename…", "Duplicate", "Delete…"]) {
+            Some(0) => {
                 self.pending = Some(Pending::Rename(path.clone(), name));
                 self.pending_fresh = true;
             }
-            Some(2) => self.duplicate_at(&path),
-            Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
+            Some(1) => self.duplicate_at(&path),
+            Some(2) => self.pending = Some(Pending::Delete(path.clone(), name)),
             _ => {}
         }
         (resp.clicked() && !more_resp.hovered()).then_some(path)
@@ -601,8 +574,7 @@ impl Home {
         }
         let Some(pending) = &mut self.pending else { return };
         let mut done = None;
-        egui::Modal::new(egui::Id::unique("home-pending")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
-            ui.set_width(340.0f32.min(ctx.content_rect().width() - 48.0));
+        widgets::dialog(ctx, "home-pending", 340.0, |ui| {
             match pending {
                 Pending::Rename(_, name) => {
                     ui.heading("Rename");
@@ -613,21 +585,11 @@ impl Home {
                 }
                 Pending::Delete(_, name) => {
                     ui.heading("Delete this project?");
-                    ui.label(format!("\"{name}\" will be gone. Your video files stay where they are."));
+                    ui.label(format!("“{name}” will be gone. Your video files stay where they are."));
                 }
             }
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    done = Some(false);
-                }
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let label = if matches!(pending, Pending::Delete(..)) { "Delete" } else { "Rename" };
-                    if widgets::primary_button(ui, label).clicked() {
-                        done = Some(true);
-                    }
-                });
-            });
+            let danger = matches!(pending, Pending::Delete(..));
+            done = widgets::dialog_buttons(ui, if danger { "Delete" } else { "Rename" }, danger).or(done);
         });
         match done {
             Some(true) => match self.pending.take() {

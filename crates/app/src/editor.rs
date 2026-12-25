@@ -47,7 +47,7 @@ use preview::{Placement, PreviewAsk, PreviewDrag};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
 use editor_core::{Clip, ClipKind, MediaBackend, Project, ShapeItem, ShapeKind};
-use egui::{Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Ui, Vec2};
+use egui::{Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Stroke, Ui, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1071,7 +1071,7 @@ impl Editor {
             .inner;
         let total = ui.available_width();
         Panel::right("inspector")
-            .frame(bar(PANEL, 14, 12))
+            .frame(bar(PANEL, 16, 12))
             .show_separator_line(false)
             .resizable(false)
             .exact_size(inspector_width(total))
@@ -1079,7 +1079,7 @@ impl Editor {
         // The library when there is room for it beside the preview.
         if self.prefs.show_library && ui.available_width() >= 820.0 {
             Panel::left("library")
-                .frame(bar(PANEL, 10, 10))
+                .frame(bar(PANEL, 12, 12))
                 .show_separator_line(false)
                 .resizable(false)
                 .exact_size(library::library_width(total))
@@ -1147,8 +1147,18 @@ impl Editor {
         let room = rect.right() - play.right() - 6.0;
         let mut k = 0;
         if room >= 4.0 * 40.0 {
-            for (text, factor) in [("+", 1.4), ("−", 1.0 / 1.4)] {
-                if ui.place(slot(k), egui::Button::new(egui::RichText::new(text).size(18.0)).corner_radius(18)).clicked() {
+            for (name, factor) in [("Zoom in", 1.4), ("Zoom out", 1.0 / 1.4)] {
+                let r = slot(k);
+                let resp = ui.interact(r, ui.scope_id().with(name), Sense::click()).on_hover_text(name);
+                if resp.hovered() {
+                    ui.painter().circle_filled(r.center(), 18.0, widgets::RAISED);
+                }
+                let line = Stroke::new(1.8, DIM);
+                ui.painter().hline(r.center().x - 7.0..=r.center().x + 7.0, r.center().y, line);
+                if factor > 1.0 {
+                    ui.painter().vline(r.center().x, r.center().y - 7.0..=r.center().y + 7.0, line);
+                }
+                if resp.clicked() {
                     self.zoom = (self.zoom * factor).clamp(8.0, 600.0);
                 }
                 k += 1;
@@ -1215,24 +1225,13 @@ impl Editor {
     fn rename_ui(&mut self, ctx: &egui::Context) {
         let Some(name) = &mut self.renaming else { return };
         let mut done = None;
-        egui::Modal::new(egui::Id::unique("rename")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
-            ui.set_width(320.0f32.min(ctx.content_rect().width() - 48.0));
+        widgets::dialog(ctx, "rename", 340.0, |ui| {
             ui.heading("Rename");
             let fresh = ui.data(|d| d.get_temp::<String>(egui::Id::NULL.with("renaming"))).is_none();
             ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("renaming"), name.clone()));
             let edit = widgets::text_input(ui, "project-name", name, "Name", false, fresh);
             let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if ui.button("Cancel").clicked() {
-                    done = Some(false);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if primary_button(ui, "Rename").clicked() || enter {
-                        done = Some(true);
-                    }
-                });
-            });
+            done = widgets::dialog_buttons(ui, "Rename", false).or(enter.then_some(true));
         });
         match done {
             Some(true) => {

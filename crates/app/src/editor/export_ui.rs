@@ -311,23 +311,19 @@ impl Editor {
         let mut start = false;
         let mut failed = None;
         let mut save_to = self.prefs.save_to;
-        let width = 420.0f32.min(ctx.content_rect().width() - 48.0);
-        egui::Modal::new(egui::Id::unique("export")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(18)).show(ctx, |ui| {
-            ui.set_width(width);
+        widgets::dialog(ctx, "export", 420.0, |ui| {
             match &mut self.export {
                 ExportState::Idle => {}
                 ExportState::Form(form) => {
-                    let height = (ctx.content_rect().height() - 140.0).max(200.0);
+                    let height = (ctx.content_rect().height() - 160.0).max(200.0);
                     egui::ScrollArea::vertical().max_height(height).id_salt("export-form").show(ui, |ui| {
                         form_ui(ui, form, &self.project, duration, &mut save_to);
                     });
-                    ui.add_space(8.0);
-                    ui.horizontal(|ui| {
-                        if ui.button("Cancel").clicked() {
-                            next = Some(ExportState::Idle);
-                        }
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| start = primary_button(ui, "Export").clicked());
-                    });
+                    match widgets::dialog_buttons(ui, "Export", false) {
+                        Some(true) => start = true,
+                        Some(false) => next = Some(ExportState::Idle),
+                        None => {}
+                    }
                 }
                 ExportState::Running { progress, cancel, sound, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed));

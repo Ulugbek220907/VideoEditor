@@ -7,7 +7,7 @@ use super::preview::PreviewAsk;
 use super::tools::{Act, Kind, Tool};
 use super::{Editor, Selection, Sheet};
 use crate::timeline::Action;
-use crate::widgets::{self, fmt_time, gap, icon_button, strong, tool_button_sized, Icon, ACCENT, BG, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{self, fmt_time, gap, icon_button, strong, tool_button, Icon, ACCENT, BG, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Stroke, Ui, Vec2};
 
@@ -188,7 +188,7 @@ impl Editor {
                         ui.add_space(((room - width * n) / 2.0).max(0.0));
                     }
                     for tool in &rest {
-                        if tool_button_sized(ui, tool.icon, tool.label, false, width).clicked() {
+                        if tool_button(ui, tool.icon, tool.label, false, width).clicked() {
                             clicked = Some(tool.kind);
                         }
                     }
@@ -196,7 +196,7 @@ impl Editor {
             });
             widgets::fade_ends(ui, row.inner_rect, row.state.unclamped_offset().x, row.content_size.x, widgets::BG);
             for tool in &delete {
-                if tool_button_sized(ui, tool.icon, tool.label, false, 64.0).clicked() {
+                if tool_button(ui, tool.icon, tool.label, false, 64.0).clicked() {
                     clicked = Some(tool.kind);
                 }
             }

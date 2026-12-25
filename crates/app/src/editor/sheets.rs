@@ -638,10 +638,11 @@ impl Editor {
         if wide {
             heading(ui, "Shape".into());
         }
+        let width = if wide { widgets::cell(ui, 72.0, 8.0) } else { 72.0 };
         chip_rows(ui, wide, "shapes-of-video", |ui| {
-            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+            ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
             for o in Orientation::ALL {
-                if format_tile(ui, p.settings.orientation == o, o).clicked() {
+                if format_tile(ui, p.settings.orientation == o, o, width).clicked() {
                     p.settings.orientation = o;
                 }
             }
@@ -1053,8 +1054,8 @@ impl Editor {
 }
 
 /// A shape of video, drawn to scale.
-pub(crate) fn format_tile(ui: &mut Ui, on: bool, o: Orientation) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 84.0), Sense::click());
+pub(crate) fn format_tile(ui: &mut Ui, on: bool, o: Orientation, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, 84.0), Sense::click());
     let p = ui.painter();
     p.rect_filled(rect, 12, if on { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED.gamma_multiply(1.25) } else { RAISED });
     let ink = if on { ACCENT } else { TEXT };
@@ -1096,7 +1097,8 @@ fn speed_ui(ui: &mut Ui, speed: &mut f64, source: f64) -> bool {
         // Speeds people can read.
         *speed = (*speed * 20.0).round() / 20.0;
     }
-    widgets::note(ui, format!("{:.1} s becomes {:.1} s", source, source / speed.max(0.01)));
+    let after = source / speed.max(0.01);
+    widgets::note(ui, if (after - source).abs() < 0.05 { format!("Lasts {source:.1} s") } else { format!("{source:.1} s becomes {after:.1} s") });
     *speed != before
 }
 
