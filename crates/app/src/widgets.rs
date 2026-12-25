@@ -797,6 +797,8 @@ pub enum Icon {
     Paste,
     /// A copy of something kept aside.
     Clipboard,
+    /// A paint roller: giving a look to something else.
+    Brush,
     /// A picture with a round window: masks.
     Mask,
     /// Sliders of an equaliser.
@@ -1076,6 +1078,11 @@ impl Icon {
             Icon::Edit => {
                 p.add(egui::Shape::closed_line(vec![v(-8.0, 8.0), v(-7.0, 3.5), v(4.0, -7.5), v(7.5, -4.0), v(-3.5, 7.0)], s));
                 line((1.5, -5.0), (5.0, -1.5));
+            }
+            Icon::Brush => {
+                p.rect_stroke(egui::Rect::from_two_pos(v(-9.0, -9.0), v(5.5, -3.5)), 1.5 * k, s, egui::StrokeKind::Middle);
+                p.add(egui::Shape::line(vec![v(5.5, -6.2), v(9.0, -6.2), v(9.0, -0.5), v(-1.5, -0.5), v(-1.5, 3.0)], s));
+                p.rect_filled(egui::Rect::from_two_pos(v(-3.4, 3.0), v(0.4, 10.0)), 1.4 * k, color);
             }
             Icon::TrimLeft | Icon::TrimRight => {
                 // What is cut away is dashed, what stays is solid.

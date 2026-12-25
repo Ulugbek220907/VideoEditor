@@ -125,6 +125,9 @@ inspector for wide ones).
   by itself in between: smoothly, evenly or in jumps
 - **Animations** for clips, texts, shapes and stickers coming in and going out
 - **Stickers and emoji**, resized, turned and animated like texts
+- **The same look everywhere**: a button on every page gives its setting to all
+  clips, texts or sounds; *Copy* and *Paste look* carry a clip's or text's
+  settings over to another one
 - **Transitions** between clips. Tap the
   square on the cut between two clips; "Apply to all" sets every cut
 - **Text**: 22 ready-made styles, ten fonts and your own (.ttf / .otf), colour

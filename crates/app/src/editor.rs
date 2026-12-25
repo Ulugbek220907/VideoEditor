@@ -21,6 +21,7 @@ mod jobs;
 mod keys;
 mod library;
 mod listen_ui;
+mod look_ui;
 mod menu;
 mod phone;
 mod preview;
@@ -189,6 +190,10 @@ pub struct Editor {
     /// Laid out for a landscape window (settings in a side panel).
     wide: bool,
     clipboard: Option<Clipboard>,
+    /// The item a copied look is given to, as it was before.
+    look_before: Option<editor_core::alike::Sample>,
+    /// Whether the phone's row of tools was last shown for a selection.
+    tools_for: bool,
     pub(crate) waveforms: Waveforms,
     /// Saved filter looks, and previews of the filters on the selection.
     looks: Looks,
@@ -305,6 +310,8 @@ impl Editor {
             edge_snap: [false; 4],
             wide: false,
             clipboard: None,
+            look_before: None,
+            tools_for: false,
             waveforms: Waveforms::new(backend.clone(), ctx.clone()),
             looks: Looks::load(dirs.data.join("looks.json")),
             previews: Previews::new(),
@@ -414,6 +421,8 @@ impl Editor {
             to.push(std::mem::replace(&mut self.project, p));
             self.held.clear();
             self.caption_was = None;
+            // What it said was about a step that is undone now.
+            self.toast = None;
             self.committed = self.project.clone();
             self.fix_selection();
             self.save();
@@ -471,6 +480,7 @@ impl Editor {
         self.time = self.time.clamp(0.0, duration);
 
         self.captions_tick();
+        self.look_tick();
         // An edit is finished once the finger / mouse is up.
         if self.project != self.committed && !ctx.input(|i| i.pointer.any_down()) {
             self.project.tidy_layers();
@@ -666,7 +676,7 @@ impl Editor {
         } else if self.wide {
             self.say(ctx, "Copied · Ctrl+V puts it at the playhead");
         } else {
-            self.say(ctx, "Copied. Move the playhead, then tap Paste.");
+            self.say(ctx, "Copied. Tap Paste to add it at the playhead, or select another one to paste only its look.");
             self.select(Selection::None);
         }
     }

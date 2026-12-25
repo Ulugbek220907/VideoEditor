@@ -111,6 +111,9 @@ impl Editor {
                 t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
                 t.push(act(Icon::TrimLeft, "Trim start", Act::TrimLeft, true, "Cut away everything before the playhead"));
                 t.push(act(Icon::TrimRight, "Trim end", Act::TrimRight, true, "Cut away everything after the playhead"));
+                if self.can_paste_look() {
+                    t.push(sheet(Icon::Brush, "Paste look", Sheet::PasteLook, true));
+                }
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, video));
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, sound));
                 t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
@@ -191,6 +194,9 @@ impl Editor {
 
     /// What can be done with anything that has a place in time.
     fn common_tools(&self, t: &mut Vec<Tool>) {
+        if self.can_paste_look() {
+            t.push(sheet(Icon::Brush, "Paste look", Sheet::PasteLook, true));
+        }
         t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
         t.push(act(Icon::TrimLeft, "Trim start", Act::TrimLeft, true, "Cut away everything before the playhead"));
         t.push(act(Icon::TrimRight, "Trim end", Act::TrimRight, true, "Cut away everything after the playhead"));
@@ -364,11 +370,13 @@ impl Editor {
                     }
                 }
             });
-            if !named {
-                if let Some(t) = tabs.iter().find(|t| t.kind == Kind::Sheet(self.sheet)) {
-                    ui.add_space(2.0);
-                    ui.label(egui::RichText::new(t.label).size(15.0).color(TEXT));
-                }
+            if let Some(t) = tabs.iter().find(|t| t.kind == Kind::Sheet(self.sheet)) {
+                ui.add_space(2.0);
+                let label = if named { "" } else { t.label };
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new(label).size(15.0).color(TEXT));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.to_all_button(ui));
+                });
             }
             ui.add_space(2.0);
             ui.separator();

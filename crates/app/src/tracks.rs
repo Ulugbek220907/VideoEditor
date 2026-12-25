@@ -12,7 +12,7 @@
 //! * The wheel scrolls through time (over the row names: through the rows);
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
-use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
+use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection, Sheet};
 use crate::timeline::{clip_peaks, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
@@ -862,6 +862,10 @@ impl Editor {
         }
         if item(ui, self.has_clipboard(), "Paste at playhead", "Ctrl+V") {
             self.paste(&ctx);
+            ui.close();
+        }
+        if self.can_paste_look() && item(ui, true, "Paste look", "") {
+            self.sheet = Sheet::PasteLook;
             ui.close();
         }
         if item(ui, selected, "Duplicate", "Ctrl+D") {

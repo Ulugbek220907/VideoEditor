@@ -210,9 +210,13 @@ impl Editor {
             let n = rest.len() as f32;
             let fit = (room / 64.0).floor();
             let width = if n <= fit { (room / n.max(1.0)).min(92.0) } else { room / ((room / 60.0 - 0.5).round() + 0.5) };
-            // Scrolls back to the start for every new selection.
+            // Stays where it is from one clip to the next, to do the same on
+            // each; starts at the left after nothing was selected.
             let id = ("tools", format!("{:?}", std::mem::discriminant(&self.selection)));
-            let row = egui::ScrollArea::horizontal().id_salt(id).max_width(room).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
+            let fresh = std::mem::replace(&mut self.tools_for, selected) != selected;
+            let area = egui::ScrollArea::horizontal();
+            let area = if fresh { area.horizontal_scroll_offset(0.0) } else { area };
+            let row = area.id_salt(id).max_width(room).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 0.0;
                     if n <= fit {
@@ -284,6 +288,9 @@ impl Editor {
         let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(FINGER)), ui.scope_id().with("sheet-done"), Sense::click());
         ui.painter().circle_filled(c, 16.0, if resp.is_pointer_button_down_on() { ACCENT.gamma_multiply(0.8) } else { ACCENT });
         ui.painter().add(egui::Shape::line(vec![c + vec2(-6.0, 0.5), c + vec2(-1.8, 5.0), c + vec2(6.5, -4.5)], Stroke::new(2.4, ON_ACCENT)));
+        let beside = Rect::from_min_max(pos2(header.center().x, header.top()), pos2(header.right() - 32.0 - gap::S, header.bottom()));
+        let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(beside).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        self.to_all_button(&mut corner);
         widgets::scroll_down(ui).max_height(max).min_scrolled_height(max).id_salt(("sheet-scroll", self.sheet.title())).show(ui, |ui| {
             let room = ui.max_rect().width();
             ui.set_width(room);

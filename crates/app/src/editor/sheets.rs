@@ -38,6 +38,8 @@ pub(crate) enum Sheet {
     AddSound,
     /// What is said, line by line.
     Captions,
+    /// What was copied gives its settings to the selection.
+    PasteLook,
     /// Captions from speech, and the language that is spoken.
     Listen,
     Language,
@@ -82,6 +84,7 @@ impl Sheet {
             Sheet::Effect => "Effects",
             Sheet::AddSound => "Sounds",
             Sheet::Captions => "Captions",
+            Sheet::PasteLook => "Paste look",
             Sheet::Listen => "Captions from speech",
             Sheet::Language => "Spoken language",
             Sheet::Crop => "Crop",
@@ -440,6 +443,7 @@ impl Editor {
             (Sheet::AddSound, _) => self.sounds_ui(ui),
             (Sheet::Captions, _) => self.captions_ui(ui),
             (Sheet::Listen, _) => self.listen_ui(ui),
+            (Sheet::PasteLook, _) if self.can_paste_look() => self.paste_look_ui(ui),
             (Sheet::Language, _) => self.language_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
@@ -463,7 +467,7 @@ impl Editor {
                 let Some(c) = self.project.any_clip_mut(id) else { return };
                 adjust_ui(ui, &mut c.adjust, wide, open);
                 let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
-                self.look_actions(ui, look, true);
+                self.look_actions(ui, look);
             }
             (Sheet::Adjust, Selection::Filter(id)) => {
                 let open = &mut self.adjust_open;
@@ -473,7 +477,7 @@ impl Editor {
                 }
                 adjust_ui(ui, &mut f.adjust, wide, open);
                 let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
-                self.look_actions(ui, look, false);
+                self.look_actions(ui, look);
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => self.filter_ui(ui, id),
             (Sheet::Filter, Selection::Filter(id)) => self.filter_item_ui(ui, id),
@@ -776,7 +780,7 @@ impl Editor {
         }
         ui.add_enabled_ui(c.filter != Filter::None, |ui| strength_ui(ui, &mut c.filter_strength));
         let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
-        self.look_actions(ui, look, true);
+        self.look_actions(ui, look);
     }
 
     /// The settings of a filter on its own row of the timeline: which
@@ -806,7 +810,7 @@ impl Editor {
         strength_ui(ui, &mut f.strength);
         Slide::new("Length", MIN_CLIP..=60.0, &seconds).log().ui(ui, &mut f.duration);
         let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
-        self.look_actions(ui, look, false);
+        self.look_actions(ui, look);
     }
 
     /// The filter tiles, in groups, then the saved looks. Previews are made
@@ -941,9 +945,9 @@ impl Editor {
         choice
     }
 
-    /// What can be done with a filter and adjustments: put them back, give
-    /// them to every clip, keep them to use again.
-    fn look_actions(&mut self, ui: &mut Ui, look: SavedLook, clip: bool) {
+    /// What can be done with a filter and adjustments: put them back, or keep
+    /// them to use again.
+    fn look_actions(&mut self, ui: &mut Ui, look: SavedLook) {
         let ctx = ui.ctx().clone();
         let plain = look.filter == Filter::None && look.adjust.is_identity();
         if let Some(name) = &mut self.naming_look {
@@ -990,12 +994,6 @@ impl Editor {
                     }
                     _ => {}
                 }
-            }
-            if clip && chip(ui, false, "Use for all clips").on_hover_text("Give every clip this filter and these adjustments").clicked() {
-                for other in self.project.clips.iter_mut().chain(self.project.overlays.iter_mut().map(|o| &mut o.clip)) {
-                    (other.filter, other.filter_strength, other.adjust) = (look.filter, look.strength, look.adjust);
-                }
-                self.say(&ctx, "Every clip has this look now");
             }
             // A look that is saved already can be taken off the list again.
             let saved = |l: &SavedLook| l.filter == look.filter && (l.strength - look.strength).abs() < 1e-3 && l.adjust == look.adjust;

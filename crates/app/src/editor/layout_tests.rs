@@ -379,3 +379,42 @@ fn moving_makes_keyframes() {
     assert_eq!((c.xform.x, c.opacity), (0.4, 0.5));
     let _ = std::fs::remove_dir_all(&tmp);
 }
+
+/// Copying an item and pasting only its look onto another one.
+#[test]
+fn a_look_is_pasted() {
+    use editor_core::alike::Part;
+    let (shared, backend, tmp) = shared("paste-look");
+    let mut p = project(Orientation::Portrait);
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    p.add_clip(PathBuf::from("another.jpg"), ClipKind::Image, &photo, None);
+    let (a, b, c) = (p.clips[0].id, p.clips[1].id, p.clips[2].id);
+    let first = p.any_clip_mut(a).unwrap();
+    (first.adjust.contrast, first.opacity, first.speed) = (0.5, 0.7, 2.0);
+    let path = shared.dirs.projects.join("look.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    let size = (412.0, 860.0);
+    editor.selection = Selection::Clip(a);
+    editor.copy_selection(&ctx, false);
+    editor.selection = Selection::Text(editor.project.texts[0].id);
+    assert!(!editor.can_paste_look(), "a clip's look is nothing for a text");
+    editor.selection = Selection::Clip(b);
+    assert!(editor.can_paste_look());
+    editor.sheet = Sheet::PasteLook;
+    frame(&ctx, &mut editor, &shared, size);
+    let look = |e: &Editor, id: u64| e.project.clip(id).map(|c| (c.adjust.contrast, c.opacity, c.speed)).unwrap();
+    assert_eq!(look(&editor, b), (0.5, 0.7, 1.0), "a photo has no speed");
+    // Another clip is not changed just because the page is open.
+    editor.selection = Selection::Clip(c);
+    frame(&ctx, &mut editor, &shared, size);
+    assert_eq!((look(&editor, c), editor.sheet), ((0.0, 1.0, 1.0), Sheet::None));
+    // One setting for all.
+    let others = editor.project.others_like(a);
+    assert_eq!(others, [b, c]);
+    editor.project.give(a, Part::Opacity, &others);
+    assert_eq!(look(&editor, c), (0.0, 0.7, 1.0));
+    let _ = std::fs::remove_dir_all(tmp);
+}
