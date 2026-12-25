@@ -144,7 +144,8 @@ public final class MainActivity extends NativeActivity {
         {"font/*", "application/x-font-ttf", "application/x-font-otf", "application/x-font-truetype",
             "application/font-sfnt", "application/vnd.ms-opentype", "application/octet-stream"},
         {"application/x-subrip", "application/x-srt", "text/*", "application/octet-stream"},
-        {"application/zip", "application/x-zip-compressed", "application/octet-stream"},
+        // Their own kind is known to nobody, and some apps look inside.
+        {"*/*"},
     };
 
     /** Opens the system's picker: for videos and photos (0), sounds (1),
@@ -231,7 +232,8 @@ public final class MainActivity extends NativeActivity {
         }).start();
     }
 
-    /** Asks where a file of the app should go, and puts it there. */
+    /** Asks where a file of the app should go, and puts it there. Without a
+     * file, only tells the place, for createFile(). */
     @SuppressWarnings("deprecation")
     public void saveFile(String from, String name, String type) {
         runOnUiThread(() -> {
@@ -253,6 +255,10 @@ public final class MainActivity extends NativeActivity {
         toSave = null;
         if (to == null || from == null) {
             told("");
+            return;
+        }
+        if (from.isEmpty()) {
+            told(to.toString());
             return;
         }
         new Thread(() -> {
@@ -337,6 +343,26 @@ public final class MainActivity extends NativeActivity {
             return file == null ? -1 : file.detachFd();
         } catch (Exception e) {
             return -1;
+        }
+    }
+
+    /** A file descriptor for writing a new file at a place the user chose,
+     * for the caller to close; -1 when that cannot be done. */
+    public int createFile(String uri) {
+        try {
+            ParcelFileDescriptor file = getContentResolver().openFileDescriptor(Uri.parse(uri), "wt");
+            return file == null ? -1 : file.detachFd();
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    /** Deletes a file that createFile() began and nobody finished. */
+    public void discardFile(String uri) {
+        try {
+            android.provider.DocumentsContract.deleteDocument(getContentResolver(), Uri.parse(uri));
+        } catch (Exception e) {
+            // Then it stays, incomplete.
         }
     }
 

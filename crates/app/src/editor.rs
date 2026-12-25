@@ -227,7 +227,9 @@ pub struct Editor {
     /// The voice being recorded.
     voice: Option<voice::Voice>,
     /// Slow work the editor waits for.
-    job: Option<jobs::Job>,
+    job: Option<crate::jobs::Job<jobs::Finish>>,
+    /// The project is being saved as a file.
+    transfer: Option<crate::transfer::Transfer>,
     beats: beats::Beats,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
@@ -331,6 +333,7 @@ impl Editor {
             picture_bottom: 0.0,
             voice: None,
             job: None,
+            transfer: None,
             beats: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
@@ -1160,6 +1163,14 @@ impl Editor {
         self.keys_ui(&ctx);
         self.rename_ui(&ctx);
         self.job_ui(&ctx);
+        if let Some(t) = self.transfer.take() {
+            use crate::transfer::Outcome;
+            let (next, outcome) = t.step(&ctx, &shared.dirs);
+            self.transfer = next;
+            if let Some(Outcome::Said(text) | Outcome::Failed(text)) = outcome {
+                self.say(&ctx, text);
+            }
+        }
         self.toast_ui(&ctx);
         back || std::mem::take(&mut self.want_back)
     }
@@ -1402,13 +1413,7 @@ impl Editor {
         } else {
             (Align2::CENTER_BOTTOM, self.picture_bottom - ctx.content_rect().bottom() - 10.0)
         };
-        egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).anchor(anchor, [0.0, offset]).interactable(false).show(ctx, |ui| {
-            egui::Frame::new().fill(Color32::from_rgb(55, 58, 68)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
-                ui.set_max_width(ctx.content_rect().width() - 64.0);
-                ui.label(message);
-            });
-        });
-        ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        widgets::toast(ctx, anchor, offset, message);
     }
 }
 

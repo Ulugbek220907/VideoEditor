@@ -328,6 +328,17 @@ pub fn menu(button: &Response, entries: &[&str]) -> Option<usize> {
     chosen
 }
 
+/// A message over everything else, for a moment.
+pub fn toast(ctx: &egui::Context, anchor: egui::Align2, offset: f32, message: &str) {
+    egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).anchor(anchor, [0.0, offset]).interactable(false).show(ctx, |ui| {
+        egui::Frame::new().fill(Color32::from_rgb(55, 58, 68)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_max_width(ctx.content_rect().width() - 64.0);
+            ui.label(message);
+        });
+    });
+    ctx.request_repaint_after(std::time::Duration::from_millis(250));
+}
+
 /// Toolbar button: a drawn icon above a caption, as wide as asked (wider when
 /// its caption needs it).
 pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> Response {

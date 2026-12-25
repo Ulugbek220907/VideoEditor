@@ -176,6 +176,11 @@ pub(crate) fn own_font(name: &str) -> Option<usize> {
     n
 }
 
+/// What is in the file of a font people brought.
+pub fn own_font_bytes(name: &str) -> Option<Vec<u8>> {
+    std::fs::read(FOLDER.get()?.join(Path::new(name).file_name()?)).ok()
+}
+
 /// Brings a font file (what is in it) into the app. Gives its name there.
 pub fn add_font(bytes: &[u8]) -> Result<String, String> {
     let folder = FOLDER.get().ok_or("There is no place for fonts")?;

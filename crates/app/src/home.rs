@@ -5,6 +5,7 @@
 //! right.
 
 use crate::thumbs::{self, Thumbs};
+use crate::transfer::{Outcome, Transfer};
 use crate::widgets::{self, gap, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::is_image;
@@ -52,6 +53,9 @@ pub struct Home {
     about: bool,
     /// The window for a new name just opened.
     pending_fresh: bool,
+    transfer: Option<Transfer>,
+    /// Something to tell, and until when.
+    toast: Option<(String, f64)>,
 }
 
 /// "just now", "5 minutes ago", ... or a date.
@@ -102,6 +106,8 @@ impl Home {
             shape_chosen: false,
             about: false,
             pending_fresh: false,
+            transfer: None,
+            toast: None,
         };
         home.reload(shared);
         // Phones have only the projects listed here; on computers a project
@@ -148,7 +154,7 @@ impl Home {
         let taken = |n: &str| self.saved.iter().any(|s| s.name == n);
         let name = (1..).map(|n| format!("Video {n}")).find(|n| !taken(n)).unwrap_or_default();
         let project = Project::new(name, Settings::new(self.resolution, self.orientation));
-        let path = new_file(shared);
+        let path = new_file(&shared.dirs.projects);
         match std::fs::write(&path, project.to_json()) {
             Ok(()) => {
                 self.created = true;
@@ -192,7 +198,8 @@ impl Home {
         widgets::set_touch(ui.ctx(), !wide);
         // The phone's back button closes what is open, then leaves.
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
-            if self.about {
+            if self.transfer.as_ref().is_some_and(Transfer::stop) {
+            } else if self.about {
                 self.about = false;
             } else if self.pending.take().is_none() {
                 if egui::Popup::is_any_open(ui.ctx()) {
@@ -202,10 +209,50 @@ impl Home {
                 }
             }
         }
-        let open = if wide { self.wide_ui(ui, shared) } else { self.narrow_ui(ui, shared) };
+        let mut open = if wide { self.wide_ui(ui, shared) } else { self.narrow_ui(ui, shared) };
+        if let Some(t) = self.transfer.take() {
+            let (next, outcome) = t.step(ui.ctx(), &shared.dirs);
+            self.transfer = next;
+            match outcome {
+                Some(Outcome::Said(text)) => self.toast = Some((text, ui.input(|i| i.time) + 4.0)),
+                Some(Outcome::Failed(problem)) => self.error = Some(problem),
+                Some(Outcome::Open(file)) => open = Some(file),
+                None => {}
+            }
+        }
+        if let Some((text, until)) = &self.toast {
+            if ui.input(|i| i.time) > *until {
+                self.toast = None;
+            } else {
+                widgets::toast(ui.ctx(), Align2::CENTER_BOTTOM, -gap::XL - crate::platform::safe_insets(ui.ctx()).bottom, text);
+            }
+        }
         self.pending_ui(ui.ctx(), shared);
         self.about_ui(ui.ctx());
         open
+    }
+
+    /// Opens a project somebody saved as a file.
+    pub fn open_file(&mut self, ctx: &egui::Context, shared: &Shared, file: PathBuf) {
+        if self.transfer.is_none() {
+            self.error = None;
+            self.transfer = Some(Transfer::unpack(ctx, file, &shared.dirs));
+        }
+    }
+
+    /// The button that asks for such a file.
+    fn open_button(&mut self, ui: &mut Ui) {
+        if widgets::chip(ui, false, "Open a file").on_hover_text("Open a project that was saved as a file, with all its videos").clicked() && self.transfer.is_none() {
+            self.error = None;
+            self.transfer = Some(Transfer::open());
+        }
+    }
+
+    fn save_as_file(&mut self, path: &Path, name: &str) {
+        if self.transfer.is_none() {
+            self.error = None;
+            self.transfer = Some(Transfer::save(path, name));
+        }
     }
 
     fn header(&mut self, ui: &mut Ui) {
@@ -338,8 +385,9 @@ impl Home {
             ui.horizontal(|ui| {
                 ui.heading("Your projects");
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.set_max_width(240.0);
-                    widgets::text_input(ui, "search", &mut self.search, "Search", false, false);
+                    ui.allocate_ui(vec2(240.0, 40.0), |ui| widgets::text_input(ui, "search", &mut self.search, "Search", false, false));
+                    ui.add_space(gap::S);
+                    self.open_button(ui);
                 });
             });
             ui.add_space(10.0);
@@ -421,8 +469,8 @@ impl Home {
         let more = Rect::from_center_size(pos2(rect.right() - more_size / 2.0 - gap::XS, pic.bottom() + 32.0), Vec2::splat(more_size));
         let path = s.path.clone();
         let name = s.name.clone();
-        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).on_hover_text("Rename, duplicate or delete");
-        let mut action = widgets::menu(&more_resp, &["Open", "Rename…", "Duplicate", "Delete…"]);
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).on_hover_text("Rename, duplicate, save or delete");
+        let mut action = widgets::menu(&more_resp, &["Open", "Rename…", "Duplicate", "Save as a file…", "Delete…"]);
         resp.context_menu(|ui| {
             if ui.button("Open").clicked() {
                 action = Some(0);
@@ -436,9 +484,13 @@ impl Home {
                 action = Some(2);
                 ui.close();
             }
+            if ui.button("Save as a file…").clicked() {
+                action = Some(3);
+                ui.close();
+            }
             ui.separator();
             if ui.button("Delete…").clicked() {
-                action = Some(3);
+                action = Some(4);
                 ui.close();
             }
         });
@@ -449,7 +501,8 @@ impl Home {
                 self.pending_fresh = true;
             }
             Some(2) => self.duplicate_at(&path),
-            Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
+            Some(3) => self.save_as_file(&path, &name),
+            Some(4) => self.pending = Some(Pending::Delete(path.clone(), name)),
             _ => {}
         }
         open_now.then_some(path)
@@ -500,10 +553,15 @@ impl Home {
                         ui.add_space(gap::S);
                         ui.label(egui::RichText::new("Your videos will be here").font(strong(16.0)));
                         ui.colored_label(DIM, "They are saved by themselves while you edit.");
+                        ui.add_space(gap::S);
+                        self.open_button(ui);
                     });
                     return;
                 }
-                ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.open_button(ui));
+                });
                 if grid {
                     let all = (0..self.saved.len()).collect();
                     if let Some(p) = self.cards(ui, all) {
@@ -566,13 +624,14 @@ impl Home {
         let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(48.0, 48.0));
         let (path, name) = (s.path.clone(), s.name.clone());
         let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 48.0));
-        match widgets::menu(&more_resp, &["Rename…", "Duplicate", "Delete…"]) {
+        match widgets::menu(&more_resp, &["Rename…", "Duplicate", "Save as a file…", "Delete…"]) {
             Some(0) => {
                 self.pending = Some(Pending::Rename(path.clone(), name));
                 self.pending_fresh = true;
             }
             Some(1) => self.duplicate_at(&path),
-            Some(2) => self.pending = Some(Pending::Delete(path.clone(), name)),
+            Some(2) => self.save_as_file(&path, &name),
+            Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
             _ => {}
         }
         (resp.clicked() && !more_resp.hovered()).then_some(path)
@@ -618,12 +677,12 @@ impl Home {
 }
 
 /// A free file name for a new project.
-fn new_file(shared: &Shared) -> PathBuf {
+pub(crate) fn new_file(projects: &Path) -> PathBuf {
     let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-    let mut path = shared.dirs.projects.join(format!("{stamp}.json"));
+    let mut path = projects.join(format!("{stamp}.json"));
     let mut n = 1;
     while path.exists() {
-        path = shared.dirs.projects.join(format!("{stamp}-{n}.json"));
+        path = projects.join(format!("{stamp}-{n}.json"));
         n += 1;
     }
     path
@@ -657,8 +716,8 @@ fn resolution_tile(ui: &mut Ui, width: f32, label: &str, pixels: &str, selected:
     resp
 }
 
-/// Deletes stills, recordings and reversed videos made in the editor that no project uses any
-/// more. Files younger than `age` stay: they may be on the clipboard.
+/// Deletes stills, recordings and reversed videos made in the editor, and the
+/// media that came with opened projects, that no project uses any more. Files younger than `age` stay: they may be on the clipboard.
 fn tidy_files(data: &std::path::Path, projects: &std::path::Path, age: std::time::Duration) {
     let Ok(entries) = std::fs::read_dir(projects) else { return };
     let mut used = String::new();
@@ -675,6 +734,13 @@ fn tidy_files(data: &std::path::Path, projects: &std::path::Path, age: std::time
             if old && !used.contains(&*e.file_name().to_string_lossy()) {
                 let _ = std::fs::remove_file(e.path());
             }
+        }
+    }
+    // Each opened project has a folder of its own.
+    for e in std::fs::read_dir(data.join("imported")).into_iter().flatten().flatten() {
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= age));
+        if old && !used.contains(&format!("imported/{}/", e.file_name().to_string_lossy())) {
+            let _ = std::fs::remove_dir_all(e.path());
         }
     }
 }
@@ -699,7 +765,10 @@ mod tests {
         for d in ["projects", "recordings", "stills", "reversed"] {
             std::fs::create_dir_all(data.join(d)).unwrap();
         }
-        std::fs::write(data.join("projects/1.json"), r#"{"path":"/x/recordings/Voice 11.wav"}"#).unwrap();
+        std::fs::write(data.join("projects/1.json"), r#"{"path":"/x/recordings/Voice 11.wav","b":"/x/imported/17/1/a.mp4"}"#).unwrap();
+        for n in ["1", "17"] {
+            std::fs::create_dir_all(data.join("imported").join(n)).unwrap();
+        }
         let (kept, gone, still, turned) = (data.join("recordings/Voice 11.wav"), data.join("recordings/Voice 1.wav"), data.join("stills/5.png"), data.join("reversed/7.mp4"));
         for f in [&kept, &gone, &still, &turned] {
             std::fs::write(f, "x").unwrap();
@@ -708,6 +777,7 @@ mod tests {
         assert!(kept.exists() && gone.exists() && still.exists(), "young files stay");
         tidy_files(&data, &data.join("projects"), std::time::Duration::ZERO);
         assert!(kept.exists() && !gone.exists() && !still.exists() && !turned.exists());
+        assert!(data.join("imported/17").exists() && !data.join("imported/1").exists());
         std::fs::remove_dir_all(data).unwrap();
     }
 }

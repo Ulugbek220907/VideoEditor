@@ -60,6 +60,11 @@ impl Editor {
                     self.open_export(shared);
                     ui.close();
                 }
+                if item(ui, self.transfer.is_none(), "Save project as a file…", "") {
+                    self.save();
+                    self.transfer = Some(crate::transfer::Transfer::save(&self.path, &self.project.name));
+                    ui.close();
+                }
                 ui.separator();
                 if item(ui, true, "Back to projects", "") {
                     self.save();

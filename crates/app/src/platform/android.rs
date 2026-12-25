@@ -188,6 +188,32 @@ pub fn save_file(from: &Path, name: &str, mime: &str) {
     }
 }
 
+/// Asks where a new file should go.
+pub fn choose_place(name: &str, mime: &str) {
+    save_file(Path::new(""), name, mime);
+}
+
+/// Where a new file should go; nothing if nobody wanted it after all.
+pub fn chosen_place() -> Option<Result<Option<PathBuf>, String>> {
+    Some(saved()?.map(|place| place.map(PathBuf::from)))
+}
+
+pub fn create_file(place: &Path) -> std::io::Result<std::fs::File> {
+    descriptor("createFile", &place.to_string_lossy())
+}
+
+/// Deletes a file made with [`create_file`] that was not finished.
+pub fn discard_file(place: &Path) {
+    let result = with_env(|env, activity| {
+        let uri = env.new_string(place.to_string_lossy())?;
+        java!(env, env.call_method(activity, "discardFile", "(Ljava/lang/String;)V", &[JValue::Object(&uri)]));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("discardFile: {e}");
+    }
+}
+
 /// How saving went, once it is over: what to say, or nothing if nobody
 /// wanted it after all.
 pub fn saved() -> Option<Result<Option<String>, String>> {
@@ -298,10 +324,15 @@ fn address(path: &Path) -> String {
 }
 
 fn open_content(path: &Path) -> std::io::Result<std::fs::File> {
+    descriptor("openFile", &address(path))
+}
+
+/// A file that Java opens for us.
+fn descriptor(how: &str, uri: &str) -> std::io::Result<std::fs::File> {
     use std::os::fd::FromRawFd;
     let fd = with_env(|env, activity| {
-        let uri = env.new_string(address(path))?;
-        Ok(java!(env, env.call_method(activity, "openFile", "(Ljava/lang/String;)I", &[JValue::Object(&uri)])).i()?)
+        let uri = env.new_string(uri)?;
+        Ok(java!(env, env.call_method(activity, how, "(Ljava/lang/String;)I", &[JValue::Object(&uri)])).i()?)
     })
     .map_err(std::io::Error::other)?;
     if fd < 0 {

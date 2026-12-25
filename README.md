@@ -142,6 +142,8 @@ inspector for wide ones).
 - **Captions**: a page with every line said in the video, to correct, write,
   split, join and time; one look for all of them; subtitle files (.srt, .vtt) open and
   save, so captions made elsewhere can be used here and the other way round
+- **Projects as files**: a project with all its videos, sounds and fonts in one
+  file, to keep it safe or go on with it on another phone or computer
 - **Voice-over**: record your voice while the video plays, lined up with the
   picture. The video's sound can be heard meanwhile (use earphones)
 - **Audio**: clip volume / mute, split, speed (0.1x to 10x). Sounds keep the

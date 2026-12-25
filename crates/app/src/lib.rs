@@ -4,6 +4,7 @@
 mod browser;
 mod editor;
 mod home;
+mod jobs;
 mod looks;
 mod platform;
 mod player;
@@ -13,6 +14,7 @@ mod sound;
 mod thumbs;
 mod timeline;
 mod tracks;
+mod transfer;
 mod waveform;
 mod widgets;
 
@@ -84,6 +86,10 @@ impl eframe::App for EditorApp {
                     // with media") begin a new video.
                     let mut dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
                     dropped.extend(std::mem::take(&mut home.files));
+                    if let Some(i) = dropped.iter().position(|f| transfer::is_project(f)) {
+                        home.open_file(ui.ctx(), &self.shared, dropped.swap_remove(i));
+                        dropped.clear();
+                    }
                     if open.is_none() && !dropped.is_empty() && self.shared.backend.is_ok() {
                         open = home.create(&self.shared);
                     }

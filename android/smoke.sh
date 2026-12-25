@@ -1,8 +1,8 @@
 #!/bin/bash
 # Uses the app on a connected phone or emulator like a person would: picks a
 # video with the system's picker, adds text, makes captions from speech,
-# records a voice, exports, and checks the exported file. CI runs it on an
-# emulator.
+# records a voice, exports, checks the exported file, and saves the project as
+# a file and opens it again. CI runs it on an emulator.
 #
 #   android/smoke.sh path/to/app.apk [folder for the pictures]
 #
@@ -311,6 +311,38 @@ sleep 2
 start
 alive "opening it again"
 shot 17-reopened
+
+echo "--- a project as a file"
+in_log() {
+  local line=""
+  for _ in $(seq 20); do
+    line=$(adb logcat -d | grep -oE "$1.*" | tail -1 || true)
+    [ -n "$line" ] && break
+    sleep 1
+  done
+  echo "$line"
+}
+tap -42 325 2
+shot 17-menu
+tap -100 478 3
+shot 17-where
+tap_node "(?i)^save$" 8 || fail "nobody asks where the project should go"
+said=$(in_log "project saved: ")
+echo "$said"
+echo "$said" | grep -q " 0 missing" || fail "the project was not saved with its files"
+alive "saving the project"
+shot 17-saved
+tap -67 251 3
+shot 17-which
+tap_node "videoproject" 8 || fail "the saved project cannot be picked"
+said=$(in_log "project opened: ")
+echo "$said"
+echo "$said" | grep -qE "[1-9][0-9]* files, 0 missing" || fail "the project did not come back with its files"
+sleep 3
+alive "opening the project"
+shot 17-opened
+adb shell input keyevent KEYCODE_BACK
+sleep 2
 
 echo "--- a wide video in full screen"
 held() { adb shell dumpsys window displays | grep -oE "cur=[0-9]+x[0-9]+" | head -1 | tr -c '0-9\n' ' ' | awk '{ print ($1 > $2) ? "sideways" : "upright" }'; }

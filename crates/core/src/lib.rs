@@ -20,6 +20,7 @@
 pub mod alike;
 pub mod audio;
 pub mod beats;
+pub mod bundle;
 mod clean;
 pub mod compose;
 pub mod effects;

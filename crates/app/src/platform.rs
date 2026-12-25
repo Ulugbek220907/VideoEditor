@@ -145,8 +145,17 @@ pub enum Files {
 }
 
 /// Opens the system's picker. What was picked comes from [`picked`].
+/// Computers use it for saved projects only.
 #[cfg(not(target_os = "android"))]
-pub fn pick(_files: Files, _many: bool) {}
+pub fn pick(files: Files, _many: bool) {
+    if files == Files::Projects {
+        let file = rfd::FileDialog::new().set_title("Open a saved project").add_filter("Projects with their files", &[editor_core::bundle::ENDING]).pick_file();
+        *PICKED.lock().unwrap() = Some(file.into_iter().collect());
+    }
+}
+
+#[cfg(not(target_os = "android"))]
+static PICKED: std::sync::Mutex<Option<Vec<PathBuf>>> = std::sync::Mutex::new(None);
 
 /// All of a (small) file, wherever it is.
 #[cfg(not(target_os = "android"))]
@@ -172,6 +181,35 @@ pub fn save_file(from: &Path, name: &str, _mime: &str) {
     *SAVED.lock().unwrap() = answer;
 }
 
+/// Asks where a new file should go. The answer comes from
+/// [`chosen_place`], for [`create_file`].
+#[cfg(not(target_os = "android"))]
+pub fn choose_place(name: &str, _mime: &str) {
+    let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
+    let place = rfd::FileDialog::new().set_file_name(name).add_filter("Project with its files", &[&ending]).save_file();
+    *PLACE.lock().unwrap() = Some(place);
+}
+
+#[cfg(not(target_os = "android"))]
+static PLACE: std::sync::Mutex<Option<Option<PathBuf>>> = std::sync::Mutex::new(None);
+
+/// Where a new file should go; nothing if nobody wanted it after all.
+#[cfg(not(target_os = "android"))]
+pub fn chosen_place() -> Option<Result<Option<PathBuf>, String>> {
+    PLACE.lock().unwrap().take().map(Ok)
+}
+
+#[cfg(not(target_os = "android"))]
+pub fn create_file(place: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::File::create(place)
+}
+
+/// Deletes a file made with [`create_file`] that was not finished.
+#[cfg(not(target_os = "android"))]
+pub fn discard_file(place: &Path) {
+    let _ = std::fs::remove_file(place);
+}
+
 #[cfg(not(target_os = "android"))]
 type Answer = Option<Result<Option<String>, String>>;
 #[cfg(not(target_os = "android"))]
@@ -187,7 +225,7 @@ pub fn saved() -> Option<Result<Option<String>, String>> {
 /// What was picked; empty when the picker was closed without picking.
 #[cfg(not(target_os = "android"))]
 pub fn picked() -> Option<Result<Vec<PathBuf>, String>> {
-    None
+    PICKED.lock().unwrap().take().map(Ok)
 }
 
 /// Asks for what saving a video needs. `false`: not allowed yet, the user is
