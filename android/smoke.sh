@@ -29,8 +29,18 @@ shot() { adb exec-out screencap -p > "$out/$1.png"; echo "picture: $1"; }
 fail() {
   echo "FAILED: $1"
   shot failed || true
+  local pid
+  pid=$(adb shell pidof "$id" || true)
+  if [ -n "$pid" ]; then
+    echo "Its threads:"
+    adb shell top -H -b -n 1 -q -m 25 -p "$pid" -o TID,S,%CPU,TIME+,CMD | head -30 || true
+    # Where they are; only the emulator's system lets one look.
+    adb root > /dev/null 2>&1 && sleep 3
+    adb shell debuggerd -b "$pid" > "$out/threads.txt" 2>&1 || true
+    grep -vE "^ *$|libart|memory near" "$out/threads.txt" | cut -c1-170 | head -260 || true
+  fi
   adb logcat -d > "$out/logcat.txt" || true
-  grep -E " editor *:|panicked|FATAL|Fatal signal|DEBUG *:|ANR in|videoeditor" "$out/logcat.txt" | cut -c1-300 | head -120 || true
+  grep -E " editor *:|panicked|FATAL|Fatal signal|DEBUG *:|ANR in|Input dispatching" "$out/logcat.txt" | cut -c1-300 | tail -80 || true
   if [ -f "$out/ui.txt" ]; then
     echo "On the screen:"
     grep -oE '(text|content-desc)="[^"]+"' "$out/ui.txt" | sort -u | head -40 || true

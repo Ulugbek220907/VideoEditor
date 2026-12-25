@@ -63,7 +63,10 @@ impl EditorApp {
 }
 
 impl eframe::App for EditorApp {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
+        let began = std::time::Instant::now();
+        // The whole of the last frame, without waiting for the screen.
+        let last = frame.info().cpu_usage.unwrap_or(0.0);
         // Keep clear of the status bar, navigation bar and keyboard.
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, widgets::BG);
@@ -109,6 +112,10 @@ impl eframe::App for EditorApp {
                 }
             });
         });
+        let now = began.elapsed().as_secs_f32();
+        if now.max(last) > 0.25 {
+            log::warn!("slow frame: {now:.2} s for its contents; the last one took {last:.2} s with drawing");
+        }
     }
 }
 

@@ -2,7 +2,7 @@
 //! files, `AMediaCodec` to decode and encode (hardware accelerated on most
 //! devices) and `AMediaMuxer` to write MP4.
 
-use crate::yuv::{rgba_to_nv12, yuv_to_rgba, YuvLayout};
+use crate::yuv::{rgba_to_nv12, yuv_to_rgba, Matrix, YuvLayout};
 use editor_core::media::{
     image_info, is_image, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader, CHANNELS,
     SAMPLE_RATE,
@@ -57,6 +57,16 @@ impl Format {
         let found = unsafe { ffi::AMediaFormat_getString(self.0, key.as_ptr(), &mut p) };
         // The pointer is only valid until the next call, so copy it.
         (found && !p.is_null()).then(|| unsafe { CStr::from_ptr(p) }.to_owned())
+    }
+    fn bytes(&self, key: &CStr) -> Option<Vec<u8>> {
+        let (mut data, mut size) = (std::ptr::null_mut(), 0usize);
+        let found = unsafe { ffi::AMediaFormat_getBuffer(self.0, key.as_ptr(), &mut data, &mut size) };
+        (found && !data.is_null()).then(|| unsafe { std::slice::from_raw_parts(data.cast::<u8>(), size) }.to_vec())
+    }
+    /// Left, top, right and bottom; the last two are inside.
+    fn rect(&self, key: &CStr) -> Option<[i32; 4]> {
+        let [mut l, mut t, mut r, mut b] = [0; 4];
+        unsafe { ffi::AMediaFormat_getRect(self.0, key.as_ptr(), &mut l, &mut t, &mut r, &mut b) }.then_some([l, t, r, b])
     }
     fn set_i32(&self, key: &CStr, v: i32) {
         unsafe { ffi::AMediaFormat_setInt32(self.0, key.as_ptr(), v) }
@@ -157,8 +167,9 @@ impl Drop for Codec {
 }
 
 enum Step {
-    /// A decoded buffer was copied into the caller's vector.
-    Data { pts_us: i64 },
+    /// A decoded buffer was copied into the caller's vector. The first
+    /// picture after a change of format brings its own description.
+    Data { pts_us: i64, format: Option<Format> },
     /// The output format changed (layout, sample rate, ...).
     Format(Format),
     End,
@@ -170,6 +181,10 @@ struct Decoder {
     codec: Codec,
     input_done: bool,
     output_done: bool,
+    /// Whether these are pictures, and whether the layout of the next one is
+    /// still to be found out.
+    pictures: bool,
+    describe: bool,
     /// Time of the first sample after the seek (the key frame it landed on).
     first_us: i64,
 }
@@ -194,7 +209,8 @@ impl Decoder {
         let raw = unsafe { ffi::AMediaCodec_createDecoderByType(mime.as_ptr()) };
         let what = format!("decoder for {}", mime.to_string_lossy());
         let codec = Codec::start(raw, &format, false, &what)?;
-        Ok((Decoder { ex, codec, input_done: false, output_done: false, first_us }, format))
+        let pictures = prefix == "video/";
+        Ok((Decoder { ex, codec, input_done: false, output_done: false, pictures, describe: pictures, first_us }, format))
     }
 
     /// Advances the decoder until it has something to report.
@@ -224,15 +240,21 @@ impl Decoder {
                 let ptr = unsafe { ffi::AMediaCodec_getOutputBuffer(self.codec.0, index as usize, &mut cap) };
                 let (offset, size) = (info.offset.max(0) as usize, info.size.max(0) as usize);
                 let has_data = !ptr.is_null() && size > 0 && offset + size <= cap;
+                let mut format = None;
                 if has_data {
+                    if std::mem::take(&mut self.describe) {
+                        let own = unsafe { ffi::AMediaCodec_getBufferFormat(self.codec.0, index as usize) };
+                        format = (!own.is_null()).then(|| Format(own)).filter(|f| f.i32(c"width").is_some());
+                    }
                     out.clear();
                     out.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr.add(offset), size) });
                 }
                 unsafe { ffi::AMediaCodec_releaseOutputBuffer(self.codec.0, index as usize, false) };
                 if has_data {
-                    return Step::Data { pts_us: info.presentationTimeUs };
+                    return Step::Data { pts_us: info.presentationTimeUs, format };
                 }
             } else if index == INFO_FORMAT_CHANGED {
+                self.describe = self.pictures;
                 return Step::Format(Format(unsafe { ffi::AMediaCodec_getOutputFormat(self.codec.0) }));
             } else if index == INFO_TRY_AGAIN {
                 stalls += 1;
@@ -264,26 +286,37 @@ struct AndroidVideo {
     ended: bool,
 }
 
+/// How the pictures of a decoder lie in its buffers.
 fn layout_from(format: &Format, fallback: YuvLayout) -> YuvLayout {
     let get = |key: &CStr| format.i32(key).filter(|v| *v > 0).map(|v| v as usize);
     let width = get(c"width").unwrap_or(fallback.width);
     let height = get(c"height").unwrap_or(fallback.height);
-    let (left, top) = (format.i32(c"crop-left").unwrap_or(0).max(0) as usize, format.i32(c"crop-top").unwrap_or(0).max(0) as usize);
-    // The crop rectangle, when present, is the visible picture.
-    let visible_w = format.i32(c"crop-right").map_or(width, |r| (r.max(0) as usize + 1).saturating_sub(left).max(1));
-    let visible_h = format.i32(c"crop-bottom").map_or(height, |b| (b.max(0) as usize + 1).saturating_sub(top).max(1));
+    let stride = get(c"stride").unwrap_or(width).max(width);
+    let slice_height = get(c"slice-height").unwrap_or(height).max(height);
+    // Everything that is not plain planar is taken for NV12, which is what
+    // vendor specific formats are in practice.
     let color = format.i32(c"color-format").unwrap_or(COLOR_YUV420_SEMI_PLANAR);
-    YuvLayout {
-        width: visible_w,
-        height: visible_h,
-        stride: get(c"stride").unwrap_or(width).max(width),
-        slice_height: get(c"slice-height").unwrap_or(height).max(height),
-        // Everything that is not plain planar is treated as NV12, which is
-        // what vendor specific formats are in practice.
-        semi_planar: !matches!(color, COLOR_YUV420_PLANAR | COLOR_YUV420_PACKED_PLANAR),
-        crop_left: left,
-        crop_top: top,
+    let semi_planar = !matches!(color, COLOR_YUV420_PLANAR | COLOR_YUV420_PACKED_PLANAR);
+    let mut layout = YuvLayout::plain(width, height, stride, slice_height, semi_planar);
+    // The decoder's own description of its buffers beats all of that.
+    if let Some(planes) = format.bytes(c"image-data").and_then(|d| YuvLayout::planes_from_description(&d)) {
+        layout.planes = planes;
     }
+    // The visible part of the picture; the rest is padding.
+    if let Some([left, top, right, bottom]) = format.rect(c"crop").filter(|[l, t, r, b]| *l >= 0 && *t >= 0 && r > l && b > t) {
+        layout.crop_left = left as usize;
+        layout.crop_top = top as usize;
+        layout.width = (right - left + 1) as usize;
+        layout.height = (bottom - top + 1) as usize;
+    }
+    layout.matrix = match format.i32(c"color-standard") {
+        Some(1) => Matrix::Bt709,
+        Some(2 | 4) => Matrix::Bt601,
+        Some(6) => Matrix::Bt2020,
+        _ => YuvLayout::usual_matrix(layout.width, layout.height),
+    };
+    layout.full_range = format.i32(c"color-range") == Some(1);
+    layout
 }
 
 impl VideoReader for AndroidVideo {
@@ -299,12 +332,16 @@ impl VideoReader for AndroidVideo {
         while self.ahead.is_none() && !self.ended {
             let mut buf = std::mem::take(&mut self.spare);
             match self.dec.next(&mut buf) {
-                Step::Data { pts_us } if pts_us <= wanted => {
-                    if let Some((_, old)) = self.held.replace((pts_us, buf)) {
+                Step::Data { pts_us, format } => {
+                    if let Some(format) = format {
+                        self.layout = layout_from(&format, self.layout);
+                    }
+                    if pts_us > wanted {
+                        self.ahead = Some((pts_us, buf));
+                    } else if let Some((_, old)) = self.held.replace((pts_us, buf)) {
                         self.spare = old;
                     }
                 }
-                Step::Data { pts_us } => self.ahead = Some((pts_us, buf)),
                 Step::Format(format) => self.layout = layout_from(&format, self.layout),
                 Step::End => self.ended = true,
             }
@@ -344,7 +381,7 @@ impl AndroidAudio {
                 // AudioFormat.ENCODING_PCM_FLOAT
                 self.float = f.i32(c"pcm-encoding") == Some(4);
             }
-            Step::Data { pts_us } => {
+            Step::Data { pts_us, .. } => {
                 let ch = self.channels.max(1);
                 let samples: Vec<f32> = if self.float {
                     self.raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
@@ -723,7 +760,7 @@ impl AndroidBackend {
         let scale = (max_w as f64 / info.width as f64).min(max_h as f64 / info.height as f64).min(1.0);
         Ok(AndroidVideo {
             dec,
-            layout: YuvLayout { width, height, stride: width, slice_height: height, semi_planar: true, crop_left: 0, crop_top: 0 },
+            layout: YuvLayout::plain(width, height, width, height, true),
             rotation,
             out_w: ((info.width as f64 * scale).round() as u32).max(2),
             out_h: ((info.height as f64 * scale).round() as u32).max(2),

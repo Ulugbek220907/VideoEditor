@@ -22,6 +22,10 @@ const AHEAD: f64 = 0.5;
 /// Frames mixed at a time.
 const BLOCK: usize = 2048;
 
+/// A device that takes no sound for this long while playing has died, and
+/// the picture goes on without it.
+const SILENCE: Duration = Duration::from_millis(1500);
+
 const PENDING: u8 = 0;
 const READY: u8 = 1;
 const FAILED: u8 = 2;
@@ -61,6 +65,10 @@ struct Shared {
     /// Timeline time the session started at (as f64 bits).
     start: AtomicU64,
     broken: AtomicBool,
+    /// When this session began (like `last_callback`), and whether the device
+    /// has died in it.
+    began: AtomicU64,
+    stalled: AtomicBool,
 }
 
 impl Shared {
@@ -120,6 +128,8 @@ impl Sound {
             epoch: Instant::now(),
             start: AtomicU64::new(0f64.to_bits()),
             broken: AtomicBool::new(false),
+            began: AtomicU64::new(0),
+            stalled: AtomicBool::new(false),
         });
         let (tx, rx) = channel();
         let thread_shared = shared.clone();
@@ -142,6 +152,8 @@ impl Sound {
             self.shared.played.store(0, Ordering::Relaxed);
             self.shared.last_took.store(0, Ordering::Relaxed);
             self.shared.start.store(t.to_bits(), Ordering::Relaxed);
+            self.shared.began.store(self.shared.epoch.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            self.shared.stalled.store(false, Ordering::Relaxed);
         }
         let _ = self.tx.send(Command::Play(project, t));
     }
@@ -160,6 +172,19 @@ impl Sound {
     /// device. It waits (stays put) while the first sound is being mixed.
     pub fn position(&self) -> Option<f64> {
         let s = &self.shared;
+        let now = s.epoch.elapsed().as_nanos() as u64;
+        let heard = s.last_callback.load(Ordering::Relaxed).max(s.began.load(Ordering::Relaxed));
+        if s.state.load(Ordering::Relaxed) != FAILED && now.saturating_sub(heard) > SILENCE.as_nanos() as u64 && !s.stalled.swap(true, Ordering::Relaxed) {
+            log::warn!("the sound device takes no sound");
+            // Silent until playback starts again, which opens it anew.
+            s.queue.lock().unwrap_or_else(|e| e.into_inner()).active = false;
+            if s.state.load(Ordering::Relaxed) == READY {
+                s.broken.store(true, Ordering::Relaxed);
+            }
+        }
+        if s.stalled.load(Ordering::Relaxed) {
+            return None;
+        }
         let start = f64::from_bits(s.start.load(Ordering::Relaxed));
         match s.state.load(Ordering::Relaxed) {
             // Opening the device: wait for it rather than run ahead.
@@ -172,7 +197,7 @@ impl Sound {
         let took = s.last_took.load(Ordering::Relaxed) as f64;
         // What the last callback handed over plays out until the next one:
         // move through it smoothly instead of jumping a buffer at a time.
-        let since = s.epoch.elapsed().as_nanos().saturating_sub(s.last_callback.load(Ordering::Relaxed) as u128) as f64 / 1e9;
+        let since = now.saturating_sub(s.last_callback.load(Ordering::Relaxed)) as f64 / 1e9;
         Some(start + (played - took) / rate + since.min(took / rate))
     }
 }
@@ -377,6 +402,43 @@ fn run(shared: Arc<Shared>, rx: Receiver<Command>, backend: Arc<dyn MediaBackend
 #[cfg(test)]
 mod tests {
     use super::*;
+    use editor_core::{Orientation, Resolution, Settings};
+
+    #[test]
+    fn goes_on_without_a_dead_device() {
+        // Five seconds in, with a device that is open.
+        let shared = Arc::new(Shared {
+            queue: Mutex::new(Queue::default()),
+            room: Condvar::new(),
+            state: AtomicU8::new(READY),
+            rate: AtomicU64::new(48_000),
+            played: AtomicU64::new(0),
+            last_took: AtomicU64::new(0),
+            last_callback: AtomicU64::new(0),
+            epoch: Instant::now().checked_sub(Duration::from_secs(5)).unwrap(),
+            start: AtomicU64::new(0),
+            broken: AtomicBool::new(false),
+            began: AtomicU64::new(0),
+            stalled: AtomicBool::new(false),
+        });
+        let (tx, _rx) = channel();
+        let sound = Sound { shared: shared.clone(), tx };
+        let project = Arc::new(Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait)));
+        // It waits for the device at first.
+        sound.play(project.clone(), 2.0);
+        assert_eq!(sound.position(), Some(2.0));
+        // Then nothing was taken for a long time.
+        shared.began.store(0, Ordering::Relaxed);
+        assert_eq!(sound.position(), None);
+        assert!(shared.broken.load(Ordering::Relaxed));
+        // A late sign of life does not pull the picture back.
+        shared.fill(&mut [0f32; 64], 2);
+        assert_eq!(sound.position(), None);
+        // Starting again tries the device again.
+        sound.play(project, 3.0);
+        shared.broken.store(false, Ordering::Relaxed);
+        assert_eq!(sound.position(), Some(3.0));
+    }
 
     #[test]
     fn resampling_keeps_length_and_shape() {
