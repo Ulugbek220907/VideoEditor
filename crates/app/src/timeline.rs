@@ -1,8 +1,8 @@
-//! The timeline: clips, overlays, text and audio scroll under a fixed
-//! centre playhead.
+//! The timeline on phones: clips, overlays, text and audio scroll under a
+//! fixed centre playhead. Only rows with something on them show.
 //!
-//! * Drag anywhere to scroll; a flick keeps it gliding. Pinch, the zoom
-//!   buttons or Ctrl + scroll to zoom.
+//! * Drag anywhere to scroll; a flick keeps it gliding. Pinch or
+//!   Ctrl + scroll to zoom.
 //! * Tap an item to select it. Drag a selected item's edges to trim it, and
 //!   the middle of a selected overlay, text or sound to move it.
 //! * Press and hold any item to pick it up: main track clips can then be
@@ -21,14 +21,16 @@ use egui::{pos2, vec2, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, S
 
 const RULER_H: f32 = 20.0;
 const VIDEO_H: f32 = 56.0;
-const LANE_H: f32 = 26.0;
+const LANE_H: f32 = 34.0;
 const GAP: f32 = 5.0;
 /// Lanes shown at once; more scroll vertically.
-const MAX_LANES: usize = 5;
-/// Lanes shown while a settings sheet is open.
-const SHEET_LANES: usize = 3;
-/// How far outside an item's edge a finger still grabs its trim handle.
-const HANDLE_REACH: f32 = 22.0;
+const MAX_LANES: usize = 4;
+/// Width of a trim handle; it sits outside the item it trims.
+const HANDLE_W: f32 = 16.0;
+/// How far outside an item's edge a finger still grabs its trim handle, and
+/// how far inside.
+const HANDLE_REACH: f32 = 34.0;
+const HANDLE_INNER: f32 = 8.0;
 /// Holding still this long (seconds) picks an item up.
 const LONG_PRESS: f64 = 0.35;
 /// Movement (points) that turns a press into a drag.
@@ -106,13 +108,6 @@ impl Track {
         }
     }
 
-    fn hint(self) -> &'static str {
-        match self {
-            Track::Overlay => "+  Layer",
-            Track::Text => "+  Text",
-            Track::Audio => "+  Audio",
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -130,6 +125,8 @@ pub enum Target {
     /// The cut before main track clip `i`.
     Junction(usize),
     Add(Track),
+    /// The button that adds videos, or the empty main track.
+    AddMedia,
 }
 
 /// What the current gesture on the timeline is doing.
@@ -152,6 +149,7 @@ pub enum Drag {
 /// What the timeline asks the editor to do.
 pub enum Action {
     Add(Track),
+    AddMedia,
     Transition(u64),
 }
 
@@ -167,14 +165,15 @@ pub struct TimelineState {
     /// The time the last move or trim snapped to, drawn as a guide.
     pub(crate) guide: Option<f64>,
     pointer: Pos2,
-    /// How many lanes show at once; fewer while a settings sheet is open,
-    /// so the picture keeps its room. The rest scroll.
+    /// How many lanes show at once. The rest scroll.
     lanes_shown: usize,
+    /// What was snapped to last frame, to feel it once.
+    felt: Option<f64>,
 }
 
 impl Default for TimelineState {
     fn default() -> Self {
-        TimelineState { drag: Drag::None, fling: 0.0, trail: Vec::new(), lane_scroll: 0.0, guide: None, pointer: Pos2::ZERO, lanes_shown: MAX_LANES }
+        TimelineState { drag: Drag::None, fling: 0.0, trail: Vec::new(), lane_scroll: 0.0, guide: None, pointer: Pos2::ZERO, lanes_shown: MAX_LANES, felt: None }
     }
 }
 
@@ -199,6 +198,10 @@ struct Geometry {
     /// Cut buttons: clip index and centre.
     junctions: Vec<(usize, Pos2)>,
     adds: Vec<(Track, Rect)>,
+    /// The button that adds videos.
+    plus: Pos2,
+    /// Not while a clip is selected: its trim handles need the room.
+    plus_shown: bool,
     /// First lane's top (before scrolling) and lane count of every track.
     tracks: [(f32, usize); 3],
 }
@@ -276,9 +279,8 @@ impl Editor {
         self.tl.guide = None;
 
         let lanes_total = self.lane_count();
-        self.tl.lanes_shown = if self.sheet == crate::editor::Sheet::None { MAX_LANES } else { SHEET_LANES };
-        let visible = lanes_total.min(self.tl.lanes_shown);
-        let height = RULER_H + GAP + VIDEO_H + GAP + visible as f32 * (LANE_H + GAP) + 2.0;
+        self.tl.lanes_shown = self.lanes_visible();
+        let height = self.timeline_height();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
         let before = self.geometry(rect);
 
@@ -404,7 +406,11 @@ impl Editor {
                         ctx.request_repaint();
                     }
                     let slot = ((pos.x - row_x) / (TILE + TILE_GAP)).floor();
+                    let before_target = target;
                     let target = (slot.max(0.0) as usize).min(n.saturating_sub(1));
+                    if target != before_target {
+                        crate::platform::haptic();
+                    }
                     self.tl.drag = Drag::Reorder { id, row_x, target };
                 }
             }
@@ -417,11 +423,54 @@ impl Editor {
         if let Some(at) = tap {
             action = self.tap(&before, at);
         }
-        let max_scroll = (lanes_total.saturating_sub(self.tl.lanes_shown)) as f32 * (LANE_H + GAP);
+        let max_scroll = (lanes_total.saturating_sub(MAX_LANES)) as f32 * (LANE_H + GAP);
         self.tl.lane_scroll = self.tl.lane_scroll.clamp(0.0, max_scroll);
+        // Felt when something snaps onto a line.
+        if self.tl.guide.is_some() && self.tl.guide != self.tl.felt {
+            crate::platform::haptic();
+        }
+        self.tl.felt = self.tl.guide;
 
         self.paint(ui, &ctx, rect);
         action
+    }
+
+    /// How many lanes show: all there is room for, but only the selected
+    /// item's while its settings are open, so the picture keeps its room.
+    fn lanes_visible(&self) -> usize {
+        if self.sheet == crate::editor::Sheet::None {
+            self.lane_count().min(MAX_LANES)
+        } else {
+            self.selected_lane().is_some() as usize
+        }
+    }
+
+    /// The timeline's height with what it shows now.
+    pub(crate) fn timeline_height(&self) -> f32 {
+        RULER_H + GAP + VIDEO_H + GAP + self.lanes_visible() as f32 * (LANE_H + GAP) + 3.0
+    }
+
+    /// Which lane, counted over all tracks, the selected item is on.
+    fn selected_lane(&self) -> Option<usize> {
+        let item = Item::of(self.selection)?;
+        let mut first = 0;
+        for track in Track::ALL {
+            let (lane_of, count) = self.lanes(track);
+            if let Some(k) = self.items(track).iter().position(|(i, _, _)| *i == item) {
+                return Some(first + lane_of[k]);
+            }
+            first += count;
+        }
+        None
+    }
+
+    /// How far the lanes are scrolled up.
+    fn lane_offset(&self) -> f32 {
+        if self.sheet == crate::editor::Sheet::None {
+            self.tl.lane_scroll
+        } else {
+            self.selected_lane().unwrap_or(0) as f32 * (LANE_H + GAP)
+        }
     }
 
     /// Continues a flick after the finger left.
@@ -471,13 +520,18 @@ impl Editor {
 
     /// The lane of every item on a track, and the track's lane count. Each
     /// layer is a lane of its own, sounds keep the rows they were put on,
-    /// and texts share lanes where they do not overlap.
+    /// and texts share lanes where they do not overlap. Tracks with nothing
+    /// on them have none, except that sound has one to add some with.
     fn lanes(&self, track: Track) -> (Vec<usize>, usize) {
         let p = &self.project;
         match track {
-            Track::Overlay => (p.overlays.iter().map(|o| o.layer as usize).collect(), (p.layer_count() as usize).max(1)),
-            Track::Audio => (p.audio.iter().map(|a| a.lane as usize).collect(), (p.audio_lanes() as usize).max(1)),
-            Track::Text => pack(&self.intervals(track)),
+            Track::Overlay => (p.overlays.iter().map(|o| o.layer as usize).collect(), if p.overlays.is_empty() { 0 } else { p.layer_count() as usize }),
+            Track::Audio => (p.audio.iter().map(|a| a.lane as usize).collect(), if p.audio.is_empty() { !p.clips.is_empty() as usize } else { p.audio_lanes() as usize }),
+            Track::Text => {
+                let (lanes, count) = pack(&self.intervals(track));
+                let count = if lanes.is_empty() { 0 } else { count };
+                (lanes, count)
+            }
         }
     }
 
@@ -528,7 +582,7 @@ impl Editor {
         let (time, zoom) = (self.time, self.zoom);
         let x_of = |t: f64| cx + ((t - time) as f32) * zoom;
         let video = Rect::from_min_size(pos2(rect.left(), rect.top() + RULER_H + GAP), vec2(rect.width(), VIDEO_H));
-        let lanes = Rect::from_min_max(pos2(rect.left(), video.bottom() + GAP), rect.max);
+        let lanes = Rect::from_min_max(pos2(rect.left(), video.bottom() + GAP), pos2(rect.right(), video.bottom() + GAP + self.tl.lanes_shown as f32 * (LANE_H + GAP) - if self.tl.lanes_shown == 0 { 0.0 } else { 2.0 }));
         let spans = self.project.layout();
         let clips: Vec<(Item, Rect)> = self
             .project
@@ -537,10 +591,22 @@ impl Editor {
             .zip(&spans)
             .map(|(c, s)| (Item::Clip(c.id), Rect::from_min_max(pos2(x_of(s.start), video.top()), pos2(x_of(s.end), video.bottom()))))
             .collect();
+        let selected = Item::of(self.selection);
+        let end = clips.last().map_or(cx, |(_, r)| r.right());
+        // After the last clip, but always on screen.
+        let plus = pos2((end + 34.0).min(rect.right() - 26.0), video.center().y);
+        let plus_shown = !clips.is_empty() && !matches!(self.selection, Selection::Clip(_));
         let mut junctions = Vec::new();
         for i in 1..clips.len() {
             let (a, b) = (clips[i - 1].1, clips[i].1);
             let x = x_of(spans[i].start + spans[i].overlap / 2.0);
+            // The selected clip's trim handles go there instead.
+            if selected.is_some_and(|s| s == clips[i - 1].0 || s == clips[i].0) {
+                continue;
+            }
+            if plus_shown && (x - plus.x).abs() < 34.0 {
+                continue;
+            }
             if a.width().min(b.width()) >= 26.0 && x > rect.left() - 12.0 && x < rect.right() + 12.0 {
                 junctions.push((i, pos2(x, video.center().y)));
             }
@@ -553,27 +619,34 @@ impl Editor {
             let items = self.items(track);
             let (lane_of, count) = self.lanes(track);
             tracks[k] = (top, count);
-            let lane_y = |lane: usize| top + lane as f32 * (LANE_H + GAP) - self.tl.lane_scroll;
+            let lane_y = |lane: usize| top + lane as f32 * (LANE_H + GAP) - self.lane_offset();
             for ((item, start, end), lane) in items.into_iter().zip(lane_of) {
                 let y = lane_y(lane);
                 let r = Rect::from_min_max(pos2(x_of(start), y), pos2(x_of(end), y + LANE_H));
                 others.push(Placed { item, track, rect: r });
             }
-            if others.iter().all(|p| p.track != track) {
+            if count > 0 && others.iter().all(|p| p.track != track) {
+                // All along the video, its label in sight.
                 let y = lane_y(0);
-                adds.push((track, Rect::from_min_size(pos2(cx + 10.0, y), vec2(104.0, LANE_H))));
+                adds.push((track, Rect::from_min_max(pos2(x_of(0.0), y), pos2(x_of(self.project.video_duration()).max(x_of(0.0) + 120.0), y + LANE_H))));
             }
             top += count as f32 * (LANE_H + GAP);
         }
         let lanes_total = tracks.iter().map(|t| t.1).sum();
-        Geometry { cx, time, zoom, video, lanes, lanes_total, spans, clips, others, junctions, adds, tracks }
+        Geometry { cx, time, zoom, video, lanes, lanes_total, spans, clips, others, junctions, adds, plus, plus_shown, tracks }
     }
 
     /// What is at `pos`. Taps favour the cut buttons; drags favour the
     /// selected item's trim handles.
     fn hit(&self, g: &Geometry, pos: Pos2, tap: bool) -> Target {
+        if tap && self.project.clips.is_empty() && g.video.contains(pos) {
+            return Target::AddMedia;
+        }
+        if tap && g.plus_shown && (pos - g.plus).abs().max_elem() < 24.0 {
+            return Target::AddMedia;
+        }
         if tap {
-            if let Some((i, _)) = g.junctions.iter().find(|(_, c)| (*c - pos).length() < 18.0) {
+            if let Some((i, _)) = g.junctions.iter().find(|(_, c)| (*c - pos).length() < 22.0) {
                 return Target::Junction(*i);
             }
             if let Some((track, _)) = g.adds.iter().find(|(_, r)| r.contains(pos) && g.lanes.contains(pos)) {
@@ -581,8 +654,8 @@ impl Editor {
             }
         } else if let Some(item) = Item::of(self.selection) {
             if let Some(r) = g.rect_of(item).filter(|r| g.lanes.contains(r.center()) || matches!(item, Item::Clip(_))) {
-                if r.expand2(vec2(HANDLE_REACH, 4.0)).contains(pos) {
-                    let grab = (r.width() / 3.0).min(HANDLE_REACH);
+                if r.expand2(vec2(HANDLE_REACH, 5.0)).contains(pos) {
+                    let grab = (r.width() / 4.0).min(HANDLE_INNER);
                     return if pos.x < r.left() + grab {
                         Target::Handle(item, Edge::Start)
                     } else if pos.x > r.right() - grab {
@@ -608,6 +681,7 @@ impl Editor {
         match self.hit(g, at, true) {
             Target::Junction(i) => return self.project.clips.get(i).map(|c| Action::Transition(c.id)),
             Target::Add(track) => return Some(Action::Add(track)),
+            Target::AddMedia => return Some(Action::AddMedia),
             Target::Body(item) | Target::Handle(item, _) => {
                 let selected = Item::of(self.selection) == Some(item);
                 self.select(if selected { Selection::None } else { item.selection() });
@@ -658,6 +732,7 @@ impl Editor {
             Target::Body(item) | Target::Handle(item, _) => item,
             _ => return,
         };
+        crate::platform::haptic();
         self.playing = false;
         self.select(item.selection());
         self.tl.drag = match item {
@@ -939,7 +1014,10 @@ impl Editor {
         let lanes = painter.with_clip_rect(g.lanes);
         for (k, track) in Track::ALL.into_iter().enumerate() {
             let (top, count) = g.tracks[k];
-            let y = top - self.tl.lane_scroll;
+            if count == 0 || g.adds.iter().any(|(t, _)| *t == track) {
+                continue;
+            }
+            let y = top - self.lane_offset();
             let band = Rect::from_min_size(pos2(rect.left(), y), vec2(rect.width(), count as f32 * (LANE_H + GAP) - GAP));
             lanes.rect_filled(band, 0, track.color().gamma_multiply(0.07));
         }
@@ -956,11 +1034,12 @@ impl Editor {
             self.paint_item(&lanes, ctx, p, g.lanes);
         }
         for (track, r) in &g.adds {
-            let stroke = Stroke::new(1.0, track.color().gamma_multiply(0.6));
-            lanes.add(egui::Shape::dashed_line(&[r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()], stroke, 4.0, 3.0));
-            lanes.text(r.center(), Align2::CENTER_CENTER, track.hint(), FontId::proportional(12.0), track.color());
+            lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));
+            let x = r.left().max(rect.left()) + 12.0;
+            widgets::Icon::Music.paint_sized(&lanes, pos2(x + 6.0, r.center().y), track.color(), 0.75);
+            lanes.text(pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, "Add music or sounds", FontId::proportional(13.0), track.color());
         }
-        if g.lanes_total > self.tl.lanes_shown {
+        if g.lanes_total > MAX_LANES && self.sheet == crate::editor::Sheet::None {
             // Scroll bar.
             let total = g.lanes_total as f32 * (LANE_H + GAP);
             let frac = g.lanes.height() / total;
@@ -971,7 +1050,9 @@ impl Editor {
 
         // Main track.
         if self.project.clips.is_empty() {
-            painter.text(pos2(g.cx + 10.0, g.video.center().y), Align2::LEFT_CENTER, "Tap Media to add", FontId::proportional(13.0), DIM);
+            let r = g.video.shrink2(vec2(12.0, 0.0));
+            painter.rect_filled(r, 10, widgets::RAISED);
+            painter.text(r.center(), Align2::CENTER_CENTER, "+  Add videos or photos", widgets::strong(14.0), TEXT);
         }
         if reordering {
             // Everything but the clips steps back while they are reordered.
@@ -996,7 +1077,7 @@ impl Editor {
                     painter.rect_filled(band, 0, Color32::from_white_alpha(28));
                 }
                 if Some(item) == selected {
-                    paint_selection(&painter, r, ACCENT);
+                    paint_grips(&painter, r, Color32::WHITE);
                 }
             }
             if !matches!(self.tl.drag, Drag::Trim { .. } | Drag::Move { .. }) {
@@ -1016,7 +1097,26 @@ impl Editor {
             }
             let clip = if lifted { painter.clone() } else { lanes.clone() };
             self.paint_item(&clip, ctx, p, rect);
-            paint_selection(&clip, p.rect, Color32::WHITE);
+            paint_grips(&clip, p.rect, Color32::WHITE);
+        }
+
+        if g.plus_shown && !reordering && !matches!(self.tl.drag, Drag::Trim { .. } | Drag::Move { .. }) {
+            // The button that adds more videos.
+            let b = Rect::from_center_size(g.plus, Vec2::splat(38.0));
+            painter.rect_filled(b.expand(4.0), 13, PANEL.gamma_multiply(0.85));
+            painter.rect_filled(b, 10, Color32::WHITE);
+            widgets::Icon::Plus.paint(&painter, b.center(), widgets::BG);
+        }
+        if let Drag::Trim { item, edge, .. } = self.tl.drag {
+            // How long it is now, over the edge being dragged.
+            if let (Some(r), Some((start, end))) = (g.rect_of(item), self.span_of(item)) {
+                let galley = painter.layout_no_wrap(format!("{:.1} s", end - start), widgets::strong(13.0), widgets::ON_ACCENT);
+                let x = if edge == Edge::Start { r.left() } else { r.right() };
+                let half = galley.size().x / 2.0 + 9.0;
+                let c = pos2(x.clamp(rect.left() + half + 4.0, rect.right() - half - 4.0), rect.top() + 11.0);
+                painter.rect_filled(Rect::from_center_size(c, galley.size() + vec2(18.0, 6.0)), 11, ACCENT);
+                painter.galley(c - galley.size() / 2.0, galley, widgets::ON_ACCENT);
+            }
         }
 
         // Snap guide, end of the video and the playhead.
@@ -1028,10 +1128,14 @@ impl Editor {
             let duration = self.project.duration();
             if duration > 0.0 {
                 let x = g.x(duration);
-                painter.line_segment([pos2(x, g.video.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DIM.gamma_multiply(0.5)));
+                if self.project.video_duration() < duration {
+                    painter.line_segment([pos2(x, g.video.top()), pos2(x, rect.bottom())], Stroke::new(1.0, DIM.gamma_multiply(0.5)));
+                }
             }
-            painter.line_segment([pos2(g.cx, rect.top()), pos2(g.cx, rect.bottom())], Stroke::new(2.0, TEXT));
-            painter.circle_filled(pos2(g.cx, rect.top() + 3.0), 4.0, TEXT);
+            if duration > 0.0 {
+                painter.rect_filled(Rect::from_min_max(pos2(g.cx - 2.0, rect.top()), pos2(g.cx + 2.0, rect.bottom())), 2, Color32::from_black_alpha(90));
+                painter.rect_filled(Rect::from_min_max(pos2(g.cx - 1.0, rect.top()), pos2(g.cx + 1.0, rect.bottom())), 1, Color32::WHITE);
+            }
         }
     }
 
@@ -1043,7 +1147,13 @@ impl Editor {
         let inner = painter.with_clip_rect(r.shrink(2.0).intersect(bounds));
         let mut text_x = r.left() + 7.0;
         let label = match p.item {
-            Item::Text(id) => self.project.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")),
+            Item::Text(id) => self.project.texts.iter().find(|t| t.id == id).map(|t| {
+                if crate::editor::is_sticker(&t.text) {
+                    crate::editor::paint_sticker(&inner, &t.text, Rect::from_min_size(r.left_top() + vec2(4.0, 3.0), Vec2::splat(LANE_H - 6.0)));
+                    return String::new();
+                }
+                t.text.replace('\n', " ")
+            }),
             Item::Overlay(id) => self.project.overlays.iter().find(|o| o.clip.id == id).map(|o| {
                 // A small picture of the layer at its start.
                 let pic = Rect::from_min_size(r.left_top() + vec2(3.0, 3.0), Vec2::splat(LANE_H - 6.0));
@@ -1071,8 +1181,8 @@ impl Editor {
                 s.kind.label().to_owned()
             }),
             Item::Filter(id) => self.project.filter_item(id).map(|f| {
-                widgets::Icon::Filter.paint(&inner, pos2(r.left() + 13.0, r.center().y), Color32::WHITE);
-                text_x = r.left() + 25.0;
+                widgets::Icon::Filter.paint_sized(&inner, pos2(r.left() + 15.0, r.center().y), Color32::WHITE, 0.7);
+                text_x = r.left() + 29.0;
                 f.filter.label().to_owned()
             }),
             Item::Clip(_) => None,
@@ -1171,7 +1281,7 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
     let label = format!(
         "{:.1}s{}{}",
         clip.duration(),
-        if clip.speed != 1.0 { format!("  {}x", clip.speed) } else { String::new() },
+        if clip.speed != 1.0 { format!("  {}", widgets::times(clip.speed)) } else { String::new() },
         if clip.detached { "  · sound moved" } else if clip.has_audio && clip.volume == 0.0 { "  · muted" } else { "" }
     );
     let labels = painter.with_clip_rect(inner.intersect(bounds));
@@ -1204,6 +1314,20 @@ pub(crate) fn paint_junction(painter: &egui::Painter, c: Pos2, has_transition: b
     let (dx, dy) = (5.5, 5.0);
     painter.add(egui::Shape::convex_polygon(vec![c + vec2(-dx, -dy), c + vec2(0.0, 0.0), c + vec2(-dx, dy)], ink, Stroke::NONE));
     painter.add(egui::Shape::convex_polygon(vec![c + vec2(dx, -dy), c + vec2(dx, dy), c + vec2(0.0, 0.0)], ink, Stroke::NONE));
+}
+
+/// The frame of the selected item with its trim handles, which stand
+/// outside it so they never cover it.
+fn paint_grips(painter: &egui::Painter, r: Rect, color: Color32) {
+    painter.rect_stroke(r, 0, Stroke::new(2.0, color), StrokeKind::Outside);
+    for (side, x) in [(-1.0, r.left()), (1.0, r.right())] {
+        let grip = Rect::from_x_y_ranges(x.min(x + side * HANDLE_W)..=x.max(x + side * HANDLE_W), r.top() - 2.0..=r.bottom() + 2.0);
+        let round = if side < 0.0 { egui::CornerRadius { nw: 8, sw: 8, ne: 0, se: 0 } } else { egui::CornerRadius { ne: 8, se: 8, nw: 0, sw: 0 } };
+        painter.rect_filled(grip, round, color);
+        let c = grip.center();
+        let half = (r.height() * 0.18).clamp(5.0, 9.0);
+        painter.line_segment([c - vec2(0.0, half), c + vec2(0.0, half)], Stroke::new(2.5, widgets::BG));
+    }
 }
 
 pub(crate) fn paint_selection(painter: &egui::Painter, r: Rect, color: Color32) {

@@ -63,11 +63,13 @@ fn selections(p: &Project) -> Vec<Selection> {
 
 fn frame(ctx: &egui::Context, editor: &mut Editor, shared: &Shared, size: (f32, f32)) {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1))), ..Default::default() };
-    let _ = ctx.run_ui(input, |ui| {
+    let mut shown = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
             editor.ui(ui, shared);
         });
     });
+    // Nothing draws here, and egui insists on that being meant.
+    shown.textures_delta.clear();
 }
 
 #[test]

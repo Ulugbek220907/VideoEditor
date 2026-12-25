@@ -8,5 +8,6 @@ edition.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 ab_glyph = "0.2"
+ab_glyph_rasterizer = "0.1"
 rayon = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }

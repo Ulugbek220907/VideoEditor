@@ -108,6 +108,35 @@ pub fn safe_insets(_ctx: &egui::Context) -> (f32, f32) {
     (0.0, 0.0)
 }
 
+/// A light tap felt in the hand, when something snaps into place. Computers
+/// have none.
+#[cfg(not(target_os = "android"))]
+pub fn haptic() {}
+
+/// Keeps the screen from turning off, while a video is being made.
+#[cfg(not(target_os = "android"))]
+pub fn keep_awake(_on: bool) {}
+
+/// Whether typing happens in a window of the system's own.
+pub const OWN_KEYBOARD: bool = cfg!(target_os = "android");
+
+/// Opens the system's window for typing. What is typed comes back from
+/// [`edited_text`] under the same `key`, letter by letter. With `select` the
+/// first letter typed replaces everything.
+#[cfg(not(target_os = "android"))]
+pub fn edit_text(_key: &str, _text: &str, _hint: &str, _many_lines: bool, _select: bool) {}
+
+#[cfg(not(target_os = "android"))]
+pub fn edited_text(_key: &str) -> Option<String> {
+    None
+}
+
+/// The picture of an emoji that is not among the stickers.
+#[cfg(not(target_os = "android"))]
+pub fn emoji(_what: &str, _size: u32) -> Option<editor_core::Frame> {
+    None
+}
+
 #[cfg(target_os = "android")]
 pub use winit::platform::android::activity::AndroidApp;
 

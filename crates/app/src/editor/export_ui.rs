@@ -1,22 +1,24 @@
-//! The export dialog: name, format, resolution, frame rate, quality and
-//! where the file goes, then progress and the finished file.
+//! Exporting: a dialog on computers, a page of its own on phones. First the
+//! resolution, frame rate, quality and where the file goes, then progress
+//! and the finished file.
 
 use super::Editor;
 use crate::platform::{self, Saved};
 use crate::prefs::{ExportKind, SaveTo};
-use crate::widgets::{self, chip, fmt_time, primary_button, Icon, ACCENT, DIM, TEXT};
+use crate::widgets::{self, chip, fmt_clock, fmt_time, icon_button, primary_button, segments, strong, wide_button, Icon, ACCENT, BG, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::export::{export_audio, export_video, AudioFormat, Quality, VideoSettings, CANCELLED};
-use egui::{Align, Color32, Layout, Sense, Ui, Vec2};
+use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Rect, Sense, Stroke, Ui, Vec2};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::Arc;
+use std::time::Instant;
 
 pub(crate) enum ExportState {
     Idle,
     Form(Box<Form>),
-    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<Saved, String>>, sound: bool },
+    Running { progress: Arc<AtomicU32>, cancel: Arc<AtomicBool>, done: Receiver<Result<Saved, String>>, sound: bool, since: Instant },
     Finished(Result<Saved, String>),
 }
 
@@ -29,6 +31,8 @@ pub(crate) struct Form {
     quality: Quality,
     audio: bool,
     folder: PathBuf,
+    /// The less used choices of the phone's page are open.
+    more: bool,
 }
 
 /// The sizes offered, by their short side.
@@ -81,6 +85,7 @@ impl Editor {
             quality: e.quality,
             audio: e.audio,
             folder,
+            more: false,
         }));
     }
 
@@ -130,13 +135,169 @@ impl Editor {
             let _ = tx.send(result);
             ctx.request_repaint();
         });
-        self.export = ExportState::Running { progress, cancel, done, sound: matches!(kind, ExportKind::Sound(_)) };
+        self.export = ExportState::Running { progress, cancel, done, sound: matches!(kind, ExportKind::Sound(_)), since: Instant::now() };
+        platform::keep_awake(true);
     }
 
+    /// Whether the phone's export page covers the editor.
+    pub(crate) fn exporting(&self) -> bool {
+        !matches!(self.export, ExportState::Idle)
+    }
+
+    /// Notices when a running export is done.
+    fn poll_export(&mut self, ctx: &egui::Context) {
+        let ExportState::Running { done, .. } = &self.export else { return };
+        if let Ok(result) = done.try_recv() {
+            platform::keep_awake(false);
+            platform::haptic();
+            self.export = match result {
+                Err(e) if e == CANCELLED => ExportState::Idle,
+                other => ExportState::Finished(other),
+            };
+        }
+        ctx.request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// The export page of the phone layout.
+    pub(crate) fn export_page(&mut self, ui: &mut Ui, shared: &Shared) {
+        let ctx = ui.ctx().clone();
+        self.poll_export(&ctx);
+        let duration = self.project.duration();
+        let aspect = self.project.settings.aspect();
+        let picture = self.preview.as_ref().map(|t| t.id());
+        let mut save_to = self.prefs.save_to;
+        let (mut next, mut start, mut failed) = (None, false, None);
+        let page = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 12 });
+        page.show(ui, |ui| {
+            let running = matches!(self.export, ExportState::Running { .. });
+            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+            if !running {
+                let back = Rect::from_center_size(header.left_center() + vec2(12.0, 0.0), Vec2::splat(44.0));
+                if ui.place(back, |ui: &mut Ui| icon_button(ui, Icon::Left, 44.0)).clicked() {
+                    next = Some(ExportState::Idle);
+                }
+            }
+            let title = match &self.export {
+                ExportState::Running { .. } => "Making your video",
+                ExportState::Finished(Ok(_)) => "Your video is ready",
+                ExportState::Finished(Err(_)) => "It didn't work",
+                _ => "Export",
+            };
+            ui.painter().text(header.center(), Align2::CENTER_CENTER, title, strong(17.0), TEXT);
+
+            match &mut self.export {
+                ExportState::Idle => {}
+                ExportState::Form(form) => {
+                    let button = 56.0;
+                    let room = (ui.available_height() - button - 16.0).max(80.0);
+                    let mut bytes = 0;
+                    egui::ScrollArea::vertical().max_height(room).auto_shrink(false).id_salt("export-page").show(ui, |ui| {
+                        ui.spacing_mut().item_spacing.y = 8.0;
+                        still(ui, picture, aspect, (room * 0.34).clamp(90.0, 300.0));
+                        bytes = page_form(ui, form, &self.project, duration, &mut save_to);
+                    });
+                    ui.add_space(8.0);
+                    start = wide_button(ui, &format!("Export · about {}", megabytes(bytes))).clicked();
+                }
+                ExportState::Running { progress, cancel, since, .. } => {
+                    let p = f32::from_bits(progress.load(Ordering::Relaxed)).clamp(0.0, 1.0);
+                    ui.add_space(ui.available_height() * 0.05);
+                    let frame = still(ui, picture, aspect, ui.available_height() * 0.5);
+                    ui.painter().rect_filled(frame, 14, Color32::from_black_alpha(140));
+                    ring(ui, frame.center(), p);
+                    ui.add_space(18.0);
+                    let passed = since.elapsed().as_secs_f64();
+                    let left = if p >= 1.0 {
+                        "Saving…".to_owned()
+                    } else if p > 0.02 && passed > 1.5 {
+                        let left = passed * (1.0 - p as f64) / p as f64;
+                        if left < 60.0 { "Less than a minute left".to_owned() } else { format!("About {} min left", (left / 60.0).round().max(1.0)) }
+                    } else {
+                        "Starting…".to_owned()
+                    };
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(left).font(strong(16.0)));
+                        ui.colored_label(DIM, "Keep the app open until it is done");
+                        ui.add_space(14.0);
+                        let stopping = cancel.load(Ordering::Relaxed);
+                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).min_size(vec2(120.0, 44.0)).corner_radius(22)).clicked() {
+                            cancel.store(true, Ordering::Relaxed);
+                        }
+                    });
+                }
+                ExportState::Finished(Ok(saved)) => {
+                    ui.add_space(ui.available_height() * 0.04);
+                    let frame = still(ui, picture, aspect, ui.available_height() * 0.46);
+                    let c = pos2(frame.center().x, frame.bottom());
+                    ui.painter().circle_filled(c, 26.0, BG);
+                    ui.painter().circle_filled(c, 22.0, ACCENT);
+                    ui.painter().add(egui::Shape::line(vec![c + vec2(-8.5, 0.5), c + vec2(-2.5, 7.0), c + vec2(9.0, -6.5)], Stroke::new(3.2, ON_ACCENT)));
+                    ui.add_space(34.0);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new(if platform::CAN_SHARE { "Saved to your phone" } else { "Saved" }).font(strong(18.0)));
+                        ui.add(egui::Label::new(egui::RichText::new(&saved.place).color(DIM)).wrap());
+                    });
+                    ui.add_space(16.0);
+                    if saved.shareable {
+                        if widgets::wide_icon_button(ui, Some(Icon::Share), "Share", true).clicked() {
+                            failed = platform::share(&saved.target).err();
+                        }
+                        ui.add_space(4.0);
+                    }
+                    let half = vec2((ui.available_width() - 10.0) / 2.0, 50.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 10.0;
+                        let quiet = |text: &str| egui::Button::new(egui::RichText::new(text).font(strong(15.0))).min_size(half).corner_radius(14);
+                        if ui.add(quiet("Watch it")).clicked() {
+                            failed = platform::open(&saved.target).err();
+                        }
+                        if ui.add(quiet("Keep editing")).clicked() {
+                            next = Some(ExportState::Idle);
+                        }
+                    });
+                }
+                ExportState::Finished(Err(e)) => {
+                    ui.add_space(ui.available_height() * 0.2);
+                    ui.vertical_centered(|ui| {
+                        ui.label(egui::RichText::new("The video could not be made").font(strong(18.0)));
+                        ui.add_space(6.0);
+                        ui.add(egui::Label::new(egui::RichText::new(e.as_str()).color(widgets::DANGER)).wrap());
+                        ui.colored_label(DIM, "Your project is safe. A lower resolution needs less memory and space.");
+                    });
+                    ui.add_space(20.0);
+                    if wide_button(ui, "Back to the project").clicked() {
+                        next = Some(ExportState::Idle);
+                    }
+                }
+            }
+        });
+        self.after_export_ui(&ctx, shared, save_to, start, next, failed);
+    }
+
+    /// Acts on what was tapped in the export dialog or page.
+    fn after_export_ui(&mut self, ctx: &egui::Context, shared: &Shared, save_to: SaveTo, start: bool, next: Option<ExportState>, failed: Option<String>) {
+        if save_to != self.prefs.save_to {
+            self.prefs.save_to = save_to;
+            self.save_prefs();
+        }
+        if let Some(e) = failed {
+            self.say(ctx, e);
+        }
+        if start {
+            if let ExportState::Form(form) = std::mem::replace(&mut self.export, ExportState::Idle) {
+                self.start_export(ctx, shared, *form);
+            }
+        } else if let Some(state) = next {
+            self.export = state;
+        }
+    }
+
+    /// The export dialog of the desktop layout.
     pub(crate) fn export_ui(&mut self, ctx: &egui::Context, shared: &Shared) {
-        if matches!(self.export, ExportState::Idle) {
+        if !self.exporting() {
             return;
         }
+        self.poll_export(ctx);
         let duration = self.project.duration();
         let mut next: Option<ExportState> = None;
         let mut start = false;
@@ -160,7 +321,7 @@ impl Editor {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| start = primary_button(ui, "Export").clicked());
                     });
                 }
-                ExportState::Running { progress, cancel, done, sound } => {
+                ExportState::Running { progress, cancel, sound, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed));
                     let what = if *sound { "sound" } else { "video" };
                     ui.heading(if p >= 1.0 && platform::CAN_SHARE { "Saving…".to_owned() } else { format!("Exporting the {what}…") });
@@ -170,13 +331,6 @@ impl Editor {
                     if ui.add_enabled(!cancel.load(Ordering::Relaxed), egui::Button::new("Cancel")).clicked() {
                         cancel.store(true, Ordering::Relaxed);
                     }
-                    if let Ok(result) = done.try_recv() {
-                        next = Some(match result {
-                            Err(e) if e == CANCELLED => ExportState::Idle,
-                            other => ExportState::Finished(other),
-                        });
-                    }
-                    ctx.request_repaint_after(std::time::Duration::from_millis(100));
                 }
                 ExportState::Finished(result) => {
                     match result {
@@ -216,21 +370,104 @@ impl Editor {
                 }
             }
         });
-        if save_to != self.prefs.save_to {
-            self.prefs.save_to = save_to;
-            self.save_prefs();
+        self.after_export_ui(ctx, shared, save_to, start, next, failed);
+    }
+}
+
+/// The video's picture, centred, at most `height` tall. Returns where.
+fn still(ui: &mut Ui, picture: Option<egui::TextureId>, aspect: f32, height: f32) -> Rect {
+    let room = vec2(ui.available_width(), height);
+    let size = if aspect > room.x / room.y { vec2(room.x, room.x / aspect) } else { vec2(room.y * aspect, room.y) };
+    let (rect, _) = ui.allocate_exact_size(vec2(room.x, size.y), Sense::hover());
+    let frame = Rect::from_center_size(rect.center(), size);
+    match picture {
+        Some(id) => {
+            let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+            ui.painter().add(egui::epaint::RectShape::filled(frame, 14, Color32::WHITE).with_texture(id, whole));
         }
-        if let Some(e) = failed {
-            self.say(ctx, e);
-        }
-        if start {
-            if let ExportState::Form(form) = std::mem::replace(&mut self.export, ExportState::Idle) {
-                self.start_export(ctx, shared, *form);
-            }
-        } else if let Some(state) = next {
-            self.export = state;
+        None => {
+            ui.painter().rect_filled(frame, 14, PANEL);
         }
     }
+    frame
+}
+
+/// Progress as a ring with the percentage inside.
+fn ring(ui: &Ui, center: egui::Pos2, p: f32) {
+    let painter = ui.painter();
+    let radius = 46.0;
+    painter.circle_stroke(center, radius, Stroke::new(7.0, Color32::from_white_alpha(50)));
+    let steps = (p * 72.0).ceil() as usize;
+    let points: Vec<egui::Pos2> = (0..=steps)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (p * i as f32 / steps.max(1) as f32) - std::f32::consts::FRAC_PI_2;
+            center + radius * vec2(a.cos(), a.sin())
+        })
+        .collect();
+    if points.len() > 1 {
+        painter.circle_filled(points[0], 3.5, ACCENT);
+        painter.circle_filled(points[points.len() - 1], 3.5, ACCENT);
+        painter.add(egui::Shape::line(points, Stroke::new(7.0, ACCENT)));
+    }
+    painter.text(center, Align2::CENTER_CENTER, format!("{:.0}%", (p * 100.0).floor()), strong(22.0), Color32::WHITE);
+}
+
+/// The choices on the phone's export page. Returns about how big the file
+/// will be.
+fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) -> u64 {
+    let caption = |ui: &mut Ui, name: &str, what: String| {
+        ui.add_space(4.0);
+        let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, strong(14.0), TEXT);
+        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, what, FontId::proportional(13.0), DIM);
+    };
+    let bytes = match form.kind {
+        ExportKind::Video => {
+            let (width, height) = VideoSettings::sized(project, form.short);
+            caption(ui, "Resolution", format!("{width} × {height}"));
+            segments(ui, &SIZES.map(|(v, label)| (label.to_owned(), v)), &mut form.short);
+            caption(ui, "Frames per second", if form.fps >= 50 { "Smooth motion".into() } else if form.fps == 24 { "Like cinema".into() } else { "Normal".into() });
+            segments(ui, &RATES.map(|v| (v.to_string(), v)), &mut form.fps);
+            caption(ui, "Quality", match form.quality {
+                Quality::Low => "Good for sending".into(),
+                Quality::Standard => "Good for most uses".into(),
+                Quality::High => "Good for posting".into(),
+                Quality::Best => "Biggest file".into(),
+            });
+            segments(ui, &[("Small".to_owned(), Quality::Low), ("Medium".to_owned(), Quality::Standard), ("High".to_owned(), Quality::High), ("Best".to_owned(), Quality::Best)], &mut form.quality);
+            let (width, height) = VideoSettings::sized(project, form.short);
+            VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio }.estimated_bytes(duration)
+        }
+        ExportKind::Sound(format) => {
+            ui.vertical_centered(|ui| ui.colored_label(DIM, "Only the sound will be saved"));
+            format.estimated_bytes(duration)
+        }
+    };
+    ui.add_space(6.0);
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
+    ui.painter().rect_filled(r, 12, if resp.is_pointer_button_down_on() { RAISED } else { PANEL });
+    ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "More options", FontId::proportional(14.5), TEXT);
+    ui.painter().text(r.right_center() - vec2(40.0, 0.0), Align2::RIGHT_CENTER, fmt_clock(duration), FontId::proportional(13.0), DIM);
+    let c = r.right_center() - vec2(20.0, 0.0);
+    let d = if form.more { -1.0 } else { 1.0 };
+    ui.painter().add(egui::Shape::line(vec![c + vec2(-5.0, -2.5 * d), c + vec2(0.0, 2.5 * d), c + vec2(5.0, -2.5 * d)], Stroke::new(2.0, DIM)));
+    if resp.clicked() {
+        form.more = !form.more;
+    }
+    if form.more {
+        caption(ui, "Name", String::new());
+        widgets::text_input(ui, "export-name", &mut form.name, "Name", false, false);
+        caption(ui, "Save as", String::new());
+        segments(ui, &[("Video".to_owned(), ExportKind::Video), ("Sound (M4A)".to_owned(), ExportKind::Sound(AudioFormat::M4a)), ("Sound (WAV)".to_owned(), ExportKind::Sound(AudioFormat::Wav))], &mut form.kind);
+        if form.kind == ExportKind::Video {
+            widgets::switch(ui, "Sound", "Turn off for a silent video", &mut form.audio);
+            if platform::CAN_SHARE {
+                caption(ui, "Save to", String::new());
+                segments(ui, &[("Camera roll".to_owned(), SaveTo::CameraRoll), ("App album".to_owned(), SaveTo::Album)], save_to);
+            }
+        }
+    }
+    bytes
 }
 
 fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) {

@@ -1,7 +1,6 @@
-//! The tools for the selection. Phones show them as a row of buttons with
-//! the chosen tool's settings in a sheet above; computers show an inspector
-//! on the right: the selection's actions as small buttons, its settings as
-//! tabs.
+//! The tools for the selection. Phones show them as a row of buttons (see
+//! `phone`); computers show an inspector on the right: the selection's
+//! actions as small buttons, its settings as tabs.
 
 use super::{Editor, Selection, Sheet};
 use crate::browser::Pick;
@@ -30,6 +29,12 @@ pub(crate) enum Act {
     LayerUp,
     LayerDown,
     ExtractAudio,
+    /// Selects the clip under the playhead.
+    Edit,
+    TrimLeft,
+    TrimRight,
+    Freeze,
+    Replace,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -60,15 +65,29 @@ impl Editor {
     pub(crate) fn tool_list(&self) -> Vec<Tool> {
         let p = &self.project;
         let mut t = Vec::new();
+        let wide = self.wide;
+        let some = !p.clips.is_empty();
         match self.selection {
+            Selection::None if !wide => {
+                t.push(act(Icon::Split, "Edit", Act::Edit, some, ""));
+                t.push(act(Icon::Music, "Audio", Act::AddAudio, true, ""));
+                t.push(act(Icon::Text, "Text", Act::AddText, true, ""));
+                t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
+                t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
+                t.push(act(Icon::Layers, "Overlay", Act::AddLayer, true, ""));
+                t.push(act(Icon::Filter, "Filters", Act::AddFilter, some, ""));
+                t.push(sheet(Icon::Shape, "Shapes", Sheet::AddShape, true));
+                t.push(sheet(Icon::Format, "Format", Sheet::Settings, true));
+            }
             Selection::None => {
                 t.push(act(Icon::Plus, "Media", Act::AddMedia, true, "Add videos and photos"));
                 t.push(act(Icon::Layers, "Layer", Act::AddLayer, true, "Add a picture or video over the main track"));
                 t.push(act(Icon::Text, "Text", Act::AddText, true, "Add text at the playhead"));
+                t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(sheet(Icon::Shape, "Shape", Sheet::AddShape, true));
                 t.push(act(Icon::Filter, "Filter", Act::AddFilter, true, "Put a filter on the timeline at the playhead"));
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, "Add music or sounds"));
-                t.push(act(Icon::Split, "Split", Act::Split, !p.clips.is_empty(), "Split the clip under the playhead (Ctrl+B)"));
+                t.push(act(Icon::Split, "Split", Act::Split, some, "Split the clip under the playhead (Ctrl+B)"));
                 if self.has_clipboard() {
                     t.push(act(Icon::Paste, "Paste", Act::Paste, true, "Paste at the playhead (Ctrl+V)"));
                 }
@@ -80,68 +99,82 @@ impl Editor {
                 let sound = c.is_some_and(|c| c.kind == ClipKind::Video && c.has_audio);
                 let detached = c.is_some_and(|c| c.detached);
                 let index = p.clip_index(id).unwrap_or(0);
+                // The most used first.
                 t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
-                t.push(sheet(Icon::Transform, "Position", Sheet::Transform, true));
-                t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
-                t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
-                t.push(sheet(Icon::Mask, "Mask", Sheet::Mask, true));
+                t.push(act(Icon::TrimLeft, "Trim start", Act::TrimLeft, true, "Cut away everything before the playhead"));
+                t.push(act(Icon::TrimRight, "Trim end", Act::TrimRight, true, "Cut away everything after the playhead"));
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, video));
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, sound));
-                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, sound && !detached));
-                t.push(act(Icon::Extract, "Extract audio", Act::ExtractAudio, sound && !detached, "Move the clip's sound to the audio track"));
+                t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                t.push(sheet(Icon::Filter, "Filters", Sheet::Filter, true));
+                t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
+                t.push(sheet(Icon::Crop, "Crop", Sheet::Crop, true));
+                t.push(sheet(Icon::Transform, "Position", Sheet::Transform, true));
                 if main {
                     t.push(sheet(Icon::Fit, "Fit", Sheet::Fit, true));
                     t.push(sheet(Icon::Transition, "Transition", Sheet::Transition, index > 0));
                 }
-                t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
                 t.push(sheet(Icon::Cutout, "Remove BG", Sheet::Cutout, true));
+                t.push(sheet(Icon::Mask, "Mask", Sheet::Mask, true));
+                t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
+                if main {
+                    t.push(act(Icon::Freeze, "Freeze", Act::Freeze, video, "Hold the picture under the playhead for 2 seconds"));
+                }
+                t.push(act(Icon::Replace, "Replace", Act::Replace, true, "Put another video or photo in its place"));
+                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, sound && !detached));
+                t.push(act(Icon::Extract, "Extract audio", Act::ExtractAudio, sound && !detached, "Move the clip's sound to the audio track"));
                 t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
                 t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
                 if main {
+                    t.push(act(Icon::Layers, "To overlay", Act::ToLayer, true, "Lift onto a layer above the main track"));
                     t.push(act(Icon::Left, "Earlier", Act::Earlier, index > 0, "Swap with the clip before"));
                     t.push(act(Icon::Right, "Later", Act::Later, index + 1 < p.clips.len(), "Swap with the clip after"));
-                    t.push(act(Icon::Layers, "To layer", Act::ToLayer, true, "Lift onto a layer above the main track"));
                 } else {
-                    t.push(act(Icon::Front, "Layer up", Act::LayerUp, true, "Move in front of the layer above"));
-                    t.push(act(Icon::Backward, "Layer down", Act::LayerDown, true, "Move behind the layer below"));
+                    t.push(act(Icon::Front, "Forward", Act::LayerUp, p.layer_count() > 1, "Move in front of the layer above"));
+                    t.push(act(Icon::Backward, "Back", Act::LayerDown, p.layer_count() > 1, "Move behind the layer below"));
                     t.push(act(Icon::Film, "To main track", Act::ToMain, true, "Put it into the main track"));
                 }
                 t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
             }
-            Selection::Text(_) => {
-                t.push(sheet(Icon::Text, "Edit", Sheet::Text, true));
-                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
-                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
-                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
-                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+            Selection::Text(id) => {
+                let sticker = p.texts.iter().any(|t| t.id == id && super::stickers::is_sticker(&t.text));
+                if sticker && !wide {
+                    t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                } else {
+                    t.push(sheet(Icon::Edit, "Edit", Sheet::Text, true));
+                    t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                }
+                self.common_tools(&mut t);
             }
             Selection::Shape(_) => {
-                t.push(sheet(Icon::Shape, "Edit", Sheet::Shape, true));
-                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
-                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
-                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
-                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+                t.push(sheet(Icon::Edit, "Edit", Sheet::Shape, true));
+                t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                self.common_tools(&mut t);
             }
             Selection::Filter(_) => {
                 t.push(sheet(Icon::Filter, "Filter", Sheet::Filter, true));
                 t.push(sheet(Icon::Adjust, "Adjust", Sheet::Adjust, true));
-                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
-                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
-                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
-                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+                self.common_tools(&mut t);
             }
             Selection::Audio(_) => {
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, true));
-                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
                 t.push(sheet(Icon::Fade, "Fade", Sheet::Fade, true));
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, true));
-                t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
-                t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
-                t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
-                t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
+                t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
+                self.common_tools(&mut t);
             }
         }
         t
+    }
+
+    /// What can be done with anything that has a place in time.
+    fn common_tools(&self, t: &mut Vec<Tool>) {
+        t.push(act(Icon::Split, "Split", Act::Split, true, "Split at the playhead (Ctrl+B)"));
+        t.push(act(Icon::TrimLeft, "Trim start", Act::TrimLeft, true, "Cut away everything before the playhead"));
+        t.push(act(Icon::TrimRight, "Trim end", Act::TrimRight, true, "Cut away everything after the playhead"));
+        t.push(act(Icon::Copy, "Duplicate", Act::Duplicate, true, "A copy right after it (Ctrl+D)"));
+        t.push(act(Icon::Clipboard, "Copy", Act::Copy, true, "Copy (Ctrl+C)"));
+        t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
     }
 
     pub(crate) fn run_act(&mut self, ctx: &egui::Context, shared: &Shared, a: Act) {
@@ -157,6 +190,22 @@ impl Editor {
             Act::Duplicate => self.duplicate_selection(ctx),
             Act::Copy => self.copy_selection(ctx, false),
             Act::Paste => self.paste(ctx),
+            Act::Edit => match self.project.clip_at(self.time).or_else(|| self.project.clips.len().checked_sub(1)) {
+                Some(i) => self.select(Selection::Clip(self.project.clips[i].id)),
+                None => self.open_browser(Pick::Media, shared),
+            },
+            Act::TrimLeft => self.trim_at_playhead(ctx, true),
+            Act::TrimRight => self.trim_at_playhead(ctx, false),
+            Act::Freeze => self.freeze(ctx),
+            Act::Replace => {
+                if let Selection::Clip(id) | Selection::Overlay(id) = self.selection {
+                    self.open_browser(Pick::Media, shared);
+                    self.replacing = Some(id);
+                    if let Some(b) = &mut self.browser {
+                        b.single = true;
+                    }
+                }
+            }
             Act::Delete => self.delete_selection(),
             Act::ExtractAudio => self.extract_audio(ctx),
             Act::Earlier | Act::Later => {
@@ -186,32 +235,6 @@ impl Editor {
                 }
             }
         }
-    }
-
-    /// The row of tool buttons under the timeline (phones).
-    pub(crate) fn toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
-        let ctx = ui.ctx().clone();
-        let tools = self.tool_list();
-        egui::ScrollArea::horizontal().id_salt("tools").show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                for tool in &tools {
-                    let active = tool.kind == Kind::Sheet(self.sheet);
-                    if ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active)).clicked() {
-                        match tool.kind {
-                            Kind::Sheet(s) => self.sheet = if active { Sheet::None } else { s },
-                            Kind::Act(a) => self.run_act(&ctx, shared, a),
-                        }
-                    }
-                }
-                if self.selection != Selection::None {
-                    ui.add_space(6.0);
-                    if ui.add(egui::Button::new("Done").min_size(Vec2::new(60.0, 44.0))).clicked() {
-                        self.select(Selection::None);
-                    }
-                }
-            });
-        });
     }
 
     /// The inspector on the right of the desktop layout.
@@ -262,12 +285,12 @@ impl Editor {
                     }
                 });
                 ui.separator();
-                if self.sheet == Sheet::AddShape {
-                    ui.label(egui::RichText::new(Sheet::AddShape.title()).size(15.0));
+                if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers) {
+                    ui.label(egui::RichText::new(self.sheet.title()).size(15.0));
                     self.sheet_ui(ui);
                     ui.separator();
                 }
-                ui.label(egui::RichText::new("Video format").size(15.0));
+                ui.label(egui::RichText::new("Format").size(15.0));
                 self.settings_ui(ui);
                 ui.add_space(6.0);
                 let tip = "Drag media from the library onto the timeline, or drop files from your computer onto the window.\n\nClick an item on the timeline or the picture to edit it here. Drag it to move it, drag its edges to trim it.\n\nSpace plays · Ctrl+C / Ctrl+V copy and paste · Ctrl+D duplicates · Ctrl+B splits · Delete removes · Ctrl+Z undoes";
@@ -279,7 +302,7 @@ impl Editor {
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
                 let n = acts.len().max(1) as f32;
-                let size = ((ui.available_width() - 4.0 * (n - 1.0)) / n).floor().clamp(28.0, 38.0);
+                let size = ((ui.available_width() - 4.0 * (n - 1.0)) / n).floor().clamp(32.0, 38.0);
                 for tool in acts {
                     let Kind::Act(a) = tool.kind else { continue };
                     let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon, size));

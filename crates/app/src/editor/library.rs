@@ -2,7 +2,8 @@
 //! videos, photos and sounds, ready-made texts, shapes and filters. Items
 //! drag onto the timeline, or go in at the playhead with a click on "+".
 
-use super::sheets::{paint_shape_icon, TextStyle};
+use super::sheets::paint_shape_icon;
+use super::text_ui::{paint_words, TextStyle};
 use super::{Editor, Selection, Sheet};
 use crate::browser::Pick;
 use crate::thumbs;
@@ -102,7 +103,7 @@ impl Editor {
         egui::ScrollArea::vertical().id_salt("library").auto_shrink(false).show(ui, |ui| match self.library_tab {
             Tab::Media => self.media_tab(ui, shared),
             Tab::Audio => self.audio_tab(ui, shared),
-            Tab::Text => self.text_tab(ui),
+            Tab::Text => self.texts_tab(ui),
             Tab::Shapes => self.shapes_tab(ui),
             Tab::Filters => self.filters_tab(ui),
         });
@@ -320,33 +321,15 @@ impl Editor {
         }
     }
 
-    fn text_tab(&mut self, ui: &mut Ui) {
+    fn texts_tab(&mut self, ui: &mut Ui) {
         ui.label(egui::RichText::new("Click to add at the playhead, or drag onto the timeline").color(DIM).size(12.0));
         for style in TextStyle::ALL {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click_and_drag());
             ui.painter().rect_filled(rect, 8, if resp.hovered() { RAISED.gamma_multiply(1.3) } else { RAISED });
-            let mut sample = editor_core::TextOverlay {
-                id: 0,
-                text: String::new(),
-                start: 0.0,
-                duration: 0.0,
-                x: 0.5,
-                y: 0.5,
-                size: 0.0,
-                color: [255, 255, 255],
-                background: false,
-            };
-            style.apply(&mut sample);
-            let color = Color32::from_rgb(sample.color[0], sample.color[1], sample.color[2]);
-            let size = (sample.size * 220.0).clamp(12.0, 24.0);
-            let galley = ui.painter().layout_no_wrap(style.sample().to_owned(), FontId::proportional(size), color);
-            let at = rect.left_center() + vec2(12.0, -galley.size().y / 2.0);
-            if sample.background {
-                ui.painter().rect_filled(Rect::from_min_size(at - vec2(4.0, 2.0), galley.size() + vec2(8.0, 4.0)), 3, Color32::from_black_alpha(150));
-            } else if sample.color == [0, 0, 0] {
-                ui.painter().rect_filled(Rect::from_min_size(at - vec2(4.0, 2.0), galley.size() + vec2(8.0, 4.0)), 3, Color32::from_rgb(250, 204, 21));
-            }
-            ui.painter().with_clip_rect(rect).galley(at, galley, color);
+            let mut look = editor_core::TextOverlay::default();
+            style.dress(&mut look);
+            let room = Rect::from_min_max(rect.min + vec2(16.0, 0.0), pos2(rect.right() - 60.0, rect.bottom()));
+            paint_words(&ui.painter().with_clip_rect(rect), room, &look, style.sample(), 18.0, true);
             ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, style.label(), FontId::proportional(11.0), DIM);
             if resp.clicked() {
                 self.add_styled_text(style);

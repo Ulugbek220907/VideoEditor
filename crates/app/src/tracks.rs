@@ -16,7 +16,7 @@ use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
 use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
 use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 const HEADER_W: f32 = 118.0;
 const RULER_H: f32 = 26.0;
@@ -1087,7 +1087,13 @@ impl Editor {
             }
             Item::Text(id) => {
                 let label = self.project.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default();
-                paint_box(p, r, bounds, TEXT_COLOR, Some(Icon::Text), &label);
+                if crate::editor::is_sticker(&label) {
+                    paint_box(p, r, bounds, TEXT_COLOR, None, "");
+                    let pic = Rect::from_min_size(r.min + vec2(5.0, 2.0), Vec2::splat(r.height() - 4.0));
+                    crate::editor::paint_sticker(&p.with_clip_rect(r.intersect(bounds)), &label, pic);
+                } else {
+                    paint_box(p, r, bounds, TEXT_COLOR, Some(Icon::Text), &label);
+                }
             }
             Item::Shape(id) => {
                 if let Some(s) = self.project.shape(id) {

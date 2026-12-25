@@ -1,10 +1,11 @@
-//! Start screen: choose orientation and resolution for a new project, or
-//! reopen, rename, duplicate or delete a saved one. Computers get a desktop
-//! layout (new project on the left, a grid of projects with pictures on the
-//! right); phones a single column.
+//! Start screen: begin a new video, or reopen, rename, duplicate or delete a
+//! saved one. Phones have one big button that goes straight to picking
+//! videos (the shape follows the first one); computers a desktop layout
+//! with the shape and quality on the left and a grid of projects on the
+//! right.
 
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, icon_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{self, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::is_image;
 use editor_core::{Orientation, Project, Resolution, Settings};
@@ -41,6 +42,13 @@ pub struct Home {
     /// Files chosen with "Start with media" to begin a new video with.
     pub files: Vec<PathBuf>,
     needs_reload: bool,
+    /// The file being opened is a project just created.
+    pub created: bool,
+    /// The shape of the new video was chosen, not left as it was.
+    pub shape_chosen: bool,
+    about: bool,
+    /// The window for a new name just opened.
+    pending_fresh: bool,
 }
 
 /// "just now", "5 minutes ago", ... or a date.
@@ -87,6 +95,10 @@ impl Home {
             search: String::new(),
             files: Vec::new(),
             needs_reload: false,
+            created: false,
+            shape_chosen: false,
+            about: false,
+            pending_fresh: false,
         };
         home.reload(shared);
         home
@@ -118,7 +130,7 @@ impl Home {
                 picture,
             });
         }
-        found.sort_by(|a, b| b.modified.cmp(&a.modified));
+        found.sort_by_key(|s| std::cmp::Reverse(s.modified));
         self.saved = found;
     }
 
@@ -130,7 +142,10 @@ impl Home {
         let project = Project::new(name, Settings::new(self.resolution, self.orientation));
         let path = new_file(shared);
         match std::fs::write(&path, project.to_json()) {
-            Ok(()) => Some(path),
+            Ok(()) => {
+                self.created = true;
+                Some(path)
+            }
             Err(e) => {
                 self.error = Some(format!("Could not save the project: {e}"));
                 None
@@ -165,43 +180,78 @@ impl Home {
             let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
             self.logo = Some(ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR));
         }
-        let wide = ui.available_width() >= 820.0 && ui.available_width() > ui.available_height();
+        let wide = ui.available_width() >= 820.0 && ui.available_width() > ui.available_height() && ui.available_height() >= 480.0;
+        widgets::set_touch(ui.ctx(), !wide);
         let open = if wide { self.wide_ui(ui, shared) } else { self.narrow_ui(ui, shared) };
         self.pending_ui(ui.ctx(), shared);
+        self.about_ui(ui.ctx());
         open
     }
 
-    fn header(&self, ui: &mut Ui) {
+    fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
-                ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
+                ui.add(egui::Image::new((logo.id(), Vec2::splat(38.0))));
             }
-            ui.label(egui::RichText::new(crate::APP_NAME).size(20.0).color(TEXT).strong());
+            ui.label(egui::RichText::new(crate::APP_NAME).font(strong(20.0)).color(TEXT));
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if icon_button(ui, Icon::Info, 44.0).on_hover_text("About this app").clicked() {
+                    self.about = true;
+                }
+            });
         });
     }
 
-    /// Orientation, resolution and the Create button. Returns the new
-    /// project's file when created.
-    fn new_project(&mut self, ui: &mut Ui, shared: &Shared, compact: bool) -> Option<PathBuf> {
+    /// The version, what happens to people's data, and the fonts' licence.
+    fn about_ui(&mut self, ctx: &egui::Context) {
+        if !self.about {
+            return;
+        }
+        let back = ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack) | i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+        let shown = egui::Modal::new(egui::Id::unique("about")).frame(egui::Frame::popup(&ctx.global_style()).inner_margin(20)).show(ctx, |ui| {
+            let screen = ctx.content_rect().size();
+            ui.set_width(440.0f32.min(screen.x - 40.0));
+            ui.heading(crate::APP_NAME);
+            ui.colored_label(DIM, format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.add_space(8.0);
+            egui::ScrollArea::vertical().max_height(screen.y * 0.55).show(ui, |ui| {
+                ui.label(egui::RichText::new("Your videos stay with you").font(strong(15.0)));
+                ui.label("Everything happens on this device. No account, no ads, no watermark, and nothing is uploaded or collected.");
+                ui.add_space(10.0);
+                egui::CollapsingHeader::new("Fonts and stickers").show(ui, |ui| {
+                    ui.label(egui::RichText::new(editor_core::text::FONT_LICENCE).size(11.0).color(DIM));
+                });
+            });
+            ui.add_space(12.0);
+            widgets::wide_button(ui, "Close").clicked()
+        });
+        if shown.inner || shown.should_close() || back {
+            self.about = false;
+        }
+    }
+
+    /// Shape, quality and the Create button of the desktop layout. Returns
+    /// the new project's file when created.
+    fn new_project(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
         let mut open = None;
         ui.heading("New video");
         if let Some(e) = &self.error {
             ui.colored_label(widgets::DANGER, e);
         }
         ui.add_space(4.0);
-        ui.colored_label(DIM, "Orientation");
-        let half = ((ui.available_width() - 8.0) / 2.0).min(256.0);
+        ui.colored_label(DIM, "Shape");
         let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for o in Orientation::ALL {
-                let caption = if o == Orientation::Portrait { "Vertical · phones" } else { "Horizontal · screens" };
-                if orientation_tile(ui, half, if compact { 108.0 } else { 132.0 }, o, caption, self.orientation == o).clicked() {
+                if crate::editor::format_tile(ui, self.orientation == o, o).clicked() {
                     self.orientation = o;
+                    self.shape_chosen = true;
                 }
             }
         });
         ui.add_space(4.0);
-        ui.colored_label(DIM, "Resolution");
+        ui.colored_label(DIM, "Quality");
         ui.horizontal(|ui| {
             for r in Resolution::ALL {
                 let (w, h) = Settings::new(r, self.orientation).size();
@@ -231,10 +281,10 @@ impl Home {
             egui::ScrollArea::vertical().id_salt("home-side").auto_shrink(false).show(ui, |ui| {
                 self.header(ui);
                 ui.add_space(18.0);
-                open = self.new_project(ui, shared, true);
+                open = self.new_project(ui, shared);
                 ui.add_space(6.0);
                 #[cfg(not(target_os = "android"))]
-                if ui.add_enabled(shared.backend.is_ok(), egui::Button::new("Start with media…").min_size(vec2(ui.available_width(), 40.0))).on_hover_text("Pick videos and photos to begin a new video with").clicked() {
+                if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_icon_button(ui, None, "Start with media…", false)).inner.on_hover_text("Pick videos and photos to begin a new video with").clicked() {
                     let media = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "jpg", "jpeg", "png", "webp", "mp3", "m4a", "wav", "ogg", "flac"];
                     if let Some(files) = rfd::FileDialog::new().set_title("Start a video with").add_filter("Videos, photos and sounds", &media).pick_files() {
                         self.files = files;
@@ -375,7 +425,10 @@ impl Home {
         });
         let open_now = (resp.clicked() && !more_resp.hovered()) || action == Some(0);
         match action {
-            Some(1) => self.pending = Some(Pending::Rename(path.clone(), name)),
+            Some(1) => {
+                self.pending = Some(Pending::Rename(path.clone(), name));
+                self.pending_fresh = true;
+            }
             Some(2) => self.duplicate_at(&path),
             Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
             _ => {}
@@ -401,63 +454,77 @@ impl Home {
         let mut open = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             // A centred column on wide screens.
-            let column = 520.0f32.min(ui.available_width() - 32.0);
+            let column = 640.0f32.min(ui.available_width() - 32.0);
             let side = ((ui.available_width() - column) / 2.0).max(16.0);
-            egui::Frame::new().inner_margin(egui::Margin { left: 0, right: 0, top: 16, bottom: 16 }).show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.add_space(side - ui.spacing().item_spacing.x);
-                    ui.vertical(|ui| {
-                        ui.set_width(column);
+            ui.horizontal_top(|ui| {
+                ui.add_space(side);
+                ui.vertical(|ui| {
+                    ui.set_width(column);
+                    ui.add_space(10.0);
+                    self.header(ui);
+                    ui.add_space(12.0);
+                    if let Some(e) = &self.error {
+                        ui.colored_label(widgets::DANGER, e);
+                        ui.add_space(8.0);
+                    }
+                    if ui.add_enabled_ui(shared.backend.is_ok(), begin_button).inner.clicked() {
+                        open = self.create(shared);
+                    }
+                    ui.add_space(22.0);
+                    if self.saved.is_empty() {
+                        ui.add_space(30.0);
+                        ui.vertical_centered(|ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                            ui.painter().circle_filled(r.center(), 36.0, PANEL);
+                            Icon::Film.paint_sized(ui.painter(), r.center(), DIM, 1.4);
+                            ui.add_space(8.0);
+                            ui.label(egui::RichText::new("Your videos will be here").font(strong(16.0)));
+                            ui.colored_label(DIM, "They are saved by themselves while you edit.");
+                        });
+                    } else {
+                        ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
                         ui.add_space(4.0);
-                        self.header(ui);
-                        ui.add_space(10.0);
-                        if let Some(p) = self.new_project(ui, shared, false) {
+                    }
+                    for i in 0..self.saved.len() {
+                        if let Some(p) = self.row(ui, i) {
                             open = Some(p);
                         }
-                        if !cfg!(target_os = "android") {
-                            ui.add_space(2.0);
-                            ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos here to start").small()));
-                        }
-                        if !self.saved.is_empty() {
-                            ui.add_space(20.0);
-                            ui.heading("Your videos");
-                        }
-                        for i in 0..self.saved.len() {
-                            if let Some(p) = self.row(ui, i) {
-                                open = Some(p);
-                            }
-                        }
-                    });
+                    }
+                    ui.add_space(24.0);
                 });
             });
         });
-        let _ = shared;
         open
     }
 
     /// One project in the phone list: picture, name, details and a menu.
     fn row(&mut self, ui: &mut Ui, i: usize) -> Option<PathBuf> {
         let ctx = ui.ctx().clone();
-        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 72.0), Sense::click());
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 84.0), Sense::click());
         let s = &self.saved[i];
-        ui.painter().rect_filled(rect, 12, if resp.hovered() { RAISED } else { PANEL });
-        let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(56.0, 56.0));
-        ui.painter().rect_filled(pic, 8, Color32::BLACK);
+        ui.painter().rect_filled(rect, 14, if resp.hovered() || resp.is_pointer_button_down_on() { RAISED } else { PANEL });
+        let pic = Rect::from_min_size(rect.min + vec2(8.0, 8.0), vec2(68.0, 68.0));
+        ui.painter().rect_filled(pic, 10, Color32::BLACK);
         if let (Some((path, at)), Some(thumbs)) = (&s.picture, self.thumbs.as_mut()) {
             let at = if is_image(path) { 0.0 } else { *at + 0.5 };
-            if let Some(tex) = thumbs.get(&ctx, path, at, thumbs::SMALL) {
-                widgets::rounded_image(ui.painter(), tex, pic, 8);
+            if let Some(tex) = thumbs.get(&ctx, path, at, thumbs::LARGE) {
+                widgets::rounded_image(ui.painter(), tex, pic, 10);
             }
         } else {
             Icon::Film.paint(ui.painter(), pic.center(), DIM);
         }
+        // Its length on the picture.
+        let galley = ui.painter().layout_no_wrap(widgets::fmt_clock(s.duration), strong(11.0), Color32::WHITE);
+        let badge = Rect::from_min_size(pic.right_bottom() - galley.size() - vec2(12.0, 8.0), galley.size() + vec2(8.0, 4.0));
+        ui.painter().rect_filled(badge, 5, Color32::from_black_alpha(170));
+        ui.painter().galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
         let text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(pic.right() + 8.0, rect.top()), pos2(rect.right() - 48.0, rect.bottom())));
-        text.text(pos2(pic.right() + 12.0, rect.center().y - 10.0), Align2::LEFT_CENTER, &s.name, FontId::proportional(16.0), TEXT);
-        let detail = format!("{} · {} · {} · {}", s.settings.orientation.label(), s.settings.resolution.label(), widgets::fmt_time(s.duration), ago(s.modified));
-        text.text(pos2(pic.right() + 12.0, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(12.5), DIM);
-        let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(40.0, 40.0));
+        text.text(pos2(pic.right() + 14.0, rect.center().y - 11.0), Align2::LEFT_CENTER, &s.name, strong(16.0), TEXT);
+        let detail = format!("{} · {}", s.settings.orientation.label(), ago(s.modified));
+        text.text(pos2(pic.right() + 14.0, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(13.0), DIM);
+        let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(48.0, 48.0));
         let (path, name) = (s.path.clone(), s.name.clone());
-        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 40.0));
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 48.0));
         let mut action = None;
         egui::Popup::menu(&more_resp).show(|ui| {
             if ui.button("Rename…").clicked() {
@@ -471,7 +538,10 @@ impl Home {
             }
         });
         match action {
-            Some(1) => self.pending = Some(Pending::Rename(path.clone(), name)),
+            Some(1) => {
+                self.pending = Some(Pending::Rename(path.clone(), name));
+                self.pending_fresh = true;
+            }
             Some(2) => self.duplicate_at(&path),
             Some(3) => self.pending = Some(Pending::Delete(path.clone(), name)),
             _ => {}
@@ -491,10 +561,7 @@ impl Home {
             match pending {
                 Pending::Rename(_, name) => {
                     ui.heading("Rename");
-                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(f32::INFINITY));
-                    if !edit.has_focus() && !edit.lost_focus() {
-                        edit.request_focus();
-                    }
+                    let edit = widgets::text_input(ui, "home-name", name, "Name", false, std::mem::take(&mut self.pending_fresh));
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         done = Some(true);
                     }
@@ -551,14 +618,17 @@ fn tile(ui: &mut Ui, size: Vec2, selected: bool) -> (egui::Rect, egui::Response)
     (rect, resp)
 }
 
-fn orientation_tile(ui: &mut Ui, width: f32, height: f32, o: Orientation, caption: &str, selected: bool) -> egui::Response {
-    let (rect, resp) = tile(ui, Vec2::new(width, height), selected);
-    let k = height / 132.0;
-    let shape = if o == Orientation::Portrait { Vec2::new(31.5, 56.0) } else { Vec2::new(72.0, 40.5) } * k;
-    let color = if selected { ACCENT } else { DIM };
-    ui.painter().rect_stroke(egui::Rect::from_center_size(rect.center() - Vec2::new(0.0, 20.0 * k), shape), 5, Stroke::new(2.5, color), StrokeKind::Middle);
-    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 30.0), egui::Align2::CENTER_CENTER, o.label(), egui::FontId::proportional(18.0), TEXT);
-    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 12.0), egui::Align2::CENTER_CENTER, caption, egui::FontId::proportional(11.5), DIM);
+/// The big button of the phone layout.
+fn begin_button(ui: &mut Ui) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::click());
+    let fill = if resp.is_pointer_button_down_on() || resp.hovered() { ACCENT.gamma_multiply(0.88) } else { ACCENT };
+    let p = ui.painter();
+    p.rect_filled(rect, 20, fill);
+    let c = rect.left_center() + vec2(48.0, 0.0);
+    p.circle_filled(c, 24.0, Color32::from_black_alpha(36));
+    Icon::Plus.paint_sized(p, c, ON_ACCENT, 1.3);
+    p.text(pos2(c.x + 40.0, rect.center().y - 11.0), Align2::LEFT_CENTER, "New video", strong(20.0), ON_ACCENT);
+    p.text(pos2(c.x + 40.0, rect.center().y + 14.0), Align2::LEFT_CENTER, "Pick videos or photos to start", FontId::proportional(13.5), ON_ACCENT);
     resp
 }
 

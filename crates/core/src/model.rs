@@ -1,5 +1,6 @@
 //! Project data model and timeline editing operations.
 
+use crate::motion::{Anims, Motion};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -7,6 +8,8 @@ use std::path::PathBuf;
 pub const MIN_CLIP: f64 = 0.1;
 /// Default length of a still image clip, in seconds.
 pub const IMAGE_DURATION: f64 = 3.0;
+/// Longest side of a finished video, in pixels.
+const MAX_SIDE: f64 = 3840.0;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resolution {
@@ -31,29 +34,89 @@ impl Resolution {
 
     pub fn label(self) -> &'static str {
         match self {
-            Resolution::K1 => "1K",
+            Resolution::K1 => "1080p",
             Resolution::K2 => "2K",
             Resolution::K4 => "4K",
         }
     }
 }
 
+/// The shape of the video.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Orientation {
     /// 9:16
     Portrait,
     /// 16:9
     Landscape,
+    /// 1:1
+    Square,
+    /// 4:5
+    Feed,
+    /// 3:4
+    Tall,
+    /// 4:3
+    Classic,
+    /// 21:9
+    Cinema,
 }
 
 impl Orientation {
-    pub const ALL: [Orientation; 2] = [Orientation::Portrait, Orientation::Landscape];
+    pub const ALL: [Orientation; 7] = [
+        Orientation::Portrait,
+        Orientation::Landscape,
+        Orientation::Square,
+        Orientation::Feed,
+        Orientation::Tall,
+        Orientation::Classic,
+        Orientation::Cinema,
+    ];
+
+    /// Width and height in small whole numbers.
+    pub fn ratio(self) -> (u32, u32) {
+        match self {
+            Orientation::Portrait => (9, 16),
+            Orientation::Landscape => (16, 9),
+            Orientation::Square => (1, 1),
+            Orientation::Feed => (4, 5),
+            Orientation::Tall => (3, 4),
+            Orientation::Classic => (4, 3),
+            Orientation::Cinema => (21, 9),
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Orientation::Portrait => "9:16",
             Orientation::Landscape => "16:9",
+            Orientation::Square => "1:1",
+            Orientation::Feed => "4:5",
+            Orientation::Tall => "3:4",
+            Orientation::Classic => "4:3",
+            Orientation::Cinema => "21:9",
         }
+    }
+
+    /// What the shape is mostly used for.
+    pub fn caption(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "Reels, Shorts",
+            Orientation::Landscape => "YouTube, TV",
+            Orientation::Square => "Square post",
+            Orientation::Feed => "Feed post",
+            Orientation::Tall => "Tall photo",
+            Orientation::Classic => "Classic",
+            Orientation::Cinema => "Cinema",
+        }
+    }
+
+    /// The shape closest to a picture of the given size.
+    pub fn nearest(width: u32, height: u32) -> Self {
+        let want = (width.max(1) as f64 / height.max(1) as f64).ln();
+        let off = |o: &Orientation| {
+            let (w, h) = o.ratio();
+            ((w as f64 / h as f64).ln() - want).abs()
+        };
+        Orientation::ALL.into_iter().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(Orientation::Portrait)
     }
 }
 
@@ -71,11 +134,17 @@ impl Settings {
 
     /// Output size in pixels, `(width, height)`.
     pub fn size(&self) -> (u32, u32) {
+        let (rw, rh) = self.orientation.ratio();
         let short = self.resolution.short_side();
-        let long = short * 16 / 9;
-        match self.orientation {
-            Orientation::Landscape => (long, short),
-            Orientation::Portrait => (short, long),
+        let even = |v: f64| (v.round() as u32 / 2 * 2).max(2);
+        let long = short as f64 * rw.max(rh) as f64 / rw.min(rh) as f64;
+        // Phones' encoders stop at 4K: very wide shapes get lower instead.
+        let k = (MAX_SIDE / long).min(1.0);
+        let (short, long) = (even(short as f64 * k), even(long * k));
+        if rw >= rh {
+            (long, short)
+        } else {
+            (short, long)
         }
     }
 
@@ -502,6 +571,7 @@ pub struct ShapeItem {
     pub stroke: f32,
     pub stroke_color: [u8; 3],
     pub opacity: f32,
+    pub anim: Anims,
 }
 
 impl Default for ShapeItem {
@@ -521,6 +591,7 @@ impl Default for ShapeItem {
             stroke: 0.0,
             stroke_color: [255, 255, 255],
             opacity: 1.0,
+            anim: Anims::default(),
         }
     }
 }
@@ -552,30 +623,60 @@ impl ShapeItem {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TransitionKind {
     None,
     CrossFade,
     DipToBlack,
+    DipToWhite,
     Slide,
+    SlideRight,
+    SlideUp,
+    SlideDown,
     Wipe,
+    WipeUp,
+    Circle,
+    Zoom,
+    Spin,
+    Blinds,
+    Pixels,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 5] = [
+    pub const ALL: [TransitionKind; 15] = [
         TransitionKind::None,
         TransitionKind::CrossFade,
         TransitionKind::DipToBlack,
+        TransitionKind::DipToWhite,
         TransitionKind::Slide,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideUp,
+        TransitionKind::SlideDown,
         TransitionKind::Wipe,
+        TransitionKind::WipeUp,
+        TransitionKind::Circle,
+        TransitionKind::Zoom,
+        TransitionKind::Spin,
+        TransitionKind::Blinds,
+        TransitionKind::Pixels,
     ];
     pub fn label(self) -> &'static str {
         match self {
             TransitionKind::None => "None",
             TransitionKind::CrossFade => "Fade",
-            TransitionKind::DipToBlack => "Dip",
-            TransitionKind::Slide => "Slide",
+            TransitionKind::DipToBlack => "Black",
+            TransitionKind::DipToWhite => "Flash",
+            TransitionKind::Slide => "Left",
+            TransitionKind::SlideRight => "Right",
+            TransitionKind::SlideUp => "Up",
+            TransitionKind::SlideDown => "Down",
             TransitionKind::Wipe => "Wipe",
+            TransitionKind::WipeUp => "Wipe up",
+            TransitionKind::Circle => "Circle",
+            TransitionKind::Zoom => "Zoom",
+            TransitionKind::Spin => "Spin",
+            TransitionKind::Blinds => "Blinds",
+            TransitionKind::Pixels => "Pixels",
         }
     }
 }
@@ -700,6 +801,51 @@ pub struct Clip {
     /// The clip's sound was moved to the audio track (and is silent here).
     #[serde(default)]
     pub detached: bool,
+    /// A slow movement of the picture for as long as the clip lasts.
+    #[serde(default)]
+    pub motion: Motion,
+    /// How the picture arrives and leaves.
+    #[serde(default)]
+    pub anim: Anims,
+    /// Keeps only part of the picture.
+    #[serde(default)]
+    pub crop: Option<Crop>,
+}
+
+/// The part of a picture that is kept: its top left corner and its size, as
+/// fractions of the picture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Crop {
+    /// The smallest part that can be kept.
+    pub const MIN: f32 = 0.05;
+    pub const FULL: Crop = Crop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+
+    /// Inside the picture, and not smaller than allowed.
+    pub fn tidy(self) -> Crop {
+        let (w, h) = (self.w.clamp(Crop::MIN, 1.0), self.h.clamp(Crop::MIN, 1.0));
+        Crop { x: self.x.clamp(0.0, 1.0 - w), y: self.y.clamp(0.0, 1.0 - h), w, h }
+    }
+
+    /// Whether it keeps everything.
+    pub fn is_full(&self) -> bool {
+        self.w > 0.9995 && self.h > 0.9995
+    }
+
+    /// The biggest part of a `width` x `height` picture with the shape
+    /// `aspect` (width over height), around the same middle.
+    pub fn shaped(self, width: u32, height: u32, aspect: f32) -> Crop {
+        // The wanted shape in fractions of the picture.
+        let k = aspect * height.max(1) as f32 / width.max(1) as f32;
+        let (w, h) = if k >= 1.0 { (1.0, 1.0 / k) } else { (k, 1.0) };
+        Crop { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }.tidy()
+    }
 }
 
 /// A picture or video on a layer above the main track.
@@ -731,6 +877,13 @@ impl Clip {
         (self.end - self.start) / self.speed
     }
 
+    /// Width and height of the part of the picture that is kept, in source
+    /// pixels.
+    pub fn shown_size(&self) -> (f32, f32) {
+        let k = self.crop.map_or(Crop::FULL, Crop::tidy);
+        ((self.src_width.max(1) as f32 * k.w).max(1.0), (self.src_height.max(1) as f32 * k.h).max(1.0))
+    }
+
     /// Longest allowed out point.
     pub fn max_end(&self) -> f64 {
         match self.kind {
@@ -740,7 +893,64 @@ impl Clip {
     }
 }
 
+/// The lettering of a text.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextFont {
+    /// The only one there was at first; older projects use it.
+    #[default]
+    Classic,
+    Clean,
+    Bold,
+    Tall,
+    Elegant,
+    Hand,
+    Script,
+    Wide,
+    Heavy,
+    Pixel,
+}
+
+impl TextFont {
+    /// In the order they are offered.
+    pub const ALL: [TextFont; 10] = [
+        TextFont::Clean,
+        TextFont::Bold,
+        TextFont::Tall,
+        TextFont::Elegant,
+        TextFont::Hand,
+        TextFont::Script,
+        TextFont::Wide,
+        TextFont::Heavy,
+        TextFont::Pixel,
+        TextFont::Classic,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            TextFont::Classic => "Classic",
+            TextFont::Clean => "Clean",
+            TextFont::Bold => "Bold",
+            TextFont::Tall => "Tall",
+            TextFont::Elegant => "Elegant",
+            TextFont::Hand => "Hand",
+            TextFont::Script => "Script",
+            TextFont::Wide => "Wide",
+            TextFont::Heavy => "Heavy",
+            TextFont::Pixel => "Pixel",
+        }
+    }
+}
+
+/// Which side the lines of a text line up on.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
 pub struct TextOverlay {
     pub id: u64,
     pub text: String,
@@ -753,8 +963,46 @@ pub struct TextOverlay {
     /// Line height as a fraction of frame height.
     pub size: f32,
     pub color: [u8; 3],
-    /// Draw a translucent box behind the text.
+    /// Draw a box behind the text.
     pub background: bool,
+    pub box_color: [u8; 3],
+    pub box_opacity: f32,
+    pub font: TextFont,
+    pub align: TextAlign,
+    /// Outline thickness, 0..1 (1 is very thick), and its colour.
+    pub outline: f32,
+    pub outline_color: [u8; 3],
+    pub shadow: bool,
+    /// Clockwise, in degrees.
+    pub rotation: f32,
+    pub opacity: f32,
+    pub anim: Anims,
+}
+
+impl Default for TextOverlay {
+    fn default() -> Self {
+        TextOverlay {
+            id: 0,
+            text: String::new(),
+            start: 0.0,
+            duration: 3.0,
+            x: 0.5,
+            y: 0.5,
+            size: 0.06,
+            color: [255, 255, 255],
+            background: false,
+            box_color: [0, 0, 0],
+            box_opacity: 0.55,
+            font: TextFont::Classic,
+            align: TextAlign::Center,
+            outline: 0.0,
+            outline_color: [0, 0, 0],
+            shadow: true,
+            rotation: 0.0,
+            opacity: 1.0,
+            anim: Anims::default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -1037,6 +1285,9 @@ impl Project {
             mask: None,
             sound: SoundFx::default(),
             detached: false,
+            motion: Motion::default(),
+            anim: Anims::default(),
+            crop: None,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.library_add(clip.path.clone());
@@ -1091,6 +1342,82 @@ impl Project {
         self.clips[index].end = cut;
         self.clips.insert(index + 1, second);
         Some(id)
+    }
+
+    /// Cuts away what the clip under `t` shows before (`left`) or after `t`.
+    /// Returns the clip's id, or `None` when `t` is too close to its edge.
+    pub fn trim_to(&mut self, t: f64, left: bool) -> Option<u64> {
+        let index = self.clip_at(t)?;
+        let span = self.layout()[index];
+        if t - span.start < MIN_CLIP || span.end - t < MIN_CLIP {
+            return None;
+        }
+        let clip = &mut self.clips[index];
+        let cut = clip.start + (t - span.start) * clip.speed;
+        if left {
+            clip.start = cut;
+        } else {
+            clip.end = cut;
+        }
+        Some(clip.id)
+    }
+
+    /// Holds the picture at `t` for `seconds`: puts the still `path`, of the
+    /// clip under `t`, into the timeline there. The still keeps the clip's
+    /// placement and colours. Returns the still's id.
+    pub fn freeze_at(&mut self, t: f64, path: PathBuf, width: u32, height: u32, seconds: f64) -> Option<u64> {
+        let index = self.clip_at(t).or_else(|| self.clips.len().checked_sub(1))?;
+        let span = self.layout()[index];
+        let source = self.clips[index].clone();
+        let at = match self.split_at(t) {
+            Some(_) => index + 1,
+            // At a cut already: before the clip or after it.
+            None if t - span.start < span.end - t => index,
+            None => index + 1,
+        };
+        let id = self.new_id();
+        self.clips.insert(
+            at,
+            Clip {
+                id,
+                path,
+                kind: ClipKind::Image,
+                src_width: width,
+                src_height: height,
+                src_duration: 0.0,
+                has_audio: false,
+                start: 0.0,
+                end: seconds.max(MIN_CLIP),
+                speed: 1.0,
+                transition: Transition::default(),
+                sound: SoundFx::default(),
+                detached: false,
+                motion: Motion::None,
+                anim: Anims::default(),
+                ..source
+            },
+        );
+        Some(id)
+    }
+
+    /// Swaps the media of a clip (or layer) and keeps its length and its
+    /// look where the new file allows.
+    pub fn replace_media(&mut self, id: u64, path: PathBuf, kind: ClipKind, info: &MediaInfo) -> bool {
+        let Some(c) = self.any_clip_mut(id) else { return false };
+        let length = c.duration();
+        if kind == ClipKind::Image {
+            c.speed = 1.0;
+        }
+        (c.path, c.kind) = (path.clone(), kind);
+        (c.src_width, c.src_height, c.src_duration) = (info.width, info.height, info.duration);
+        c.has_audio = info.has_audio && kind == ClipKind::Video;
+        c.detached = false;
+        c.crop = None;
+        c.sound.envelope.clear();
+        c.start = 0.0;
+        c.end = (length * c.speed).min(c.max_end()).max(MIN_CLIP * c.speed);
+        self.library_add(path);
+        true
     }
 
     /// Sets a clip's in / out points (source seconds), clamped to the media.
@@ -1440,17 +1767,7 @@ impl Project {
 
     pub fn add_text(&mut self, text: impl Into<String>, start: f64) -> u64 {
         let id = self.new_id();
-        self.texts.push(TextOverlay {
-            id,
-            text: text.into(),
-            start,
-            duration: 3.0,
-            x: 0.5,
-            y: 0.5,
-            size: 0.06,
-            color: [255, 255, 255],
-            background: false,
-        });
+        self.texts.push(TextOverlay { id, text: text.into(), start, font: TextFont::Clean, ..TextOverlay::default() });
         id
     }
 
@@ -1662,6 +1979,63 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shapes_of_video() {
+        for o in Orientation::ALL {
+            for r in Resolution::ALL {
+                let s = Settings::new(r, o);
+                let (w, h) = s.size();
+                let (rw, rh) = o.ratio();
+                assert!(w % 2 == 0 && h % 2 == 0 && w.max(h) <= 3840, "{o:?} {r:?} {w}x{h}");
+                assert!((w as f64 / h as f64 / (rw as f64 / rh as f64) - 1.0).abs() < 0.01, "{o:?} {r:?} {w}x{h}");
+            }
+            let (w, h) = Settings::new(Resolution::K1, o).size();
+            assert_eq!(Orientation::nearest(w, h), o);
+        }
+        assert_eq!(Settings::new(Resolution::K1, Orientation::Feed).size(), (1080, 1350));
+        assert_eq!(Orientation::nearest(1080, 2400), Orientation::Portrait);
+        assert_eq!(Orientation::nearest(4032, 3024), Orientation::Classic);
+    }
+
+    #[test]
+    fn trimming_freezing_and_replacing() {
+        let info = MediaInfo { duration: 4.0, width: 160, height: 90, has_video: true, has_audio: true };
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let a = p.add_clip("a".into(), ClipKind::Video, &info, None);
+        let b = p.add_clip("b".into(), ClipKind::Video, &info, None);
+        // Away with the first second, then with the last.
+        assert_eq!(p.trim_to(1.0, true), Some(a));
+        assert_eq!((p.clips[0].start, p.clips[0].end), (1.0, 4.0));
+        assert_eq!(p.trim_to(2.0, false), Some(a));
+        assert_eq!((p.clips[0].start, p.clips[0].end), (1.0, 3.0));
+        assert_eq!(p.trim_to(0.01, true), None);
+        // A still in the middle of the second clip, coloured like it.
+        p.clip_mut(b).unwrap().filter = Filter::Mono;
+        let still = p.freeze_at(3.0, "still.png".into(), 160, 90, 2.0).unwrap();
+        assert_eq!(p.clips.len(), 4);
+        assert_eq!(p.clips[2].id, still);
+        assert_eq!((p.clips[2].kind, p.clips[2].filter, p.clips[2].duration()), (ClipKind::Image, Filter::Mono, 2.0));
+        assert!((p.duration() - 8.0).abs() < 1e-9);
+        // At a cut nothing is split.
+        p.freeze_at(2.0, "still.png".into(), 160, 90, 1.0).unwrap();
+        assert_eq!(p.clips.len(), 5);
+        assert_eq!(p.clips[1].kind, ClipKind::Image);
+        // New media keeps the look and, if long enough, the length.
+        let short = MediaInfo { duration: 1.5, ..info };
+        assert!(p.replace_media(a, "c".into(), ClipKind::Video, &short));
+        assert_eq!((p.clips[0].start, p.clips[0].duration()), (0.0, 1.5));
+        assert!(!p.replace_media(999, "c".into(), ClipKind::Video, &short));
+    }
+
+    #[test]
+    fn texts_from_older_projects_look_the_same() {
+        let old = r#"{"id":3,"text":"Hi","start":1.0,"duration":2.0,"x":0.5,"y":0.8,"size":0.06,"color":[255,255,255],"background":true}"#;
+        let t: TextOverlay = serde_json::from_str(old).unwrap();
+        assert_eq!((t.font, t.align, t.outline, t.opacity, t.shadow), (TextFont::Classic, TextAlign::Center, 0.0, 1.0, true));
+        assert_eq!((t.box_color, t.box_opacity), ([0, 0, 0], 0.55));
+        assert!(t.anim.is_still());
+    }
 
     #[test]
     fn sounds_keep_their_rows() {

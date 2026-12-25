@@ -3,13 +3,13 @@
 
 use super::{graphs, Editor, Selection};
 use crate::looks::{SavedLook, Swatch};
-use crate::widgets::{self, chip, ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{self, chip, degrees, pct, picture_button, seconds, signed, strong, switch, Slide, ACCENT, DIM, RAISED, TEXT};
 use editor_core::compose::clip_quad;
 use editor_core::{
-    Adjust, Clip, ClipKind, Filter, FilterGroup, Fit, Mask, MaskShape, Orientation, Resolution, ShapeKind, SoundFx, TextOverlay, Transform,
-    TransitionKind, Voice, MIN_CLIP,
+    Adjust, Clip, ClipKind, Crop, Filter, FilterGroup, Fit, Mask, MaskShape, Orientation, Resolution, ShapeKind, SoundFx, Transform, Voice, MIN_CLIP,
 };
-use egui::{Color32, Sense, Stroke, Ui, Vec2};
+use egui::ecolor::Hsva;
+use egui::{pos2, vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Sheet {
@@ -30,28 +30,34 @@ pub(crate) enum Sheet {
     Sound,
     Shape,
     AddShape,
+    Animate,
+    Crop,
+    Stickers,
 }
 
 impl Sheet {
     pub(crate) fn title(self) -> &'static str {
         match self {
             Sheet::None => "",
-            Sheet::Transform => "Position",
+            Sheet::Transform => "Size & position",
             Sheet::Adjust => "Adjust",
             Sheet::Speed => "Speed",
             Sheet::Volume => "Volume",
-            Sheet::Fit => "Fit",
+            Sheet::Fit => "Fill the frame",
             Sheet::Filter => "Filters",
             Sheet::Transition => "Transition",
             Sheet::Text => "Text",
             Sheet::Fade => "Fade",
             Sheet::Opacity => "Opacity",
             Sheet::Cutout => "Remove background",
-            Sheet::Settings => "Video format",
+            Sheet::Settings => "Format",
             Sheet::Mask => "Mask",
             Sheet::Sound => "Sound effects",
             Sheet::Shape => "Shape",
             Sheet::AddShape => "Add a shape",
+            Sheet::Animate => "Animate",
+            Sheet::Crop => "Crop",
+            Sheet::Stickers => "Stickers",
         }
     }
 }
@@ -60,68 +66,22 @@ impl Sheet {
 /// the frame.
 pub(crate) const ALIGN_MARGIN: f32 = 0.04;
 
-pub(crate) const COLORS: [[u8; 3]; 10] = [
+const COLORS: [[u8; 3]; 14] = [
     [255, 255, 255],
     [0, 0, 0],
+    [120, 126, 138],
     [250, 204, 21],
     [251, 146, 60],
-    [248, 113, 113],
+    [239, 68, 68],
     [244, 63, 94],
-    [232, 121, 249],
-    [96, 165, 250],
+    [236, 72, 153],
+    [168, 85, 247],
+    [99, 102, 241],
+    [59, 130, 246],
     [45, 212, 191],
-    [74, 222, 128],
+    [34, 197, 94],
+    [161, 98, 7],
 ];
-
-/// Ready-made text styles.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum TextStyle {
-    Plain,
-    Title,
-    Subtitle,
-    Caption,
-    Label,
-    Headline,
-}
-
-impl TextStyle {
-    pub(crate) const ALL: [TextStyle; 6] = [TextStyle::Plain, TextStyle::Title, TextStyle::Subtitle, TextStyle::Caption, TextStyle::Label, TextStyle::Headline];
-
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            TextStyle::Plain => "Plain",
-            TextStyle::Title => "Title",
-            TextStyle::Subtitle => "Subtitle",
-            TextStyle::Caption => "Caption",
-            TextStyle::Label => "Label",
-            TextStyle::Headline => "Headline",
-        }
-    }
-
-    pub(crate) fn sample(self) -> &'static str {
-        match self {
-            TextStyle::Plain => "Your text",
-            TextStyle::Title => "Big title",
-            TextStyle::Subtitle => "A line of subtitles",
-            TextStyle::Caption => "Caption",
-            TextStyle::Label => "NEW",
-            TextStyle::Headline => "BREAKING",
-        }
-    }
-
-    /// Size, colour, box and place of the style (the words stay).
-    pub(crate) fn apply(self, t: &mut TextOverlay) {
-        let (size, color, background, x, y) = match self {
-            TextStyle::Plain => (0.06, [255, 255, 255], false, 0.5, 0.5),
-            TextStyle::Title => (0.11, [255, 255, 255], false, 0.5, 0.42),
-            TextStyle::Subtitle => (0.045, [255, 255, 255], true, 0.5, 0.86),
-            TextStyle::Caption => (0.04, [250, 204, 21], false, 0.5, 0.92),
-            TextStyle::Label => (0.05, [0, 0, 0], false, 0.2, 0.12),
-            TextStyle::Headline => (0.07, [248, 113, 113], true, 0.5, 0.18),
-        };
-        (t.size, t.color, t.background, t.x, t.y) = (size, color, background, x, y);
-    }
-}
 
 /// Equaliser settings with a name.
 const EQ_PRESETS: [(&str, [f32; 5]); 6] = [
@@ -133,23 +93,112 @@ const EQ_PRESETS: [(&str, [f32; 5]); 6] = [
     ("Lo-fi", [-10.0, 0.0, 4.0, -4.0, -12.0]),
 ];
 
-/// A row of colour swatches; returns the colour picked.
-fn swatches(ui: &mut Ui, current: [u8; 3]) -> Option<[u8; 3]> {
+/// The name of a group of settings.
+pub(super) fn section(ui: &mut Ui, name: &str) {
+    ui.label(egui::RichText::new(name).font(strong(13.0)).color(TEXT));
+}
+
+/// Where something goes along one axis when it is lined up with a side
+/// (-1, 0 or 1), given half its size, in shares of the frame.
+pub(super) fn place_at(side: i8, half: f32) -> f32 {
+    0.5 + side as f32 * (0.5 - ALIGN_MARGIN - half).max(0.0)
+}
+
+/// Colours to pick from, and a wheel for any other; returns the one picked.
+/// `key` tells the rows of one panel apart.
+pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8; 3]> {
     let mut picked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing.x = 4.0;
+    let open_id = egui::Id::NULL.with(("own-colour", key));
+    let mut own = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
+    let wide = !widgets::touch(ui.ctx());
+    let size = if wide { 30.0 } else { 40.0 };
+    chip_rows(ui, wide, key, |ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        // Any colour: a ring of all of them.
+        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+        let r = size * 0.36;
+        for k in 0..24 {
+            let a = k as f32 * std::f32::consts::TAU / 24.0;
+            let (d, e) = (Vec2::angled(a), Vec2::angled(a + 0.29));
+            let quad = vec![rect.center() + d * r * 0.45, rect.center() + d * r, rect.center() + e * r, rect.center() + e * r * 0.45];
+            ui.painter().add(egui::Shape::convex_polygon(quad, Hsva::new(k as f32 / 24.0, 0.85, 1.0, 1.0), Stroke::NONE));
+        }
+        if own {
+            ui.painter().circle_stroke(rect.center(), size * 0.43, Stroke::new(2.5, ACCENT));
+        }
+        if resp.on_hover_text("Any colour").clicked() {
+            own = !own;
+        }
         for color in COLORS {
-            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(30.0), Sense::click());
-            let c = Color32::from_rgb(color[0], color[1], color[2]);
-            ui.painter().circle_filled(rect.center(), 11.0, c);
-            let ring = if current == color { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.0, DIM) };
-            ui.painter().circle_stroke(rect.center(), 13.0, ring);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+            let on = current == color;
+            ui.painter().circle_filled(rect.center(), size * 0.36, Color32::from_rgb(color[0], color[1], color[2]));
+            let ring = if on { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.0, Color32::from_white_alpha(50)) };
+            ui.painter().circle_stroke(rect.center(), size * if on { 0.43 } else { 0.36 }, ring);
             if resp.clicked() {
                 picked = Some(color);
             }
         }
     });
+    ui.data_mut(|d| d.insert_temp(open_id, own));
+    if own {
+        // Grey has no hue: remember the one last chosen.
+        let hue_id = egui::Id::NULL.with(("own-colour-hsv", key));
+        let [r, g, b] = picked.unwrap_or(current);
+        let of = |h: Hsva| {
+            let [r, g, b, _] = h.to_srgba_unmultiplied();
+            [r, g, b]
+        };
+        let mut hsv = ui.data(|d| d.get_temp::<Hsva>(hue_id)).filter(|h| of(*h) == [r, g, b]).unwrap_or_else(|| Hsva::from_srgb([r, g, b]));
+        let before = hsv;
+        let strips: [(&str, &dyn Fn(Hsva, f32) -> Hsva); 3] = [
+            ("Colour", &|_, v| Hsva::new(v, 1.0, 1.0, 1.0)),
+            ("Strength", &|h, v| Hsva::new(h.h, v, h.v.max(0.4), 1.0)),
+            ("Light", &|h, v| Hsva::new(h.h, h.s, v, 1.0)),
+        ];
+        for (k, (name, at)) in strips.into_iter().enumerate() {
+            let value = [hsv.h, hsv.s, hsv.v][k];
+            if let Some(v) = strip(ui, name, value, |v| at(before, v)) {
+                match k {
+                    0 => (hsv.h, hsv.s, hsv.v) = (v, if hsv.s < 0.05 { 1.0 } else { hsv.s }, if hsv.v < 0.05 { 1.0 } else { hsv.v }),
+                    1 => hsv.s = v,
+                    _ => hsv.v = v,
+                }
+            }
+        }
+        if hsv != before {
+            picked = Some(of(hsv));
+            ui.data_mut(|d| d.insert_temp(hue_id, hsv));
+        }
+    }
     picked
+}
+
+/// A bar of colours to slide along; returns the new place (0 to 1).
+fn strip(ui: &mut Ui, name: &str, value: f32, color: impl Fn(f32) -> Hsva) -> Option<f32> {
+    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 36.0), Sense::click_and_drag());
+    ui.painter().text(row.left_center(), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), DIM);
+    let bar = Rect::from_min_max(pos2(row.left() + 82.0, row.center().y - 11.0), pos2(row.right() - 8.0, row.center().y + 11.0));
+    let mut mesh = egui::Mesh::default();
+    const N: u32 = 24;
+    for k in 0..=N {
+        let v = k as f32 / N as f32;
+        let c: Color32 = color(v).into();
+        let x = bar.left() + bar.width() * v;
+        mesh.colored_vertex(pos2(x, bar.top()), c);
+        mesh.colored_vertex(pos2(x, bar.bottom()), c);
+        if k > 0 {
+            let i = k * 2;
+            mesh.add_triangle(i - 2, i - 1, i);
+            mesh.add_triangle(i - 1, i, i + 1);
+        }
+    }
+    ui.painter().add(egui::Shape::mesh(mesh));
+    let knob = pos2(bar.left() + bar.width() * value.clamp(0.0, 1.0), bar.center().y);
+    ui.painter().circle_filled(knob, 14.0, Color32::WHITE);
+    ui.painter().circle_filled(knob, 11.0, color(value));
+    let p = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged())?;
+    Some(((p.x - bar.left()) / bar.width()).clamp(0.0, 1.0))
 }
 
 /// Chips in a row that scrolls sideways (phones) or wraps onto more lines
@@ -162,68 +211,105 @@ pub(crate) fn chip_rows(ui: &mut Ui, wrap: bool, id: &str, add: impl FnOnce(&mut
     }
 }
 
-/// A slider with a label in front of it.
-fn labelled(ui: &mut Ui, label: &str, slider: egui::Slider<'_>) -> egui::Response {
-    ui.horizontal(|ui| {
-        ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
-        fit_rail(ui, true, 420.0);
-        ui.add(slider)
-    })
-    .inner
-}
-
-/// Room kept for a slider's number box (wide enough for "-180°" or "100%").
-const NUMBER_W: f32 = 76.0;
-
-/// Makes the next slider's rail fill what is left of the row (at most
-/// `max`), keeping room for its number box when it shows one, so the row
-/// never sticks out of its panel.
-pub(crate) fn fit_rail(ui: &mut Ui, number: bool, max: f32) {
-    let keep = if number { ui.spacing().item_spacing.x + NUMBER_W } else { 0.0 };
-    ui.spacing_mut().slider_width = (ui.available_width() - keep).clamp(40.0, max);
-}
-
-/// A filter's strength, 0..100%.
+/// How much of a filter is applied.
 fn strength_ui(ui: &mut Ui, strength: &mut f32) {
-    ui.horizontal(|ui| {
-        ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new("Strength").color(DIM)));
-        let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
-        fit_rail(ui, true, 420.0);
-        ui.add(egui::Slider::new(strength, 0.0..=1.0).custom_formatter(pct));
-    });
+    Slide::new("Strength", 0.0..=1.0, &pct).neutral(1.0).ui(ui, strength);
 }
 
-/// Brightness, contrast and the other colour sliders, with a reset.
-fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool) {
-    let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}", v * 100.0);
-    // The side panel scrolls as a whole; the bottom sheet keeps it short.
-    let height = if wide { f32::INFINITY } else { 150.0 };
-    egui::ScrollArea::vertical().max_height(height).id_salt("adjust").show(ui, |ui| {
-        for (label, value) in [
-            ("Brightness", &mut a.brightness),
-            ("Contrast", &mut a.contrast),
-            ("Saturation", &mut a.saturation),
-            ("Warmth", &mut a.warmth),
-            ("Tint", &mut a.tint),
-            ("Highlights", &mut a.highlights),
-            ("Shadows", &mut a.shadows),
-        ] {
-            ui.horizontal(|ui| {
-                ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
-                fit_rail(ui, true, 420.0);
-                let r = ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(signed));
-                // Double tap puts a slider back to neutral.
-                if r.double_clicked() {
-                    *value = 0.0;
+/// Brightness, contrast and the other colour settings: all of them as
+/// sliders on computers; on phones one at a time, chosen from a row.
+fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
+    let mut all = [
+        ("Brightness", &mut a.brightness),
+        ("Contrast", &mut a.contrast),
+        ("Saturation", &mut a.saturation),
+        ("Warmth", &mut a.warmth),
+        ("Tint", &mut a.tint),
+        ("Highlights", &mut a.highlights),
+        ("Shadows", &mut a.shadows),
+    ];
+    if wide {
+        for (label, value) in all {
+            Slide::new(label, -1.0..=1.0, &signed).neutral(0.0).ui(ui, value);
+        }
+    } else {
+        *open = (*open).min(all.len() - 1);
+        chip_rows(ui, false, "adjust", |ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            for (i, (label, value)) in all.iter().enumerate() {
+                let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
+                let on = *open == i;
+                let c = rect.center_top() + vec2(0.0, 28.0);
+                let ink = if on { ACCENT } else { TEXT };
+                let p = ui.painter();
+                p.circle_filled(c, 22.0, if on { ACCENT.gamma_multiply(0.18) } else { RAISED });
+                // How far it is turned, around the circle.
+                let v = **value;
+                if v != 0.0 {
+                    let arc: Vec<egui::Pos2> = (0..=20).map(|k| -90f32 + 180.0 * v * k as f32 / 20.0).map(|a| c + Vec2::angled(a.to_radians()) * 22.0).collect();
+                    p.add(egui::Shape::line(arc, Stroke::new(2.5, ACCENT)));
+                    p.text(c, egui::Align2::CENTER_CENTER, signed(v as f64), strong(13.0), ink);
+                } else {
+                    adjust_icon(p, c, i, ink);
                 }
-            });
+                p.text(rect.center_bottom() - vec2(0.0, 4.0), egui::Align2::CENTER_BOTTOM, *label, egui::FontId::proportional(11.5), ink);
+                if resp.clicked() {
+                    *open = i;
+                    resp.scroll_to_me(None);
+                }
+            }
+        });
+        let (label, value) = &mut all[*open];
+        Slide::new(label, -1.0..=1.0, &signed).neutral(0.0).ui(ui, *value);
+    }
+}
+
+/// Small drawings for the colour settings, in their order.
+fn adjust_icon(p: &egui::Painter, c: egui::Pos2, which: usize, color: Color32) {
+    let s = Stroke::new(1.8, color);
+    let half = |right: bool| {
+        let pts: Vec<egui::Pos2> = (0..=12).map(|k| (-90.0 + k as f32 * 15.0f32).to_radians()).map(|a| c + vec2(a.cos() * if right { 8.0 } else { -8.0 }, a.sin() * 8.0)).collect();
+        p.add(egui::Shape::convex_polygon(pts, color, Stroke::NONE));
+    };
+    match which {
+        0 => {
+            p.circle_stroke(c, 4.5, s);
+            for k in 0..8 {
+                let d = Vec2::angled(k as f32 * std::f32::consts::FRAC_PI_4);
+                p.line_segment([c + d * 7.5, c + d * 10.0], s);
+            }
         }
-    });
-    ui.horizontal_wrapped(|ui| {
-        if ui.add_enabled(!a.is_identity(), |ui: &mut Ui| chip(ui, false, "Reset all")).clicked() {
-            *a = Adjust::default();
+        1 => {
+            p.circle_stroke(c, 8.0, s);
+            half(true);
         }
-    });
+        2 | 3 => {
+            // A drop of paint; a thermometer.
+            if which == 2 {
+                p.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -10.0), c + vec2(6.0, 0.5), c + vec2(-6.0, 0.5)], color, Stroke::NONE));
+                p.circle_filled(c + vec2(0.0, 3.0), 6.5, color);
+            } else {
+                p.line_segment([c + vec2(0.0, -9.0), c + vec2(0.0, 5.0)], Stroke::new(4.0, color));
+                p.circle_filled(c + vec2(0.0, 6.0), 4.5, color);
+                for y in [-8.0, -4.0, 0.0] {
+                    p.line_segment([c + vec2(4.5, y), c + vec2(8.0, y)], s);
+                }
+            }
+        }
+        4 => {
+            p.circle_stroke(c + vec2(-3.5, 0.0), 6.0, s);
+            p.circle_stroke(c + vec2(3.5, 0.0), 6.0, s);
+        }
+        _ => {
+            // Light parts, dark parts.
+            p.circle_stroke(c, 8.0, s);
+            half(which == 6);
+            for y in [-4.0, 0.0, 4.0] {
+                let x = if which == 5 { 1.0 } else { -1.0 };
+                p.line_segment([c + vec2(2.0 * x, y), c + vec2(6.0 * x, y)], Stroke::new(1.2, color));
+            }
+        }
+    }
 }
 
 /// Draws a shape kind as a small filled icon.
@@ -304,20 +390,6 @@ fn mask_icon(p: &egui::Painter, rect: egui::Rect, shape: Option<MaskShape>, colo
     }
 }
 
-/// A square button with a drawn picture and a caption under it.
-fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnce(&egui::Painter, egui::Rect, Color32)) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(64.0, 62.0), Sense::click());
-    let fill = if selected { ACCENT.gamma_multiply(0.22) } else if resp.hovered() { RAISED.gamma_multiply(1.3) } else { RAISED };
-    ui.painter().rect_filled(rect, 10, fill);
-    if selected {
-        ui.painter().rect_stroke(rect, 10, Stroke::new(1.5, ACCENT), egui::StrokeKind::Inside);
-    }
-    let icon = egui::Rect::from_min_size(rect.min + Vec2::new(12.0, 6.0), Vec2::new(40.0, 34.0));
-    draw(ui.painter(), icon, if selected { ACCENT } else { TEXT });
-    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, egui::FontId::proportional(11.0), TEXT);
-    resp
-}
-
 /// Source time of `clip` at timeline time `t`, given where it starts.
 fn source_at(clip: &Clip, start: f64, t: f64) -> f64 {
     (clip.start + (t - start) * clip.speed).clamp(clip.start, (clip.end - 0.05).max(clip.start))
@@ -325,7 +397,7 @@ fn source_at(clip: &Clip, start: f64, t: f64) -> f64 {
 
 impl Editor {
     /// Timeline start of the selected clip (main track or layer).
-    fn clip_start(&self, id: u64) -> f64 {
+    pub(super) fn clip_start(&self, id: u64) -> f64 {
         match self.project.clip_index(id) {
             Some(i) => self.project.layout()[i].start,
             None => self.project.overlay(id).map_or(0.0, |o| o.start),
@@ -333,14 +405,14 @@ impl Editor {
     }
 
     pub(crate) fn sheet_ui(&mut self, ui: &mut Ui) {
-        ui.spacing_mut().slider_width = (ui.available_width() - 170.0).clamp(110.0, 420.0);
-        let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
         let wide = self.wide;
-        let (out_w, out_h) = self.project.settings.size();
         match (self.sheet, self.selection) {
             (Sheet::Settings, _) => self.settings_ui(ui),
+            (Sheet::Stickers, _) => self.stickers_ui(ui),
             (Sheet::AddShape, _) => {
-                ui.colored_label(DIM, "Boxes, circles and arrows to point things out, or banners behind text");
+                if wide {
+                    ui.colored_label(DIM, "Boxes, circles and arrows to point things out, or banners behind text");
+                }
                 ui.horizontal_wrapped(|ui| {
                     for kind in ShapeKind::ALL {
                         if picture_button(ui, false, kind.label(), |p, r, c| paint_shape_icon(p, r, kind, c)).clicked() {
@@ -349,84 +421,45 @@ impl Editor {
                     }
                 });
             }
-            (Sheet::Transform, Selection::Clip(id) | Selection::Overlay(id)) => {
-                let Some(c) = self.project.any_clip_mut(id) else { return };
-                let (out_w, out_h) = (out_w as f32, out_h as f32);
-                ui.horizontal(|ui| {
-                    // Tap a target to snap the picture to that corner, edge or
-                    // the centre, keeping a small margin.
-                    if let Some((col, row)) = widgets::align_pad(ui) {
-                        let centred = Clip { xform: Transform { x: 0.0, y: 0.0, ..c.xform }, ..c.clone() };
-                        let q = clip_quad(&centred, out_w, out_h);
-                        let half = |k: usize, span: f32| {
-                            let (lo, hi) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
-                            (hi - lo) / span / 2.0
-                        };
-                        let place = |side: i8, half: f32| (side as f32 * (0.5 - ALIGN_MARGIN - half)).clamp(-0.5, 0.5) * (half < 0.5 - ALIGN_MARGIN) as i32 as f32;
-                        c.xform.x = place(col, half(0, out_w));
-                        c.xform.y = place(row, half(1, out_h));
-                    }
-                    ui.vertical(|ui| {
-                        for (label, value, span) in [("X", &mut c.xform.x, out_w), ("Y", &mut c.xform.y, out_h)] {
-                            ui.horizontal(|ui| {
-                                ui.add_sized([22.0, 20.0], egui::Label::new(egui::RichText::new(label).color(DIM)));
-                                // Shown as the centre's position in output pixels.
-                                let pixels = move |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}", (0.5 + v) * span as f64);
-                                fit_rail(ui, true, 330.0);
-                                ui.add(egui::Slider::new(value, -1.0..=1.0).custom_formatter(pixels));
-                            });
-                        }
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Size").color(DIM)));
-                    fit_rail(ui, true, 420.0);
-                    ui.add(egui::Slider::new(&mut c.xform.scale, 0.1..=5.0).logarithmic(true).custom_formatter(percent));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_sized([58.0, 20.0], egui::Label::new(egui::RichText::new("Rotate").color(DIM)));
-                    fit_rail(ui, true, 420.0);
-                    ui.add(egui::Slider::new(&mut c.xform.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
-                });
-                ui.horizontal_wrapped(|ui| {
-                    if chip(ui, c.xform.mirror, "Mirror").clicked() {
-                        c.xform.mirror = !c.xform.mirror;
-                    }
-                    if chip(ui, false, "Rotate 90°").clicked() {
-                        c.xform.rotation = ((c.xform.rotation / 90.0).round() * 90.0 + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
-                    }
-                    if chip(ui, false, "Centre").clicked() {
-                        (c.xform.x, c.xform.y) = (0.0, 0.0);
-                    }
-                    if chip(ui, false, "Reset").clicked() {
-                        c.xform = Transform::default();
-                    }
-                });
-            }
+            (Sheet::Transform, Selection::Clip(id) | Selection::Overlay(id)) => self.transform_ui(ui, id),
+            (Sheet::Crop, Selection::Clip(id) | Selection::Overlay(id)) => self.crop_ui(ui, id),
+            (Sheet::Animate, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.animate_ui(ui),
             (Sheet::Adjust, Selection::Clip(id) | Selection::Overlay(id)) => {
+                let open = &mut self.adjust_open;
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                adjust_ui(ui, &mut c.adjust, wide);
+                adjust_ui(ui, &mut c.adjust, wide, open);
                 let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
-                self.save_look_ui(ui, look);
+                self.look_actions(ui, look, true);
             }
             (Sheet::Adjust, Selection::Filter(id)) => {
+                let open = &mut self.adjust_open;
                 let Some(f) = self.project.filter_item_mut(id) else { return };
-                ui.colored_label(DIM, "Changes the colours of everything under this filter");
-                adjust_ui(ui, &mut f.adjust, wide);
+                if wide {
+                    ui.colored_label(DIM, "Changes the colours of everything under this filter");
+                }
+                adjust_ui(ui, &mut f.adjust, wide, open);
                 let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
-                self.save_look_ui(ui, look);
+                self.look_actions(ui, look, false);
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => self.filter_ui(ui, id),
             (Sheet::Filter, Selection::Filter(id)) => self.filter_item_ui(ui, id),
             (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => {
-                let mut speed = self.project.any_clip(id).map_or(1.0, |c| c.speed);
-                if speed_ui(ui, &mut speed) {
+                let Some(c) = self.project.any_clip(id) else { return };
+                let (mut speed, source) = (c.speed, c.end - c.start);
+                if speed_ui(ui, &mut speed, source) {
+                    // The playhead stays on the same picture.
+                    let (start, before) = (self.clip_start(id), c.speed);
                     self.project.set_speed(id, speed);
+                    let after = self.project.any_clip(id).map_or(before, |c| c.speed);
+                    if self.time > start && self.time < start + source / before {
+                        self.time = self.clip_start(id) + (self.time - start) * before / after;
+                    }
                 }
             }
             (Sheet::Speed, Selection::Audio(id)) => {
-                let mut speed = self.project.audio.iter().find(|a| a.id == id).map_or(1.0, |a| a.speed);
-                if speed_ui(ui, &mut speed) {
+                let Some(a) = self.project.audio.iter().find(|a| a.id == id) else { return };
+                let (mut speed, source) = (a.speed, a.src_out - a.src_in);
+                if speed_ui(ui, &mut speed, source) {
                     self.project.set_audio_speed(id, speed);
                 }
                 ui.colored_label(DIM, "Faster sounds higher, slower sounds deeper");
@@ -447,117 +480,51 @@ impl Editor {
             }
             (Sheet::Fit, Selection::Clip(id)) => {
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                ui.horizontal_wrapped(|ui| {
-                    for f in Fit::ALL {
-                        if chip(ui, c.fit == f, f.label()).clicked() {
+                let mut all = None;
+                ui.horizontal(|ui| {
+                    for (f, name) in [(Fit::Fit, "Whole"), (Fit::Fill, "Fill"), (Fit::Blur, "Blur")] {
+                        if picture_button(ui, c.fit == f, name, |p, r, ink| fit_icon(p, r, f, ink)).clicked() {
                             c.fit = f;
                         }
                     }
                 });
                 ui.colored_label(DIM, match c.fit {
-                    Fit::Fit => "Whole picture, black bars",
-                    Fit::Fill => "Fills the frame, edges cropped",
-                    Fit::Blur => "Whole picture over a blurred background",
+                    Fit::Fit => "The whole picture, with black around it",
+                    Fit::Fill => "Fills the frame; the edges are cut off",
+                    Fit::Blur => "The whole picture over a blurred copy of itself",
                 });
-            }
-            (Sheet::Transition, Selection::Clip(id)) => {
-                let p = &mut self.project;
-                let index = p.clip_index(id).unwrap_or(0);
-                let overlap = p.layout().get(index).map_or(0.0, |s| s.overlap);
-                let mut apply_all = None;
-                if let Some(c) = p.any_clip_mut(id) {
-                    ui.colored_label(DIM, format!("From clip {} into clip {}", index, index + 1));
-                    chip_rows(ui, wide, "transitions", |ui| {
-                        for k in TransitionKind::ALL {
-                            if chip(ui, c.transition.kind == k, k.label()).clicked() {
-                                c.transition.kind = k;
-                            }
-                        }
-                    });
-                    ui.horizontal_wrapped(|ui| {
-                        fit_rail(ui, true, 220.0);
-                        ui.add_enabled(c.transition.kind != TransitionKind::None, egui::Slider::new(&mut c.transition.duration, 0.1..=2.0).fixed_decimals(1).suffix(" s"));
-                        if chip(ui, false, "Apply to all").clicked() {
-                            apply_all = Some(c.transition);
-                        }
-                    });
-                    // Both clips must stay at least twice as long as the overlap.
-                    if c.transition.kind != TransitionKind::None && overlap + 0.05 < c.transition.duration {
-                        ui.colored_label(DIM, format!("Shortened to {overlap:.1} s to fit these clips"));
-                    }
+                if chip(ui, false, "Use for all clips").clicked() {
+                    all = Some(c.fit);
                 }
-                if let Some(t) = apply_all {
-                    for clip in p.clips.iter_mut().skip(1) {
-                        clip.transition = t;
-                    }
+                if let Some(fit) = all {
+                    self.project.clips.iter_mut().for_each(|c| c.fit = fit);
+                    let ctx = ui.ctx().clone();
+                    self.say(&ctx, "Every clip fills the frame the same way now");
                 }
             }
-            (Sheet::Text, Selection::Text(id)) => {
-                let compositor = &self.compositor;
-                let Some(t) = self.project.text_mut(id) else { return };
-                ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY).hint_text("Type here"));
-                chip_rows(ui, wide, "text-styles", |ui| {
-                    for style in TextStyle::ALL {
-                        if chip(ui, false, style.label()).clicked() {
-                            style.apply(t);
-                        }
-                    }
-                });
-                ui.horizontal(|ui| {
-                    if let Some((col, row)) = widgets::align_pad(ui) {
-                        let b = compositor.text_bounds(t, out_w, out_h);
-                        let (hw, hh) = ((b[2] - b[0]) / out_w as f32 / 2.0, (b[3] - b[1]) / out_h as f32 / 2.0);
-                        let place = |side: i8, half: f32| 0.5 + side as f32 * (0.5 - ALIGN_MARGIN - half).max(0.0);
-                        t.x = place(col, hw);
-                        t.y = place(row, hh);
-                    }
-                    ui.vertical(|ui| {
-                        ui.colored_label(DIM, "Position");
-                        ui.label(egui::RichText::new(format!("X {:.0}\nY {:.0}", t.x * out_w as f32, t.y * out_h as f32)).monospace());
-                    });
-                });
-                ui.horizontal(|ui| {
-                    ui.colored_label(DIM, "Size");
-                    fit_rail(ui, false, 420.0);
-                    ui.add(egui::Slider::new(&mut t.size, 0.02..=0.25).show_value(false));
-                });
-                if let Some(color) = swatches(ui, t.color) {
-                    t.color = color;
-                }
-                if chip(ui, t.background, "Background box").clicked() {
-                    t.background = !t.background;
-                }
-            }
+            (Sheet::Transition, Selection::Clip(id)) => self.transition_ui(ui, id),
+            (Sheet::Text, Selection::Text(id)) => self.text_ui(ui, id),
             (Sheet::Shape, Selection::Shape(id)) => self.shape_ui(ui, id),
             (Sheet::Fade, Selection::Audio(id)) => {
                 let Some(a) = self.project.audio_mut(id) else { return };
-                ui.horizontal(|ui| {
-                    ui.colored_label(DIM, "In  ");
-                    fit_rail(ui, true, 420.0);
-                    ui.add(egui::Slider::new(&mut a.fade_in, 0.0..=5.0).fixed_decimals(1).suffix(" s"));
-                });
-                ui.horizontal(|ui| {
-                    ui.colored_label(DIM, "Out");
-                    fit_rail(ui, true, 420.0);
-                    ui.add(egui::Slider::new(&mut a.fade_out, 0.0..=5.0).fixed_decimals(1).suffix(" s"));
-                });
+                Slide::new("Fade in", 0.0..=5.0, &seconds).ui(ui, &mut a.fade_in);
+                Slide::new("Fade out", 0.0..=5.0, &seconds).ui(ui, &mut a.fade_out);
             }
             (Sheet::Opacity, Selection::Clip(id) | Selection::Overlay(id)) => {
                 if let Some(c) = self.project.any_clip_mut(id) {
-                    fit_rail(ui, true, 420.0);
-                    ui.add(egui::Slider::new(&mut c.opacity, 0.0..=1.0).custom_formatter(percent));
+                    Slide::new("Opacity", 0.0..=1.0, &pct).neutral(1.0).ui(ui, &mut c.opacity);
                 }
             }
             (Sheet::Cutout, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let picking = &mut self.picking_key;
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                ui.colored_label(DIM, "Makes one colour see-through (green screen, plain backgrounds)");
+                ui.colored_label(DIM, "Makes one colour see-through: a green screen, or any plain background");
                 let tolerance = c.key.map_or(0.2, |k| k.tolerance);
                 chip_rows(ui, wide, "keys", |ui| {
                     if chip(ui, c.key.is_none(), "Off").clicked() {
                         c.key = None;
                     }
-                    if chip(ui, *picking, "Pick colour").clicked() {
+                    if chip(ui, *picking, "Pick from the picture").clicked() {
                         *picking = !*picking;
                     }
                     for (name, color) in [("Green", [0, 200, 0]), ("Blue", [0, 60, 220]), ("White", [255, 255, 255]), ("Black", [0, 0, 0])] {
@@ -572,9 +539,7 @@ impl Editor {
                         let col = Color32::from_rgb(key.color[0], key.color[1], key.color[2]);
                         ui.painter().circle_filled(swatch.center(), 11.0, col);
                         ui.painter().circle_stroke(swatch.center(), 12.0, Stroke::new(1.0, DIM));
-                        ui.colored_label(DIM, "Strength");
-                        fit_rail(ui, false, 420.0);
-                        ui.add(egui::Slider::new(&mut key.tolerance, 0.02..=0.7).show_value(false));
+                        Slide::new("Strength", 0.02..=0.7, &pct).ui(ui, &mut key.tolerance);
                     });
                 }
             }
@@ -586,8 +551,78 @@ impl Editor {
         }
     }
 
-    /// The project's shape, quality and frame rate.
+    fn transform_ui(&mut self, ui: &mut Ui, id: u64) {
+        let (out_w, out_h) = self.project.settings.size();
+        let (out_w, out_h) = (out_w as f32, out_h as f32);
+        let Some(c) = self.project.any_clip_mut(id) else { return };
+        ui.horizontal(|ui| {
+            // Tap a target to snap the picture to that corner, edge or the
+            // centre, keeping a small margin.
+            if let Some((col, row)) = widgets::align_pad(ui) {
+                let centred = Clip { xform: Transform { x: 0.0, y: 0.0, ..c.xform }, ..c.clone() };
+                let q = clip_quad(&centred, out_w, out_h);
+                let half = |k: usize, span: f32| {
+                    let (lo, hi) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
+                    (hi - lo) / span / 2.0
+                };
+                c.xform.x = place_at(col, half(0, out_w)) - 0.5;
+                c.xform.y = place_at(row, half(1, out_h)) - 0.5;
+            }
+            ui.vertical(|ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    if chip(ui, false, "Turn 90°").clicked() {
+                        c.xform.rotation = ((c.xform.rotation / 90.0).round() * 90.0 + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
+                    }
+                    if chip(ui, c.xform.mirror, "Mirror").clicked() {
+                        c.xform.mirror = !c.xform.mirror;
+                    }
+                    if chip(ui, false, "Fill").on_hover_text("Just big enough to cover the frame").clicked() {
+                        let scale = editor_core::compose::cover_scale(c, out_w, out_h);
+                        c.xform = Transform { x: 0.0, y: 0.0, scale, ..c.xform };
+                    }
+                    if ui.add_enabled(!c.xform.is_identity(), |ui: &mut Ui| chip(ui, false, "Reset")).clicked() {
+                        c.xform = Transform::default();
+                    }
+                });
+            });
+        });
+        Slide::new("Size", 0.1..=5.0, &pct).log().neutral(1.0).ui(ui, &mut c.xform.scale);
+        Slide::new("Rotate", -180.0..=180.0, &degrees).neutral(0.0).ui(ui, &mut c.xform.rotation);
+        if !self.wide {
+            // Fingers move it on the picture.
+            return;
+        }
+        // Shown as the centre's position in output pixels.
+        let (at_x, at_y) = (|v: f64| format!("{:.0}", (0.5 + v) * out_w as f64), |v: f64| format!("{:.0}", (0.5 + v) * out_h as f64));
+        Slide::new("Across", -1.0..=1.0, &at_x).neutral(0.0).ui(ui, &mut c.xform.x);
+        Slide::new("Down", -1.0..=1.0, &at_y).neutral(0.0).ui(ui, &mut c.xform.y);
+    }
+
+    /// Shapes for the crop; its edges are dragged on the picture itself.
+    fn crop_ui(&mut self, ui: &mut Ui, id: u64) {
+        let wide = self.wide;
+        let frame = self.project.settings.aspect();
+        let Some(c) = self.project.any_clip_mut(id) else { return };
+        let now = c.crop.unwrap_or(Crop::FULL);
+        let (w, h) = (c.src_width, c.src_height);
+        let shape = now.w * w as f32 / (now.h * h.max(1) as f32);
+        chip_rows(ui, wide, "crops", |ui| {
+            if chip(ui, now.is_full(), "Whole").clicked() {
+                c.crop = None;
+            }
+            for (name, aspect) in [("Same as video", frame), ("1:1", 1.0), ("9:16", 9.0 / 16.0), ("4:5", 0.8), ("3:4", 0.75), ("4:3", 4.0 / 3.0), ("16:9", 16.0 / 9.0)] {
+                if chip(ui, !now.is_full() && (shape / aspect - 1.0).abs() < 0.01, name).clicked() {
+                    c.crop = Some(now.shaped(w, h, aspect)).filter(|k| !k.is_full());
+                }
+            }
+        });
+        ui.colored_label(DIM, "Drag the edges on the picture, or drag inside to move the part that stays");
+    }
+
+    /// The project's shape, quality and frame rate, and how editing behaves.
     pub(crate) fn settings_ui(&mut self, ui: &mut Ui) {
+        let wide = self.wide;
         let p = &mut self.project;
         // Each setting's name on its own line, so nothing breaks oddly in a
         // narrow panel.
@@ -595,15 +630,29 @@ impl Editor {
             ui.add_space(2.0);
             ui.label(egui::RichText::new(text).size(12.5).color(DIM));
         };
-        heading(ui, "Shape".into());
-        ui.horizontal_wrapped(|ui| {
+        if wide {
+            heading(ui, "Shape".into());
+        }
+        chip_rows(ui, wide, "shapes-of-video", |ui| {
+            ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             for o in Orientation::ALL {
-                if chip(ui, p.settings.orientation == o, o.label()).clicked() {
+                if format_tile(ui, p.settings.orientation == o, o).clicked() {
                     p.settings.orientation = o;
                 }
             }
         });
         let (w, h) = p.settings.size();
+        if !wide {
+            // The size and frame rate are chosen when exporting.
+            let mut snap = self.prefs.snap;
+            switch(ui, "Snapping", "Things lock onto the playhead and each other", &mut snap);
+            switch(ui, "Grid", "Lines over the picture for lining things up", &mut self.grid);
+            if snap != self.prefs.snap {
+                self.prefs.snap = snap;
+                self.save_prefs();
+            }
+            return;
+        }
         heading(ui, format!("Quality · {w} × {h} pixels"));
         ui.horizontal_wrapped(|ui| {
             for r in Resolution::ALL {
@@ -623,7 +672,6 @@ impl Editor {
     }
 
     fn clip_volume_ui(&mut self, ui: &mut Ui, id: u64) {
-        let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
         let start = self.clip_start(id);
         let t = self.time;
         let Some(c) = self.project.any_clip(id) else { return };
@@ -638,47 +686,55 @@ impl Editor {
         let (path, range, playhead) = (c.path.clone(), (c.start, c.end), source_at(c, start, t));
         let peaks = self.waveforms.get(&path);
         let mut extract = false;
+        let mut all = None;
         let curve_drag = &mut self.curve_drag;
         let Some(c) = self.project.any_clip_mut(id) else { return };
-        ui.horizontal_wrapped(|ui| {
-            fit_rail(ui, true, 220.0);
-            ui.add(egui::Slider::new(&mut c.volume, 0.0..=2.0).custom_formatter(percent));
+        Slide::new("Volume", 0.0..=2.0, &pct).neutral(1.0).ui(ui, &mut c.volume);
+        chip_rows(ui, self.wide, "volume-actions", |ui| {
             if chip(ui, c.volume == 0.0, "Mute").clicked() {
                 c.volume = if c.volume == 0.0 { 1.0 } else { 0.0 };
             }
+            if chip(ui, false, "Use for all clips").on_hover_text("Give every clip this volume").clicked() {
+                all = Some(c.volume);
+            }
             extract = chip(ui, false, "Extract audio").on_hover_text("Move the sound to the audio track").clicked();
         });
-        curve_ui(ui, &mut c.sound, range, peaks.as_deref(), c.volume, Some(playhead), curve_drag);
+        curve_ui(ui, self.wide, &mut c.sound, range, peaks.as_deref(), c.volume, Some(playhead), curve_drag);
+        let ctx = ui.ctx().clone();
+        if let Some(v) = all {
+            self.project.clips.iter_mut().for_each(|c| c.volume = v);
+            self.say(&ctx, if v == 0.0 { "Every clip is muted now".to_owned() } else { format!("Every clip is at {:.0}% now", v * 100.0) });
+        }
         if extract {
-            let ctx = ui.ctx().clone();
             self.extract_audio(&ctx);
         }
     }
 
     fn audio_volume_ui(&mut self, ui: &mut Ui, id: u64) {
-        let percent = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
         let t = self.time;
         let Some(a) = self.project.audio.iter().find(|a| a.id == id) else { return };
         let (path, range, playhead) = (a.path.clone(), (a.src_in, a.src_out), a.source_time(t).clamp(a.src_in, a.src_out));
         let peaks = self.waveforms.get(&path);
         let curve_drag = &mut self.curve_drag;
         let Some(a) = self.project.audio_mut(id) else { return };
-        ui.horizontal_wrapped(|ui| {
-            fit_rail(ui, true, 220.0);
-            ui.add(egui::Slider::new(&mut a.volume, 0.0..=2.0).custom_formatter(percent));
+        Slide::new("Volume", 0.0..=2.0, &pct).neutral(1.0).ui(ui, &mut a.volume);
+        chip_rows(ui, self.wide, "volume-actions", |ui| {
             if chip(ui, a.volume == 0.0, "Mute").clicked() {
                 a.volume = if a.volume == 0.0 { 1.0 } else { 0.0 };
+            }
+            if chip(ui, false, "Background").on_hover_text("Quiet, for under a voice").clicked() {
+                a.volume = 0.25;
             }
             // As loud as it can be without clipping (its loudest moment at
             // about 90%).
             let peak = peaks.as_ref().map(|p| p.max(range.0, range.1)).filter(|p| *p > 0.01);
-            if ui.add_enabled(peak.is_some(), |ui: &mut Ui| chip(ui, false, "Normalize")).on_hover_text("Make it as loud as it can be without distortion").clicked() {
+            if ui.add_enabled(peak.is_some(), |ui: &mut Ui| chip(ui, false, "As loud as possible")).on_hover_text("Without distortion").clicked() {
                 if let Some(peak) = peak {
                     a.volume = (0.9 / peak).clamp(0.0, 2.0);
                 }
             }
         });
-        curve_ui(ui, &mut a.sound, range, peaks.as_deref(), a.volume, Some(playhead), curve_drag);
+        curve_ui(ui, self.wide, &mut a.sound, range, peaks.as_deref(), a.volume, Some(playhead), curve_drag);
     }
 
     fn filter_ui(&mut self, ui: &mut Ui, id: u64) {
@@ -688,35 +744,17 @@ impl Editor {
         let source = (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, start, t) });
         let (current, strength, adjust) = (c.filter, c.filter_strength, c.adjust);
         let choice = self.filter_grid(ui, Some(source), current, strength, adjust);
-        let mut all = false;
-        if let Some(c) = self.project.any_clip_mut(id) {
-            if let Some((f, s, a)) = choice {
-                c.filter = f;
-                c.filter_strength = s;
-                if let Some(a) = a {
-                    c.adjust = a;
-                }
-            }
-            if c.filter != Filter::None {
-                strength_ui(ui, &mut c.filter_strength);
-            }
-            ui.horizontal_wrapped(|ui| {
-                all = chip(ui, false, "Apply to all clips").on_hover_text("Give every clip this filter and these adjustments").clicked();
-            });
-        }
-        if all {
-            if let Some(c) = self.project.any_clip(id).cloned() {
-                for other in self.project.clips.iter_mut().chain(self.project.overlays.iter_mut().map(|o| &mut o.clip)) {
-                    (other.filter, other.filter_strength, other.adjust) = (c.filter, c.filter_strength, c.adjust);
-                }
-                let ctx = ui.ctx().clone();
-                self.say(&ctx, "Every clip has this look now");
+        let Some(c) = self.project.any_clip_mut(id) else { return };
+        if let Some((f, s, a)) = choice {
+            c.filter = f;
+            c.filter_strength = s;
+            if let Some(a) = a {
+                c.adjust = a;
             }
         }
-        if let Some(c) = self.project.any_clip(id) {
-            let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
-            self.save_look_ui(ui, look);
-        }
+        ui.add_enabled_ui(c.filter != Filter::None, |ui| strength_ui(ui, &mut c.filter_strength));
+        let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
+        self.look_actions(ui, look, true);
     }
 
     /// The settings of a filter on its own row of the timeline: which
@@ -731,7 +769,9 @@ impl Editor {
         });
         let Some(f) = self.project.filter_item(id) else { return };
         let (current, strength, adjust) = (f.filter, f.strength, f.adjust);
-        ui.colored_label(DIM, "Colours everything under it on the timeline; drag its ends there to change when");
+        if self.wide {
+            ui.colored_label(DIM, "Colours everything under it on the timeline; drag its ends there to change when");
+        }
         let choice = self.filter_grid(ui, source, current, strength, adjust);
         let Some(f) = self.project.filter_item_mut(id) else { return };
         if let Some((filter, s, a)) = choice {
@@ -742,13 +782,9 @@ impl Editor {
             }
         }
         strength_ui(ui, &mut f.strength);
-        ui.horizontal(|ui| {
-            ui.add_sized([78.0, 20.0], egui::Label::new(egui::RichText::new("Length").color(DIM)));
-            fit_rail(ui, true, 420.0);
-            ui.add(egui::Slider::new(&mut f.duration, MIN_CLIP..=60.0).logarithmic(true).fixed_decimals(1).suffix(" s"));
-        });
+        Slide::new("Length", MIN_CLIP..=60.0, &seconds).log().ui(ui, &mut f.duration);
         let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
-        self.save_look_ui(ui, look);
+        self.look_actions(ui, look, false);
     }
 
     /// The filter tiles, in groups, then the saved looks. Previews are made
@@ -775,20 +811,20 @@ impl Editor {
         }
         let mut choice: Option<(Filter, f32, Option<Adjust>)> = None;
         let mut remove = None;
-        let tile = Vec2::new(64.0, 64.0);
+        let tile = if self.wide { Vec2::new(64.0, 64.0) } else { Vec2::new(70.0, 70.0) };
         let wide = self.wide;
         let sense = if drag { Sense::click_and_drag() } else { Sense::click() };
         let show = |ui: &mut Ui, swatch: &Swatch, selected: bool, label: &str| -> egui::Response {
             let (rect, resp) = ui.allocate_exact_size(Vec2::new(tile.x, tile.y + 16.0), sense);
             let pic = egui::Rect::from_min_size(rect.min, tile);
-            ui.painter().rect_filled(pic, 8, RAISED);
+            ui.painter().rect_filled(pic, 10, RAISED);
             if let Some(tex) = self.previews.tile(swatch) {
-                widgets::rounded_image(ui.painter(), tex, pic, 8);
+                widgets::rounded_image(ui.painter(), tex, pic, 10);
             }
             if selected {
-                ui.painter().rect_stroke(pic, 8, Stroke::new(2.5, ACCENT), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(pic, 10, Stroke::new(2.5, ACCENT), egui::StrokeKind::Inside);
             } else if resp.hovered() {
-                ui.painter().rect_stroke(pic, 8, Stroke::new(1.5, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
+                ui.painter().rect_stroke(pic, 10, Stroke::new(1.5, Color32::from_white_alpha(160)), egui::StrokeKind::Inside);
             }
             let color = if selected { ACCENT } else { TEXT };
             let font = egui::FontId::proportional(11.0);
@@ -797,8 +833,50 @@ impl Editor {
             clip.galley(egui::pos2(rect.center().x - galley.size().x.min(tile.x) / 2.0, pic.bottom() + 2.0), galley, color);
             resp
         };
-        let height = if wide { f32::INFINITY } else { 200.0 };
-        egui::ScrollArea::vertical().max_height(height).id_salt("filters").show(ui, |ui| {
+        if !wide {
+            // One row to swipe, a tab for every group.
+            let mut names: Vec<&str> = vec!["All"];
+            names.extend(FilterGroup::ALL.iter().map(|g| g.label()));
+            if !self.looks.items.is_empty() {
+                names.push("My looks");
+            }
+            self.filter_tab = self.filter_tab.min(names.len() - 1);
+            if let Some(i) = widgets::tabs(ui, "filters", &names, self.filter_tab) {
+                self.filter_tab = i;
+            }
+            let tab = self.filter_tab;
+            let mine = tab == FilterGroup::ALL.len() + 1;
+            chip_rows(ui, false, "filter-row", |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                if tab == 0 || mine {
+                    for (i, look) in self.looks.items.iter().enumerate().filter(|_| mine) {
+                        let selected = current == look.filter && (strength - look.strength).abs() < 1e-3 && adjust == look.adjust;
+                        let resp = show(ui, &Swatch::Saved(look.clone()), selected, &look.name);
+                        if resp.clicked() {
+                            choice = Some((look.filter, look.strength, Some(look.adjust)));
+                        }
+                        resp.context_menu(|ui| {
+                            if ui.button("Delete this look").clicked() {
+                                remove = Some(i);
+                                ui.close();
+                            }
+                        });
+                    }
+                }
+                if !mine {
+                    for f in Filter::ALL.into_iter().filter(|f| tab == 0 || *f == Filter::None || f.group() == FilterGroup::ALL[tab - 1]) {
+                        if show(ui, &Swatch::Filter(f), current == f, f.label()).clicked() {
+                            choice = Some((f, if f == current { strength } else { 1.0 }, None));
+                        }
+                    }
+                }
+            });
+            if let Some(i) = remove {
+                self.looks.remove(i);
+            }
+            return choice;
+        }
+        egui::ScrollArea::vertical().max_height(f32::INFINITY).id_salt("filters").show(ui, |ui| {
             for group in FilterGroup::ALL {
                 ui.label(egui::RichText::new(group.label()).size(12.5).color(DIM));
                 ui.horizontal_wrapped(|ui| {
@@ -850,47 +928,67 @@ impl Editor {
         choice
     }
 
-    /// "Save look": keeps a filter and adjustments to use again.
-    fn save_look_ui(&mut self, ui: &mut Ui, look: SavedLook) {
+    /// What can be done with a filter and adjustments: put them back, give
+    /// them to every clip, keep them to use again.
+    fn look_actions(&mut self, ui: &mut Ui, look: SavedLook, clip: bool) {
+        let ctx = ui.ctx().clone();
         let plain = look.filter == Filter::None && look.adjust.is_identity();
-        match &mut self.naming_look {
-            None => {
-                ui.horizontal_wrapped(|ui| {
-                    let resp = ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Save look"));
-                    if resp.on_hover_text("Keep this filter and these adjustments to use on other clips and projects").clicked() {
-                        self.naming_look = Some(self.looks.next_name());
-                    }
-                });
+        if let Some(name) = &mut self.naming_look {
+            let mut done = None;
+            ui.horizontal(|ui| {
+                let room = ui.available_width() - 178.0;
+                ui.allocate_ui(vec2(room.max(80.0), 44.0), |ui| widgets::text_input(ui, "look-name", name, "Name", false, false));
+                if widgets::primary_button(ui, "Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+            match done {
+                Some(true) => {
+                    let name = name.trim().to_owned();
+                    let name = if name.is_empty() { self.looks.next_name() } else { name };
+                    self.looks.add(SavedLook { name: name.clone(), ..look });
+                    self.naming_look = None;
+                    self.say(&ctx, format!("Saved \"{name}\" · it is in Filters, under My looks"));
+                }
+                Some(false) => self.naming_look = None,
+                None => {}
             }
-            Some(name) => {
-                let mut done = None;
-                ui.horizontal_wrapped(|ui| {
-                    let edit = ui.add(egui::TextEdit::singleline(name).desired_width(150.0).hint_text("Name"));
-                    if !edit.has_focus() && !edit.lost_focus() {
-                        edit.request_focus();
+            return;
+        }
+        chip_rows(ui, self.wide, "look-actions", |ui| {
+            let reset = match self.sheet {
+                Sheet::Adjust => !look.adjust.is_identity(),
+                _ => false,
+            };
+            if self.sheet == Sheet::Adjust && ui.add_enabled(reset, |ui: &mut Ui| chip(ui, false, "Reset")).clicked() {
+                match self.selection {
+                    Selection::Clip(id) | Selection::Overlay(id) => {
+                        if let Some(c) = self.project.any_clip_mut(id) {
+                            c.adjust = Adjust::default();
+                        }
                     }
-                    let enter = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
-                    if widgets::primary_button(ui, "Save").clicked() || enter {
-                        done = Some(true);
+                    Selection::Filter(id) => {
+                        if let Some(f) = self.project.filter_item_mut(id) {
+                            f.adjust = Adjust::default();
+                        }
                     }
-                    if ui.button("Cancel").clicked() {
-                        done = Some(false);
-                    }
-                });
-                match done {
-                    Some(true) => {
-                        let name = name.trim().to_owned();
-                        let name = if name.is_empty() { self.looks.next_name() } else { name };
-                        self.looks.add(SavedLook { name: name.clone(), ..look });
-                        self.naming_look = None;
-                        let ctx = ui.ctx().clone();
-                        self.say(&ctx, format!("Saved \"{name}\" · find it under Filters → My looks"));
-                    }
-                    Some(false) => self.naming_look = None,
-                    None => {}
+                    _ => {}
                 }
             }
-        }
+            if clip && chip(ui, false, "Use for all clips").on_hover_text("Give every clip this filter and these adjustments").clicked() {
+                for other in self.project.clips.iter_mut().chain(self.project.overlays.iter_mut().map(|o| &mut o.clip)) {
+                    (other.filter, other.filter_strength, other.adjust) = (look.filter, look.strength, look.adjust);
+                }
+                self.say(&ctx, "Every clip has this look now");
+            }
+            let resp = ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Save look"));
+            if resp.on_hover_text("Keep this filter and these adjustments to use on other clips and projects").clicked() {
+                self.naming_look = Some(self.looks.next_name());
+            }
+        });
     }
 
     fn shape_ui(&mut self, ui: &mut Ui, id: u64) {
@@ -907,37 +1005,31 @@ impl Editor {
                 }
             }
         });
-        if s.kind != ShapeKind::Line {
-            ui.horizontal_wrapped(|ui| {
-                if chip(ui, s.filled, "Fill").clicked() {
-                    s.filled = !s.filled;
-                }
-                if chip(ui, s.stroke > 0.0, "Outline").clicked() {
-                    s.stroke = if s.stroke > 0.0 { 0.0 } else { 0.012 };
-                }
-            });
+        let line = s.kind == ShapeKind::Line;
+        if !line {
+            switch(ui, "Filled", "", &mut s.filled);
             if s.filled {
-                ui.colored_label(DIM, "Fill colour");
-                if let Some(c) = swatches(ui, s.fill) {
+                if let Some(c) = color_row(ui, "shape-fill", s.fill) {
                     s.fill = c;
                 }
             }
+            let mut outline = s.stroke > 0.0;
+            if switch(ui, "Outline", "", &mut outline).changed() {
+                s.stroke = if outline { 0.012 } else { 0.0 };
+            }
         }
-        if s.stroke > 0.0 || s.kind == ShapeKind::Line {
-            ui.colored_label(DIM, if s.kind == ShapeKind::Line { "Line colour" } else { "Outline colour" });
-            if let Some(c) = swatches(ui, s.stroke_color) {
+        if s.stroke > 0.0 || line {
+            if let Some(c) = color_row(ui, "shape-line", s.stroke_color) {
                 s.stroke_color = c;
             }
-            let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.1}%", v * 100.0);
-            labelled(ui, "Thickness", egui::Slider::new(&mut s.stroke, 0.002..=0.06).custom_formatter(pct));
+            Slide::new("Thickness", 0.002..=0.06, &|v| format!("{:.1}%", v * 100.0)).ui(ui, &mut s.stroke);
         }
-        let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
-        labelled(ui, "Width", egui::Slider::new(&mut s.w, 0.02..=2.0).logarithmic(true).custom_formatter(pct));
-        if s.kind != ShapeKind::Line {
-            labelled(ui, "Height", egui::Slider::new(&mut s.h, 0.02..=2.0).logarithmic(true).custom_formatter(pct));
+        Slide::new("Width", 0.02..=2.0, &pct).log().ui(ui, &mut s.w);
+        if !line {
+            Slide::new("Height", 0.02..=2.0, &pct).log().ui(ui, &mut s.h);
         }
-        labelled(ui, "Rotate", egui::Slider::new(&mut s.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
-        labelled(ui, "Opacity", egui::Slider::new(&mut s.opacity, 0.0..=1.0).custom_formatter(pct));
+        Slide::new("Rotate", -180.0..=180.0, &degrees).neutral(0.0).ui(ui, &mut s.rotation);
+        Slide::new("Opacity", 0.0..=1.0, &pct).neutral(1.0).ui(ui, &mut s.opacity);
         ui.horizontal(|ui| {
             if let Some((col, row)) = widgets::align_pad(ui) {
                 let q = editor_core::compose::shape_quad(&editor_core::ShapeItem { x: 0.5, y: 0.5, ..s.clone() }, out_w as f32, out_h as f32);
@@ -945,42 +1037,71 @@ impl Editor {
                     let (lo, hi) = q.iter().fold((f32::MAX, f32::MIN), |(lo, hi), p| (lo.min(p[k]), hi.max(p[k])));
                     (hi - lo) / size / 2.0
                 };
-                let place = |side: i8, half: f32| 0.5 + side as f32 * (0.5 - ALIGN_MARGIN - half).max(0.0);
-                s.x = place(col, span(0, out_w as f32));
-                s.y = place(row, span(1, out_h as f32));
+                s.x = place_at(col, span(0, out_w as f32));
+                s.y = place_at(row, span(1, out_h as f32));
             }
-            ui.vertical(|ui| {
-                ui.colored_label(DIM, "Position");
-                ui.label(egui::RichText::new(format!("X {:.0}\nY {:.0}", s.x * out_w as f32, s.y * out_h as f32)).monospace());
-                if chip(ui, false, "Make square").on_hover_text("Same width and height").clicked() {
-                    s.h = s.w;
-                }
-            });
+            if !line && chip(ui, false, "Same width and height").clicked() {
+                s.h = s.w;
+            }
         });
     }
 }
 
-/// Speed chips and slider; true when changed.
-fn speed_ui(ui: &mut Ui, speed: &mut f64) -> bool {
+/// A shape of video, drawn to scale.
+pub(crate) fn format_tile(ui: &mut Ui, on: bool, o: Orientation) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(72.0, 84.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 12, if on { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED.gamma_multiply(1.25) } else { RAISED });
+    let ink = if on { ACCENT } else { TEXT };
+    let (w, h) = o.ratio();
+    let k = 32.0 / w.max(h) as f32;
+    let shape = Rect::from_center_size(rect.center_top() + vec2(0.0, 26.0), vec2(w as f32, h as f32) * k);
+    p.rect_stroke(shape, 3, Stroke::new(1.8, ink), StrokeKind::Middle);
+    p.text(rect.center_bottom() - vec2(0.0, 21.0), egui::Align2::CENTER_BOTTOM, o.label(), strong(13.0), ink);
+    p.text(rect.center_bottom() - vec2(0.0, 7.0), egui::Align2::CENTER_BOTTOM, o.caption(), egui::FontId::proportional(10.0), DIM);
+    if on {
+        p.rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    }
+    resp
+}
+
+/// How a wide picture sits in a tall frame.
+fn fit_icon(p: &egui::Painter, rect: Rect, fit: Fit, ink: Color32) {
+    let frame = Rect::from_center_size(rect.center(), vec2(20.0, 32.0));
+    let picture = Rect::from_center_size(rect.center(), if fit == Fit::Fill { frame.size() } else { vec2(20.0, 12.0) });
+    if fit == Fit::Blur {
+        p.rect_filled(frame, 3, ink.gamma_multiply(0.3));
+    }
+    p.rect_filled(picture, if fit == Fit::Fill { 3 } else { 0 }, ink.gamma_multiply(0.85));
+    p.rect_stroke(frame, 3, Stroke::new(1.6, ink), StrokeKind::Middle);
+}
+
+/// Speed chips and slider for `source` seconds of material; true when
+/// changed.
+fn speed_ui(ui: &mut Ui, speed: &mut f64, source: f64) -> bool {
     let before = *speed;
-    ui.horizontal_wrapped(|ui| {
-        for s in [0.25, 0.5, 1.0, 1.5, 2.0, 4.0] {
-            if chip(ui, *speed == s, &format!("{s}x")).clicked() {
+    chip_rows(ui, !widgets::touch(ui.ctx()), "speeds", |ui| {
+        for s in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] {
+            if chip(ui, (*speed - s).abs() < 1e-6, &widgets::times(s)).clicked() {
                 *speed = s;
             }
         }
     });
-    fit_rail(ui, true, 420.0);
-    ui.add(egui::Slider::new(speed, 0.25..=4.0).logarithmic(true).fixed_decimals(2).suffix("x"));
+    if Slide::new("Speed", 0.25..=4.0, &widgets::times).log().neutral(1.0).ui(ui, speed).changed() {
+        // Speeds people can read.
+        *speed = (*speed * 20.0).round() / 20.0;
+    }
+    ui.colored_label(DIM, format!("{:.1} s becomes {:.1} s", source, source / speed.max(0.01)));
     *speed != before
 }
 
 /// The volume curve editor with its buttons.
-fn curve_ui(ui: &mut Ui, sound: &mut SoundFx, range: (f64, f64), peaks: Option<&crate::waveform::Peaks>, volume: f32, playhead: Option<f64>, drag: &mut Option<usize>) {
-    ui.label(egui::RichText::new("Volume curve").size(13.0).color(TEXT));
+#[allow(clippy::too_many_arguments)]
+fn curve_ui(ui: &mut Ui, wide: bool, sound: &mut SoundFx, range: (f64, f64), peaks: Option<&crate::waveform::Peaks>, volume: f32, playhead: Option<f64>, drag: &mut Option<usize>) {
+    section(ui, "Volume over time");
     ui.add(egui::Label::new(egui::RichText::new("Tap to add a point, drag to shape it, double tap to remove").small().color(DIM)).wrap());
     graphs::curve_editor(ui, sound, range, peaks, volume, playhead, drag);
-    ui.horizontal_wrapped(|ui| {
+    chip_rows(ui, wide, "curve-actions", |ui| {
         let len = range.1 - range.0;
         let edge = (len * 0.15).min(2.0);
         if chip(ui, false, "Fade in").clicked() {
@@ -1008,7 +1129,7 @@ fn curve_ui(ui: &mut Ui, sound: &mut SoundFx, range: (f64, f64), peaks: Option<&
 
 /// Equaliser, voice effects, echo and reverb.
 fn sound_ui(ui: &mut Ui, sound: &mut SoundFx, eq_drag: &mut Option<usize>, wide: bool) {
-    ui.label(egui::RichText::new("Equaliser").size(13.0).color(TEXT));
+    section(ui, "Equaliser");
     graphs::eq_editor(ui, &mut sound.eq, eq_drag);
     chip_rows(ui, wide, "eq-presets", |ui| {
         for (name, gains) in EQ_PRESETS {
@@ -1018,7 +1139,7 @@ fn sound_ui(ui: &mut Ui, sound: &mut SoundFx, eq_drag: &mut Option<usize>, wide:
         }
     });
     ui.add_space(4.0);
-    ui.label(egui::RichText::new("Voice").size(13.0).color(TEXT));
+    section(ui, "Voice");
     chip_rows(ui, wide, "voices", |ui| {
         for v in Voice::ALL {
             if chip(ui, sound.voice == v, v.label()).clicked() {
@@ -1026,9 +1147,8 @@ fn sound_ui(ui: &mut Ui, sound: &mut SoundFx, eq_drag: &mut Option<usize>, wide:
             }
         }
     });
-    let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
-    labelled(ui, "Echo", egui::Slider::new(&mut sound.echo, 0.0..=1.0).custom_formatter(pct));
-    labelled(ui, "Reverb", egui::Slider::new(&mut sound.reverb, 0.0..=1.0).custom_formatter(pct));
+    Slide::new("Echo", 0.0..=1.0, &pct).ui(ui, &mut sound.echo);
+    Slide::new("Reverb", 0.0..=1.0, &pct).ui(ui, &mut sound.reverb);
     let plain = sound.eq == [0.0; 5] && sound.voice == Voice::None && sound.echo == 0.0 && sound.reverb == 0.0;
     if ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Reset effects")).clicked() {
         sound.eq = [0.0; 5];
@@ -1059,19 +1179,17 @@ fn mask_ui(ui: &mut Ui, mask: &mut Option<Mask>, wide: bool) {
         return;
     };
     ui.colored_label(DIM, egui::RichText::new("Drag on the picture to move the mask while this is open").small());
-    let pct = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:.0}%", v * 100.0);
-    let signed = |v: f64, _: std::ops::RangeInclusive<usize>| format!("{:+.0}%", v * 100.0);
-    if !matches!(m.shape, MaskShape::Linear) {
-        let size_label = if m.shape == MaskShape::Band { "Band" } else { "Width" };
-        if m.shape != MaskShape::Band {
-            labelled(ui, size_label, egui::Slider::new(&mut m.w, 0.05..=3.0).logarithmic(true).custom_formatter(pct));
+    let band = m.shape == MaskShape::Band;
+    if m.shape != MaskShape::Linear {
+        if !band {
+            Slide::new("Width", 0.05..=3.0, &pct).log().ui(ui, &mut m.w);
         }
-        labelled(ui, if m.shape == MaskShape::Band { "Band" } else { "Height" }, egui::Slider::new(&mut m.h, 0.05..=3.0).logarithmic(true).custom_formatter(pct));
+        Slide::new(if band { "Band" } else { "Height" }, 0.05..=3.0, &pct).log().ui(ui, &mut m.h);
     }
-    labelled(ui, "Left / right", egui::Slider::new(&mut m.x, -0.5..=0.5).custom_formatter(signed));
-    labelled(ui, "Up / down", egui::Slider::new(&mut m.y, -0.5..=0.5).custom_formatter(signed));
-    labelled(ui, "Rotate", egui::Slider::new(&mut m.rotation, -180.0..=180.0).fixed_decimals(0).suffix("°"));
-    labelled(ui, "Feather", egui::Slider::new(&mut m.feather, 0.0..=1.0).custom_formatter(pct));
+    Slide::new("Soft edge", 0.0..=1.0, &pct).ui(ui, &mut m.feather);
+    Slide::new("Rotate", -180.0..=180.0, &degrees).neutral(0.0).ui(ui, &mut m.rotation);
+    Slide::new("Across", -0.5..=0.5, &signed).neutral(0.0).ui(ui, &mut m.x);
+    Slide::new("Down", -0.5..=0.5, &signed).neutral(0.0).ui(ui, &mut m.y);
     ui.horizontal_wrapped(|ui| {
         if chip(ui, m.invert, "Invert").clicked() {
             m.invert = !m.invert;

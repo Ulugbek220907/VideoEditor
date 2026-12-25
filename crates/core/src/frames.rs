@@ -163,6 +163,7 @@ impl ClipFrames {
             return;
         }
         let (backend, path, id) = (self.backend.clone(), clip.path.clone(), clip.id);
+        let (w, h) = decode_size(clip, w, h);
         std::thread::spawn(move || {
             let entry = backend.open_video(&path, src_time, step, w, h).ok().map(|mut reader| {
                 // Decoding the first picture is most of the wait.
@@ -249,7 +250,8 @@ impl ClipFrames {
         let (last, failures) = self.readers.remove(&clip.id).map_or((None, 0), |e| (e.last, e.failures));
         let mut entry =
             Entry { path: clip.path.clone(), step, base: src_time, next: 0, reader: None, last, retry: None, failures: 0 };
-        match self.backend.open_video(&clip.path, src_time, step, self.max_w, self.max_h) {
+        let (w, h) = decode_size(clip, self.max_w, self.max_h);
+        match self.backend.open_video(&clip.path, src_time, step, w, h) {
             Ok(reader) => entry.reader = Some(reader),
             Err(e) => {
                 self.error.get_or_insert(e);
@@ -274,6 +276,13 @@ impl ClipFrames {
             }
         }
     }
+}
+
+/// How big to decode a clip's pictures so that the part its crop keeps still
+/// has about the output's detail.
+fn decode_size(clip: &Clip, w: u32, h: u32) -> (u32, u32) {
+    let k = clip.crop.map_or(1.0, |c| 1.0 / c.tidy().w.max(c.tidy().h)).clamp(1.0, 3.0);
+    ((w as f32 * k) as u32, (h as f32 * k) as u32)
 }
 
 impl FrameProvider for ClipFrames {

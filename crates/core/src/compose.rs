@@ -5,12 +5,12 @@
 
 use crate::media::Frame;
 use crate::look::Grade;
-use crate::model::{Clip, Fit, Project, ShapeItem, TextOverlay, TransitionKind};
-use ab_glyph::{Font, FontRef, Glyph, PxScale, ScaleFont};
+use crate::model::{Clip, Fit, Project, ShapeItem, TransitionKind};
+use crate::motion::{posed, Pose};
+use crate::text::TextPainter;
 use rayon::prelude::*;
+use std::borrow::Cow;
 use std::sync::Arc;
-
-static FONT_BYTES: &[u8] = include_bytes!("../assets/DejaVuSans-Bold.ttf");
 
 /// Supplies the decoded picture of a clip at a source time.
 pub trait FrameProvider {
@@ -20,7 +20,7 @@ pub trait FrameProvider {
 pub struct Compositor {
     a: Frame,
     b: Frame,
-    font: FontRef<'static>,
+    texts: TextPainter,
 }
 
 impl Default for Compositor {
@@ -34,7 +34,7 @@ impl Compositor {
         Compositor {
             a: Frame::new(0, 0),
             b: Frame::new(0, 0),
-            font: FontRef::try_from_slice(FONT_BYTES).expect("bundled font is valid"),
+            texts: TextPainter::default(),
         }
     }
 
@@ -64,12 +64,12 @@ impl Compositor {
                     resize(&mut self.a, out.width, out.height);
                     resize(&mut self.b, out.width, out.height);
                     let (prev, cur) = (&project.clips[i - 1], &project.clips[i]);
-                    draw_clip(provider.frame(prev, src_time(i - 1)).as_deref(), prev, &mut self.a, seed);
-                    draw_clip(provider.frame(cur, src_time(i)).as_deref(), cur, &mut self.b, seed);
+                    draw_clip(provider.frame(prev, src_time(i - 1)).as_deref(), &posed(prev, t_video - spans[i - 1].start), &mut self.a, seed);
+                    draw_clip(provider.frame(cur, src_time(i)).as_deref(), &posed(cur, t_video - span.start), &mut self.b, seed);
                     blend(cur.transition.kind, p, &self.a, &self.b, out);
                 } else {
                     let clip = &project.clips[i];
-                    draw_clip(provider.frame(clip, src_time(i)).as_deref(), clip, out, seed);
+                    draw_clip(provider.frame(clip, src_time(i)).as_deref(), &posed(clip, t_video - span.start), out, seed);
                 }
             }
         }
@@ -78,7 +78,7 @@ impl Compositor {
             if t >= overlay.start && t < overlay.start + clip.duration() {
                 let src_time = (clip.start + (t - overlay.start) * clip.speed).clamp(clip.start, clip.end);
                 if let Some(frame) = provider.frame(clip, src_time) {
-                    draw_overlay(&frame, clip, out, seed);
+                    draw_overlay(&frame, &posed(clip, t - overlay.start), out, seed);
                 }
             }
         }
@@ -91,102 +91,15 @@ impl Compositor {
         }
         for shape in &project.shapes {
             if t >= shape.start && t < shape.start + shape.duration {
-                draw_shape(shape, out);
+                draw_shape(&posed_shape(shape, shape.anim.pose(t - shape.start, shape.duration)), out);
             }
         }
         for text in &project.texts {
             if t >= text.start && t < text.start + text.duration {
-                self.draw_text(text, out);
+                self.texts.draw(text, text.anim.pose(t - text.start, text.duration), out);
             }
         }
     }
-
-    /// Pixel rectangle `[x0, y0, x1, y1]` a text overlay covers in a frame of
-    /// the given size (including its background padding).
-    pub fn text_bounds(&self, text: &TextOverlay, width: u32, height: u32) -> [f32; 4] {
-        let l = self.layout_text(text, width, height);
-        [l.x0 - l.pad, l.y0 - l.pad, l.x0 + l.w + l.pad, l.y0 + l.h + l.pad]
-    }
-
-    fn layout_text(&self, text: &TextOverlay, width: u32, height: u32) -> TextLayout {
-        let px = (text.size * height as f32).max(4.0);
-        let font = self.font.as_scaled(PxScale::from(px));
-        let line_h = font.height() + font.line_gap();
-        let mut lines = Vec::new();
-        let mut max_w = 0f32;
-        for line in text.text.split('\n') {
-            let mut w = 0f32;
-            let mut prev = None;
-            for ch in line.chars() {
-                let id = font.glyph_id(ch);
-                if let Some(p) = prev {
-                    w += font.kern(p, id);
-                }
-                w += font.h_advance(id);
-                prev = Some(id);
-            }
-            max_w = max_w.max(w);
-            lines.push((line.to_owned(), w));
-        }
-        let h = line_h * lines.len() as f32;
-        TextLayout {
-            px,
-            line_h,
-            ascent: font.ascent(),
-            lines,
-            w: max_w,
-            h,
-            x0: text.x * width as f32 - max_w / 2.0,
-            y0: text.y * height as f32 - h / 2.0,
-            pad: px * 0.3,
-        }
-    }
-
-    fn draw_text(&self, text: &TextOverlay, out: &mut Frame) {
-        let l = self.layout_text(text, out.width, out.height);
-        if text.background {
-            fill_rect(out, l.x0 - l.pad, l.y0 - l.pad, l.x0 + l.w + l.pad, l.y0 + l.h + l.pad, [0, 0, 0], 0.55);
-        }
-        let font = self.font.as_scaled(PxScale::from(l.px));
-        let shadow = (l.px * 0.05).max(1.0);
-        // Two passes: a dark offset copy for legibility, then the text.
-        for (dx, dy, color, alpha) in [(shadow, shadow, [0, 0, 0], 0.6), (0.0, 0.0, text.color, 1.0)] {
-            for (n, (line, w)) in l.lines.iter().enumerate() {
-                let mut x = l.x0 + (l.w - w) / 2.0 + dx;
-                let y = l.y0 + l.line_h * n as f32 + l.ascent + dy;
-                let mut prev = None;
-                for ch in line.chars() {
-                    let id = font.glyph_id(ch);
-                    if let Some(p) = prev {
-                        x += font.kern(p, id);
-                    }
-                    let glyph: Glyph = id.with_scale_and_position(l.px, ab_glyph::point(x, y));
-                    x += font.h_advance(id);
-                    prev = Some(id);
-                    if let Some(outline) = self.font.outline_glyph(glyph) {
-                        let b = outline.px_bounds();
-                        outline.draw(|gx, gy, cov| {
-                            let px = b.min.x as i32 + gx as i32;
-                            let py = b.min.y as i32 + gy as i32;
-                            blend_pixel(out, px, py, color, cov.min(1.0) * alpha);
-                        });
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct TextLayout {
-    px: f32,
-    line_h: f32,
-    ascent: f32,
-    lines: Vec<(String, f32)>,
-    w: f32,
-    h: f32,
-    x0: f32,
-    y0: f32,
-    pad: f32,
 }
 
 fn resize(f: &mut Frame, w: u32, h: u32) {
@@ -197,28 +110,6 @@ fn resize(f: &mut Frame, w: u32, h: u32) {
 
 fn clear(f: &mut Frame) {
     f.data.par_chunks_exact_mut(4).for_each(|p| p.copy_from_slice(&[0, 0, 0, 255]));
-}
-
-fn blend_pixel(out: &mut Frame, x: i32, y: i32, color: [u8; 3], alpha: f32) {
-    if x < 0 || y < 0 || x >= out.width as i32 || y >= out.height as i32 || alpha <= 0.0 {
-        return;
-    }
-    let i = (y as usize * out.width as usize + x as usize) * 4;
-    let a = (alpha * 256.0) as u32;
-    for c in 0..3 {
-        let d = out.data[i + c] as u32;
-        out.data[i + c] = ((d * (256 - a) + color[c] as u32 * a) >> 8) as u8;
-    }
-}
-
-fn fill_rect(out: &mut Frame, x0: f32, y0: f32, x1: f32, y1: f32, color: [u8; 3], alpha: f32) {
-    let (x0, x1) = (x0.round().max(0.0) as i32, (x1.round() as i32).min(out.width as i32));
-    let (y0, y1) = (y0.round().max(0.0) as i32, (y1.round() as i32).min(out.height as i32));
-    for y in y0..y1 {
-        for x in x0..x1 {
-            blend_pixel(out, x, y, color, alpha);
-        }
-    }
 }
 
 /// Where a clip's picture lands in a frame: centre, scale (frame pixels per
@@ -242,7 +133,7 @@ fn placement(clip: &Clip, src_w: f32, src_h: f32, w: f32, h: f32) -> Placement {
 /// Corners of a clip's picture (top-left, top-right, bottom-right,
 /// bottom-left of the source) in a frame of the given size.
 pub fn clip_quad(clip: &Clip, width: f32, height: f32) -> [[f32; 2]; 4] {
-    let (sw, sh) = (clip.src_width.max(1) as f32, clip.src_height.max(1) as f32);
+    let (sw, sh) = clip.shown_size();
     let p = placement(clip, sw, sh, width, height);
     let (hw, hh) = (sw * p.scale / 2.0, sh * p.scale / 2.0);
     [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [p.cx + x * p.cos - y * p.sin, p.cy + x * p.sin + y * p.cos])
@@ -267,13 +158,38 @@ pub fn covers_frame(clip: &Clip, width: f32, height: f32) -> bool {
 /// The size ([`crate::model::Transform::scale`]) at which a clip, centred and
 /// turned as it is, just covers the frame.
 pub fn cover_scale(clip: &Clip, width: f32, height: f32) -> f32 {
-    let (sw, sh) = (clip.src_width.max(1) as f32, clip.src_height.max(1) as f32);
+    let (sw, sh) = clip.shown_size();
     let unit = Clip { xform: crate::model::Transform { scale: 1.0, ..clip.xform }, ..clip.clone() };
     let p = placement(&unit, sw, sh, width, height);
     let (pw, ph) = (sw * p.scale, sh * p.scale);
     let (c, s) = (p.cos.abs(), p.sin.abs());
     // The frame, turned into the picture's axes, must fit inside it.
     ((width * c + height * s) / pw).max((width * s + height * c) / ph)
+}
+
+/// The part of a clip's picture its crop keeps.
+fn kept<'a>(src: &'a Frame, clip: &Clip) -> Cow<'a, Frame> {
+    let Some(crop) = clip.crop.map(crate::model::Crop::tidy).filter(|c| !c.is_full()) else { return Cow::Borrowed(src) };
+    let (sw, sh) = (src.width as f32, src.height as f32);
+    let (w, h) = (((crop.w * sw).round() as u32).clamp(1, src.width), ((crop.h * sh).round() as u32).clamp(1, src.height));
+    let (x, y) = (((crop.x * sw).round() as u32).min(src.width - w) as usize, ((crop.y * sh).round() as u32).min(src.height - h) as usize);
+    let (stride, row) = (src.width as usize * 4, w as usize * 4);
+    let mut data = Vec::with_capacity(row * h as usize);
+    for line in y..y + h as usize {
+        let from = line * stride + x * 4;
+        data.extend_from_slice(&src.data[from..from + row]);
+    }
+    Cow::Owned(Frame { width: w, height: h, data })
+}
+
+/// What a transition looks like at `p` (0 to 1) between two pictures of the
+/// same size.
+pub fn transition_frame(kind: TransitionKind, p: f32, a: &Frame, b: &Frame) -> Frame {
+    let mut out = Frame::new(a.width, a.height);
+    if (a.width, a.height) == (b.width, b.height) {
+        blend(kind, p.clamp(0.0, 1.0), a, b, &mut out);
+    }
+    out
 }
 
 /// Precomputed bilinear taps for one axis: `(index0, index1, weight1 0..=256)`
@@ -445,6 +361,8 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32) {
         clear(dst);
         return;
     };
+    let part = kept(src, clip);
+    let src = &*part;
     if !clip.xform.is_identity() {
         return draw_clip_transformed(src, clip, dst, seed);
     }
@@ -560,6 +478,8 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32) {
     if src.width == 0 || src.height == 0 {
         return;
     }
+    let part = kept(src, clip);
+    let src = &*part;
     let (w, h) = (dst.width, dst.height);
     let (sw, sh) = (src.width as f32, src.height as f32);
     let p = placement(clip, sw, sh, w as f32, h as f32);
@@ -612,6 +532,20 @@ pub fn shape_quad(s: &ShapeItem, width: f32, height: f32) -> [[f32; 2]; 4] {
     [(-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh)].map(|(x, y)| [cx + x * cos - y * sin, cy + x * sin + y * cos])
 }
 
+/// The shape as it looks in a pose.
+fn posed_shape(s: &ShapeItem, p: Pose) -> ShapeItem {
+    ShapeItem {
+        x: s.x + p.dx,
+        y: s.y + p.dy,
+        w: s.w * p.scale,
+        h: s.h * p.scale,
+        stroke: s.stroke * p.scale,
+        rotation: s.rotation + p.turn,
+        opacity: s.opacity * p.alpha * p.reveal,
+        ..s.clone()
+    }
+}
+
 /// Draws a shape layer over `dst`.
 fn draw_shape(s: &ShapeItem, dst: &mut Frame) {
     let (w, h) = (dst.width as f32, dst.height as f32);
@@ -657,11 +591,30 @@ fn draw_shape(s: &ShapeItem, dst: &mut Frame) {
     });
 }
 
+/// The colour of `f` at a place given from its centre, turned and scaled;
+/// outside it the picture is mirrored, so no edge ever shows.
+#[inline]
+fn turned(f: &Frame, dx: f32, dy: f32, sin: f32, cos: f32, scale: f32) -> [u32; 3] {
+    let (w, h) = (f.width as f32, f.height as f32);
+    let back = |v: f32, len: f32| {
+        let v = v.rem_euclid(2.0 * len);
+        (if v > len { 2.0 * len - v } else { v }).clamp(0.0, len - 1.0)
+    };
+    let x = back((dx * cos + dy * sin) / scale + w / 2.0, w);
+    let y = back((dy * cos - dx * sin) / scale + h / 2.0, h);
+    let (x0, y0) = (x.floor(), y.floor());
+    let tx = (x0 as u32, (x0 + 1.0).min(w - 1.0) as u32, ((x - x0) * 256.0) as u32);
+    let ty = (y0 as u32, (y0 + 1.0).min(h - 1.0) as u32, ((y - y0) * 256.0) as u32);
+    sample(&f.data, f.width as usize * 4, tx, ty)
+}
+
 /// Combines the outgoing picture `a` and incoming picture `b` at transition
 /// progress `p` (0 = all `a`, 1 = all `b`).
 fn blend(kind: TransitionKind, p: f32, a: &Frame, b: &Frame, out: &mut Frame) {
-    let w = out.width as usize;
+    let (w, h) = (out.width as usize, out.height as usize);
     let row = w * 4;
+    // Things that move start and stop gently.
+    let ease = p * p * (3.0 - 2.0 * p);
     let mix = |out: &mut [u8], x: &[u8], y: &[u8], wy: u32| {
         for ((o, x), y) in out.iter_mut().zip(x).zip(y) {
             *o = ((*x as u32 * (256 - wy) + *y as u32 * wy) >> 8) as u8;
@@ -677,15 +630,16 @@ fn blend(kind: TransitionKind, p: f32, a: &Frame, b: &Frame, out: &mut Frame) {
             let wb = (p * 256.0) as u32;
             rows.for_each(|((o, a), b)| mix(o, a, b, wb));
         }
-        TransitionKind::DipToBlack => {
+        TransitionKind::DipToBlack | TransitionKind::DipToWhite => {
             // First half fades `a` out, second half fades `b` in.
             let (from_b, weight) = if p < 0.5 { (false, 1.0 - p * 2.0) } else { (true, p * 2.0 - 1.0) };
             let wk = (weight * 256.0) as u32;
+            let add = if kind == TransitionKind::DipToWhite { 255 * (256 - wk) } else { 0 };
             rows.for_each(|((o, a), b)| {
                 let src = if from_b { b } else { a };
                 for (o, s) in o.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
                     for c in 0..3 {
-                        o[c] = ((s[c] as u32 * wk) >> 8) as u8;
+                        o[c] = ((s[c] as u32 * wk + add) >> 8) as u8;
                     }
                     o[3] = 255;
                 }
@@ -693,17 +647,95 @@ fn blend(kind: TransitionKind, p: f32, a: &Frame, b: &Frame, out: &mut Frame) {
         }
         TransitionKind::Slide => {
             // `b` pushes `a` out to the left.
-            let shift = ((p * w as f32).round() as usize).min(w) * 4;
+            let shift = ((ease * w as f32).round() as usize).min(w) * 4;
             rows.for_each(|((o, a), b)| {
                 o[..row - shift].copy_from_slice(&a[shift..]);
                 o[row - shift..].copy_from_slice(&b[..shift]);
             });
         }
+        TransitionKind::SlideRight => {
+            let shift = ((ease * w as f32).round() as usize).min(w) * 4;
+            rows.for_each(|((o, a), b)| {
+                o[..shift].copy_from_slice(&b[row - shift..]);
+                o[shift..].copy_from_slice(&a[..row - shift]);
+            });
+        }
+        TransitionKind::SlideUp | TransitionKind::SlideDown => {
+            let shift = ((ease * h as f32).round() as usize).min(h);
+            let up = kind == TransitionKind::SlideUp;
+            out.data.par_chunks_exact_mut(row).enumerate().for_each(|(y, o)| {
+                let (src, from) = match (up, y) {
+                    (true, y) if y + shift < h => (a, y + shift),
+                    (true, y) => (b, y + shift - h),
+                    (false, y) if y >= shift => (a, y - shift),
+                    (false, y) => (b, y + h - shift),
+                };
+                o.copy_from_slice(&src.data[from * row..(from + 1) * row]);
+            });
+        }
         TransitionKind::Wipe => {
-            let edge = ((p * w as f32).round() as usize).min(w) * 4;
+            let edge = ((ease * w as f32).round() as usize).min(w) * 4;
             rows.for_each(|((o, a), b)| {
                 o[..edge].copy_from_slice(&b[..edge]);
                 o[edge..].copy_from_slice(&a[edge..]);
+            });
+        }
+        TransitionKind::WipeUp => {
+            let edge = h - ((ease * h as f32).round() as usize).min(h);
+            rows.enumerate().for_each(|(y, ((o, a), b))| o.copy_from_slice(if y >= edge { b } else { a }));
+        }
+        TransitionKind::Circle => {
+            let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+            let soft = (w.min(h) as f32 * 0.01).max(1.0);
+            let radius = ease * (cx.hypot(cy) + soft * 2.0) - soft;
+            rows.enumerate().for_each(|(y, ((o, a), b))| {
+                let dy = y as f32 + 0.5 - cy;
+                for (x, ((o, a), b)) in o.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)).enumerate() {
+                    let d = (x as f32 + 0.5 - cx).hypot(dy);
+                    mix(o, a, b, (((radius - d) / soft + 0.5).clamp(0.0, 1.0) * 256.0) as u32);
+                }
+            });
+        }
+        TransitionKind::Blinds => {
+            let strip = (w as f32 / 8.0).max(2.0);
+            rows.for_each(|((o, a), b)| {
+                for (x, ((o, a), b)) in o.chunks_exact_mut(4).zip(a.chunks_exact(4)).zip(b.chunks_exact(4)).enumerate() {
+                    let at = (x as f32 + 0.5) % strip / strip;
+                    o.copy_from_slice(if at < ease { b } else { a });
+                }
+            });
+        }
+        TransitionKind::Pixels => {
+            // Blocks grow to the middle, where the pictures swap.
+            let block = ((1.0 - (2.0 * p - 1.0).abs()) * w.min(h) as f32 / 9.0).max(1.0) as usize;
+            let src = if p < 0.5 { a } else { b };
+            out.data.par_chunks_exact_mut(row).enumerate().for_each(|(y, o)| {
+                let sy = (y / block * block + block / 2).min(h - 1);
+                for (x, o) in o.chunks_exact_mut(4).enumerate() {
+                    let sx = (x / block * block + block / 2).min(w - 1);
+                    let i = sy * row + sx * 4;
+                    o.copy_from_slice(&src.data[i..i + 4]);
+                }
+            });
+        }
+        TransitionKind::Zoom | TransitionKind::Spin => {
+            // `a` rushes in, `b` comes to rest; they swap half way.
+            let turn = if kind == TransitionKind::Spin { 90.0f32 } else { 0.0 };
+            let (pa, pb) = (p * p, (1.0 - p) * (1.0 - p));
+            let (za, zb) = (1.0 + pa * 2.2, 1.0 + pb * 2.2);
+            let ((sa, ca), (sb, cb)) = ((turn * pa).to_radians().sin_cos(), (-turn * pb).to_radians().sin_cos());
+            let wb = (((p - 0.35) / 0.3).clamp(0.0, 1.0) * 256.0) as u32;
+            out.data.par_chunks_exact_mut(row).enumerate().for_each(|(y, o)| {
+                let dy = y as f32 + 0.5 - h as f32 / 2.0;
+                for (x, o) in o.chunks_exact_mut(4).enumerate() {
+                    let dx = x as f32 + 0.5 - w as f32 / 2.0;
+                    let ka = if wb < 256 { turned(a, dx, dy, sa, ca, za) } else { [0; 3] };
+                    let kb = if wb > 0 { turned(b, dx, dy, sb, cb, zb) } else { [0; 3] };
+                    for c in 0..3 {
+                        o[c] = ((ka[c] * (256 - wb) + kb[c] * wb) >> 8) as u8;
+                    }
+                    o[3] = 255;
+                }
             });
         }
     }
@@ -713,6 +745,7 @@ fn blend(kind: TransitionKind, p: f32, a: &Frame, b: &Frame, out: &mut Frame) {
 mod tests {
     use super::*;
     use crate::model::*;
+    use crate::motion::{Anim, Anims, Motion};
 
     /// Provides a solid colour per clip: clip 0 red, clip 1 blue.
     struct Solid(u32, u32);
@@ -799,7 +832,7 @@ mod tests {
         let f = render(&p, 3.5, 160, 90);
         assert!(f.data.chunks_exact(4).all(|px| px[..3] != [255, 255, 255]));
 
-        let b = Compositor::new().text_bounds(&p.texts[0], 160, 90);
+        let b = crate::text::text_bounds(&p.texts[0], 160, 90);
         assert!(b[0] < 80.0 && b[2] > 80.0 && b[1] < 45.0 && b[3] > 45.0);
     }
 
@@ -1034,6 +1067,78 @@ mod tests {
         p.clips[0].filter_strength = 1.0;
         let m = render(&p, 1.0, 160, 90).pixel(80, 45);
         assert!(m[0] == m[1] && m[1] == m[2]);
+    }
+
+    #[test]
+    fn every_transition_goes_from_one_picture_to_the_other() {
+        let mut p = project(Orientation::Landscape);
+        for kind in TransitionKind::ALL.into_iter().filter(|k| *k != TransitionKind::None) {
+            p.clips[1].transition = Transition { kind, duration: 1.0 };
+            let red = |t: f64| {
+                let f = render(&p, t, 160, 90);
+                assert!(f.data.chunks_exact(4).all(|c| c[3] == 255), "{kind:?}");
+                f.data.chunks_exact(4).filter(|c| c[0] > 200 && c[2] < 60).count() as f32 / (160.0 * 90.0)
+            };
+            let blue = |t: f64| {
+                let f = render(&p, t, 160, 90);
+                f.data.chunks_exact(4).filter(|c| c[2] > 200 && c[0] < 60).count() as f32 / (160.0 * 90.0)
+            };
+            assert!(red(3.02) > 0.9, "{kind:?} starts with the first clip: {}", red(3.02));
+            assert!(blue(3.98) > 0.9, "{kind:?} ends with the second clip: {}", blue(3.98));
+        }
+    }
+
+    #[test]
+    fn motion_and_animations_move_the_picture() {
+        let mut p = project(Orientation::Landscape);
+        p.clips[0].xform.scale = 0.5;
+        let wide = |p: &Project, t: f64| (0..160).filter(|x| render(p, t, 160, 90).pixel(*x, 45)[0] > 128).count();
+        let still = wide(&p, 2.0);
+        p.clips[0].motion = Motion::ZoomIn;
+        assert!(wide(&p, 3.9) > wide(&p, 0.1) + 10);
+        assert!((wide(&p, 0.0) as i32 - still as i32).abs() <= 1);
+        p.clips[0].motion = Motion::None;
+        p.clips[0].anim = Anims { enter: Anim::Fade, exit: Anim::None, seconds: 1.0 };
+        let c = render(&p, 0.5, 160, 90).pixel(80, 45);
+        assert!((c[0] as i32 - 127).abs() <= 3, "{c:?}");
+        assert_eq!(render(&p, 1.5, 160, 90).pixel(80, 45), [255, 0, 0, 255]);
+        // Shapes and texts take part too.
+        let id = p.add_shape(ShapeKind::Rectangle, 1.0);
+        let s = p.shape_mut(id).unwrap();
+        (s.fill, s.anim) = ([0, 255, 0], Anims { enter: Anim::None, exit: Anim::Fade, seconds: 1.0 });
+        assert_eq!(render(&p, 2.0, 160, 90).pixel(80, 45), [0, 255, 0, 255]);
+        let c = render(&p, 3.5, 160, 90).pixel(80, 45);
+        assert!(c[1] > 100 && c[1] < 150, "{c:?}");
+    }
+
+    #[test]
+    fn cropping_keeps_part_of_the_picture() {
+        // A picture 2 pixels wide for every height: red left, blue right.
+        let mut src = Frame::new(40, 20);
+        for y in 0..20usize {
+            for x in 0..40usize {
+                let c = if x < 20 { [255, 0, 0, 255] } else { [0, 0, 255, 255] };
+                src.data[(y * 40 + x) * 4..][..4].copy_from_slice(&c);
+            }
+        }
+        let mut p = project(Orientation::Landscape);
+        let c = &mut p.clips[0];
+        (c.src_width, c.src_height) = (40, 20);
+        c.crop = Some(Crop { x: 0.5, y: 0.0, w: 0.5, h: 1.0 });
+        assert_eq!(c.shown_size(), (20.0, 20.0));
+        let q = clip_quad(c, 160.0, 90.0);
+        assert!((q[1][0] - q[0][0] - 90.0).abs() < 0.01, "square now: {q:?}");
+        for scale in [1.0, 0.5] {
+            c.xform.scale = scale;
+            let mut out = Frame::new(160, 90);
+            draw_clip(Some(&src), c, &mut out, 0);
+            assert_eq!(out.pixel(80, 45), [0, 0, 255, 255]);
+            assert_eq!(out.pixel(20, 45), [0, 0, 0, 255], "nothing beside it");
+        }
+        // The shape chips: the biggest 9:16 part around the middle.
+        let k = Crop::FULL.shaped(1920, 1080, 9.0 / 16.0);
+        assert!((k.w * 1920.0 / 1080.0 - 0.5625).abs() < 1e-4 && k.h == 1.0 && (k.x + k.w / 2.0 - 0.5).abs() < 1e-6);
+        assert_eq!(Crop { x: 0.9, y: -1.0, w: 0.5, h: 0.0 }.tidy(), Crop { x: 0.5, y: 0.0, w: 0.5, h: Crop::MIN });
     }
 
     #[test]

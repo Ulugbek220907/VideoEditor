@@ -47,6 +47,7 @@ pub struct EditorApp {
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         widgets::apply_theme(&cc.egui_ctx);
+        editor_core::text::set_emoji_source(Box::new(editor::emoji_picture));
         let shared = Shared { backend: editor_media::default_backend(), dirs: platform::Dirs::detect() };
         let mut screen = Screen::Home(home::Home::new(&shared));
         // `EDITOR_OPEN=<project.json>` jumps straight into a project.
@@ -81,6 +82,11 @@ impl eframe::App for EditorApp {
                     if let (Some(path), Ok(backend)) = (open, &self.shared.backend) {
                         match editor::Editor::open(&path, backend.clone(), ui.ctx(), &self.shared.dirs) {
                             Ok(mut e) => {
+                                if std::mem::take(&mut home.created) {
+                                    // Phones go straight to picking videos.
+                                    let pick = dropped.is_empty() && widgets::touch(ui.ctx());
+                                    e.begin(&self.shared, pick, !home.shape_chosen);
+                                }
                                 if !dropped.is_empty() {
                                     e.add_files(ui.ctx(), dropped);
                                 }
@@ -92,6 +98,10 @@ impl eframe::App for EditorApp {
                 }
                 Screen::Editor(editor) => {
                     if editor.ui(ui, &self.shared) {
+                        // A new project nothing was put into leaves no trace.
+                        if editor.unused() {
+                            let _ = std::fs::remove_file(editor.file());
+                        }
                         self.screen = Screen::Home(home::Home::new(&self.shared));
                     }
                 }

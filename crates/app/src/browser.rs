@@ -7,7 +7,7 @@
 //! folders, newest first; the other chips browse folders.
 
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, chip, icon_button, primary_button, rounded_image, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{self, chip, icon_button, primary_button, rounded_image, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -60,6 +60,8 @@ enum Source {
 
 pub struct Browser {
     pub pick: Pick,
+    /// One file is wanted, to go in another's place: a tap picks it.
+    pub single: bool,
     source: Source,
     entries: Vec<Entry>,
     error: Option<String>,
@@ -159,6 +161,7 @@ impl Browser {
     pub fn new(pick: Pick, shared: &Shared) -> Self {
         let mut b = Browser {
             pick,
+            single: false,
             source: Source::Recent,
             entries: Vec::new(),
             error: None,
@@ -271,6 +274,7 @@ impl Browser {
 
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared, thumbs: &mut Thumbs) -> BrowserEvent {
         let ctx = ui.ctx().clone();
+        let touch = widgets::touch(&ctx);
         let mut event = BrowserEvent::None;
         let mut go: Option<Source> = None;
         if let Some(rx) = &self.scan {
@@ -292,12 +296,14 @@ impl Browser {
             }
             let pictures = self.pick != Pick::Audio;
             let title = match self.pick {
-                _ if pictures && ui.available_width() < 560.0 => "Add media",
-                Pick::Audio => "Add music & sounds",
-                _ => "Add videos & photos",
+                _ if self.single => "Replace with",
+                Pick::Audio => "Add music or sounds",
+                Pick::Overlay if touch => "Add an overlay",
+                _ => "Add videos and photos",
             };
             ui.heading(title);
-            if pictures {
+            // Phones have a button of its own for each.
+            if pictures && !self.single && !touch {
                 // Where the pictures go: into the main track, or on a layer
                 // above it (picture in picture, logos, stickers).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -328,7 +334,7 @@ impl Browser {
                 go = Some(Source::Drives);
             }
         };
-        if cfg!(target_os = "android") {
+        if touch {
             egui::ScrollArea::horizontal().id_salt("sources").show(ui, |ui| ui.horizontal(&mut sources));
         } else {
             ui.horizontal_wrapped(&mut sources);
@@ -364,7 +370,9 @@ impl Browser {
         });
         ui.add_space(2.0);
 
-        let tray_h = if self.picked.is_empty() { 56.0 } else { 78.0 };
+        let tray_h = if self.single {
+            0.0
+        } else if self.picked.is_empty() { 56.0 } else { 78.0 };
         let list_h = (ui.available_height() - tray_h - 8.0).max(60.0);
         let visible = self.visible().into_iter().cloned().collect::<Vec<_>>();
         if let Some(e) = &self.error {
@@ -396,6 +404,8 @@ impl Browser {
             if let Some(e) = clicked {
                 if e.kind == Kind::Folder {
                     go = Some(Source::Folder(e.path.clone()));
+                } else if self.single {
+                    return BrowserEvent::Add(vec![e.path]);
                 } else {
                     self.toggle(&e.path);
                 }
@@ -406,7 +416,9 @@ impl Browser {
         if used == 0.0 {
             ui.add_space(gap);
         }
-        if let Some(e) = self.tray(ui, &ctx, thumbs, tray_h) {
+        if self.single {
+            // Nothing to gather: the tap was all.
+        } else if let Some(e) = self.tray(ui, &ctx, thumbs, tray_h) {
             event = e;
         }
 
@@ -484,7 +496,7 @@ impl Browser {
                 painter.rect_stroke(rect, 6, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
                 painter.circle_filled(badge, 12.0, ACCENT);
                 painter.circle_stroke(badge, 12.0, Stroke::new(1.5, Color32::WHITE));
-                painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(13.0), Color32::BLACK);
+                painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), strong(13.0), ON_ACCENT);
             }
             None => {
                 painter.circle_filled(badge, 11.0, Color32::from_black_alpha(70));
@@ -525,7 +537,7 @@ impl Browser {
                     match picked {
                         Some(i) => {
                             painter.circle_filled(badge, 12.0, ACCENT);
-                            painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(13.0), Color32::BLACK);
+                            painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), strong(13.0), ON_ACCENT);
                         }
                         None => {
                             painter.circle_stroke(badge, 11.0, Stroke::new(1.5, DIM));

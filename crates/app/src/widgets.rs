@@ -1,35 +1,77 @@
 //! Theme and small shared widgets.
 
-use egui::{pos2, Color32, CornerRadius, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
+use editor_core::TextFont;
+use std::ops::RangeInclusive;
+use std::sync::Arc;
 
-pub const BG: Color32 = Color32::from_rgb(16, 17, 20);
-pub const PANEL: Color32 = Color32::from_rgb(27, 29, 34);
-pub const RAISED: Color32 = Color32::from_rgb(42, 45, 52);
+pub const BG: Color32 = Color32::from_rgb(13, 14, 17);
+pub const PANEL: Color32 = Color32::from_rgb(24, 26, 31);
+pub const RAISED: Color32 = Color32::from_rgb(40, 43, 51);
 pub const ACCENT: Color32 = Color32::from_rgb(45, 212, 191);
-pub const TEXT: Color32 = Color32::from_rgb(236, 238, 242);
-pub const DIM: Color32 = Color32::from_rgb(150, 155, 165);
+/// Text and icons on the accent colour.
+pub const ON_ACCENT: Color32 = Color32::from_rgb(4, 38, 34);
+pub const TEXT: Color32 = Color32::from_rgb(240, 242, 246);
+pub const DIM: Color32 = Color32::from_rgb(154, 160, 172);
 pub const DANGER: Color32 = Color32::from_rgb(248, 113, 113);
+pub const WARN: Color32 = Color32::from_rgb(250, 204, 21);
+
+/// The heavier letters of titles and buttons.
+pub fn strong(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name("strong".into()))
+}
+
+/// The lettering a text on the video has, for showing it in menus.
+pub fn text_font(font: TextFont, size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(format!("text-{font:?}").into()))
+}
+
+fn fonts() -> egui::FontDefinitions {
+    let mut f = egui::FontDefinitions::default();
+    let mut add = |name: &str, file: &'static [u8]| f.font_data.insert(name.to_owned(), Arc::new(egui::FontData::from_static(file)));
+    add("inter", include_bytes!("../assets/fonts/Inter-Regular.ttf"));
+    add("inter-strong", include_bytes!("../assets/fonts/Inter-SemiBold.ttf"));
+    for t in TextFont::ALL {
+        add(&format!("text-{t:?}"), editor_core::text::font_file(t));
+    }
+    // The fonts that come with egui fill in for symbols and emoji.
+    let rest = f.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+    let family = |first: &[&str]| first.iter().map(|n| n.to_string()).chain(rest.iter().cloned()).collect::<Vec<_>>();
+    f.families.insert(FontFamily::Proportional, family(&["inter"]));
+    f.families.insert(FontFamily::Name("strong".into()), family(&["inter-strong", "inter"]));
+    for t in TextFont::ALL {
+        let name = format!("text-{t:?}");
+        f.families.insert(FontFamily::Name(name.as_str().into()), family(&[&name, "inter-strong"]));
+    }
+    f
+}
 
 pub fn apply_theme(ctx: &egui::Context) {
+    ctx.set_fonts(fonts());
     ctx.set_visuals(egui::Visuals::dark());
     ctx.all_styles_mut(|style| {
         use egui::TextStyle::*;
-        style.text_styles.insert(Body, FontId::proportional(15.0));
-        style.text_styles.insert(Button, FontId::proportional(15.0));
-        style.text_styles.insert(Heading, FontId::proportional(24.0));
+        style.text_styles.insert(Body, FontId::proportional(14.5));
+        style.text_styles.insert(Button, FontId::proportional(14.5));
+        style.text_styles.insert(Heading, strong(21.0));
         style.text_styles.insert(Small, FontId::proportional(12.0));
         style.spacing.item_spacing = Vec2::new(8.0, 8.0);
         style.spacing.button_padding = Vec2::new(14.0, 10.0);
         style.spacing.interact_size = Vec2::new(44.0, 40.0);
         style.spacing.slider_width = 200.0;
-        style.spacing.slider_rail_height = 6.0;
+        style.spacing.slider_rail_height = 5.0;
         // A plain mouse wheel scrolls rows that only scroll sideways (the
         // tool bar, the picker's folders).
         style.always_scroll_the_only_direction = true;
+        // Rows that scroll sideways are swiped: no bar across them.
+        style.spacing.scroll = egui::style::ScrollStyle { bar_width: 5.0, floating_width: 0.0, floating_allocated_width: 0.0, ..egui::style::ScrollStyle::thin() };
         let v = &mut style.visuals;
         v.handle_shape = egui::style::HandleShape::Circle;
         v.panel_fill = BG;
         v.window_fill = PANEL;
+        v.window_stroke = Stroke::new(1.0, RAISED);
+        v.window_corner_radius = CornerRadius::same(18);
+        v.menu_corner_radius = CornerRadius::same(12);
         v.override_text_color = Some(TEXT);
         v.selection.bg_fill = ACCENT.gamma_multiply(0.6);
         v.widgets.inactive.weak_bg_fill = RAISED;
@@ -37,16 +79,35 @@ pub fn apply_theme(ctx: &egui::Context) {
         v.widgets.hovered.weak_bg_fill = RAISED.gamma_multiply(1.2);
         v.widgets.active.weak_bg_fill = ACCENT.gamma_multiply(0.5);
         for w in [&mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.noninteractive] {
-            w.corner_radius = CornerRadius::same(10);
+            w.corner_radius = CornerRadius::same(12);
             w.bg_stroke = Stroke::NONE;
         }
     });
+}
+
+/// Whether the phone layout is on: settings are then made for fingers.
+pub fn touch(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(egui::Id::NULL.with("touch"))).unwrap_or(false)
+}
+
+pub fn set_touch(ctx: &egui::Context, on: bool) {
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch"), on));
 }
 
 /// `m:ss.d`
 pub fn fmt_time(t: f64) -> String {
     let t = t.max(0.0);
     format!("{}:{:04.1}", (t / 60.0) as u32, t % 60.0)
+}
+
+/// `m:ss`, or `h:mm:ss`.
+pub fn fmt_clock(t: f64) -> String {
+    let s = t.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}:{:02}", s / 60, s % 60)
+    }
 }
 
 /// Texture coordinates that centre-crop a `tex` sized picture to the shape
@@ -90,33 +151,51 @@ pub fn dropped_files(ctx: &egui::Context, hint: &str) -> Option<Vec<std::path::P
 
 /// A pill that is highlighted when selected.
 pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    let (fill, color) = if selected { (ACCENT, Color32::BLACK) } else { (RAISED, TEXT) };
-    ui.add(egui::Button::new(RichText::new(text).color(color)).fill(fill).corner_radius(18).min_size(Vec2::new(56.0, 40.0)))
+    let (fill, color) = if selected { (ACCENT, ON_ACCENT) } else { (RAISED, TEXT) };
+    let font = if selected { strong(14.0) } else { FontId::proportional(14.0) };
+    ui.add(egui::Button::new(RichText::new(text).color(color).font(font)).fill(fill).corner_radius(20).min_size(Vec2::new(52.0, 38.0)))
 }
 
 /// A full-width filled button with centred text.
 pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 50.0), Sense::click());
-    let fill = if !ui.is_enabled() {
-        RAISED
-    } else if resp.hovered() {
-        ACCENT.gamma_multiply(0.85)
-    } else {
-        ACCENT
+    wide_icon_button(ui, None, text, true)
+}
+
+/// A full-width button; `filled` ones are what the screen is about.
+pub fn wide_icon_button(ui: &mut Ui, icon: Option<Icon>, text: &str, filled: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
+    let base = if filled && ui.is_enabled() { ACCENT } else { RAISED };
+    let fill = if resp.is_pointer_button_down_on() || resp.hovered() { base.gamma_multiply(0.86) } else { base };
+    let ink = match (ui.is_enabled(), filled) {
+        (false, _) => DIM,
+        (true, true) => ON_ACCENT,
+        (true, false) => TEXT,
     };
-    ui.painter().rect_filled(rect, 12, fill);
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, text, FontId::proportional(17.0), Color32::BLACK);
+    ui.painter().rect_filled(rect, 14, fill);
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(16.0), ink);
+    let icon_w = if icon.is_some() { 28.0 } else { 0.0 };
+    let left = rect.center().x - (galley.size().x + icon_w) / 2.0;
+    if let Some(icon) = icon {
+        icon.paint(ui.painter(), pos2(left + 9.0, rect.center().y), ink);
+    }
+    ui.painter().galley(pos2(left + icon_w, rect.center().y - galley.size().y / 2.0), galley, ink);
     resp
 }
 
 /// The filled call-to-action button.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    ui.add(egui::Button::new(RichText::new(text).color(Color32::BLACK).strong()).fill(ACCENT).min_size(Vec2::new(72.0, 40.0)))
+    let enabled = ui.is_enabled();
+    let (fill, ink) = if enabled { (ACCENT, ON_ACCENT) } else { (RAISED, DIM) };
+    ui.add(egui::Button::new(RichText::new(text).color(ink).font(strong(14.5))).fill(fill).corner_radius(12).min_size(Vec2::new(72.0, 40.0)))
 }
 
 /// Square toolbar button: a drawn icon above a caption.
 pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(62.0, 58.0), Sense::click());
+    tool_button_sized(ui, icon, label, active, 62.0)
+}
+
+/// [`tool_button`] as wide as asked (wider when its caption needs it).
+pub fn tool_button_sized(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> Response {
     let color = if !ui.is_enabled() {
         DIM.gamma_multiply(0.5)
     } else if active {
@@ -124,11 +203,317 @@ pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool) -> Respon
     } else {
         TEXT
     };
-    if resp.hovered() || active {
-        ui.painter().rect_filled(rect, 10, RAISED);
+    let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.5), color);
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(galley.size().x + 10.0), 56.0), Sense::click());
+    if resp.hovered() || resp.is_pointer_button_down_on() || active {
+        ui.painter().rect_filled(rect.shrink2(vec2(1.0, 1.0)), 12, RAISED);
     }
-    let c = rect.center_top() + Vec2::new(0.0, 22.0);
-    icon.paint(ui.painter(), c, color);
+    icon.paint(ui.painter(), rect.center_top() + vec2(0.0, 20.0), color);
+    ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 8.0 - galley.size().y), galley, color);
+    resp
+}
+
+/// A row of choices of equal width, one of which is on.
+pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, choices: &[(String, T)], value: &mut T) -> bool {
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    ui.painter().rect_filled(rect, 12, PANEL);
+    let width = rect.width() / choices.len().max(1) as f32;
+    let mut changed = false;
+    for (i, (label, choice)) in choices.iter().enumerate() {
+        let r = Rect::from_min_size(rect.min + vec2(i as f32 * width, 0.0), vec2(width, rect.height()));
+        let resp = ui.interact(r, ui.scope_id().with(("segment", label, i)), Sense::click());
+        let on = *value == *choice;
+        if on {
+            ui.painter().rect_filled(r.shrink(3.0), 10, ACCENT);
+        } else if resp.hovered() || resp.is_pointer_button_down_on() {
+            ui.painter().rect_filled(r.shrink(3.0), 10, RAISED);
+        }
+        let (font, ink) = if on { (strong(14.0), ON_ACCENT) } else { (FontId::proportional(14.0), TEXT) };
+        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+        if resp.clicked() && !on {
+            *value = *choice;
+            changed = true;
+        }
+    }
+    changed
+}
+
+/// Fades the ends of a row that scrolls sideways where it goes on.
+pub fn fade_ends(ui: &Ui, rect: Rect, offset: f32, length: f32, color: Color32) {
+    let clear = Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 0);
+    for (more, x0, x1) in [(offset > 1.0, rect.left(), rect.left() + 22.0), (offset + rect.width() < length - 1.0, rect.right(), rect.right() - 22.0)] {
+        if more {
+            let mut mesh = egui::Mesh::default();
+            for (x, c) in [(x0, color), (x1, clear)] {
+                mesh.colored_vertex(pos2(x, rect.top()), c);
+                mesh.colored_vertex(pos2(x, rect.bottom()), c);
+            }
+            mesh.add_triangle(0, 1, 2);
+            mesh.add_triangle(2, 1, 3);
+            ui.painter().add(mesh);
+        }
+    }
+}
+
+/// Tabs in a row that can be swiped; returns the one tapped.
+pub fn tabs(ui: &mut Ui, id: &str, names: &[&str], open: usize) -> Option<usize> {
+    let mut picked = None;
+    egui::ScrollArea::horizontal().id_salt(("tabs", id)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            for (i, name) in names.iter().enumerate() {
+                let on = i == open;
+                let font = if on { strong(14.0) } else { FontId::proportional(14.0) };
+                let galley = ui.painter().layout_no_wrap((*name).to_owned(), font, if on { TEXT } else { DIM });
+                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 36.0), Sense::click());
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+                if on {
+                    let line = Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(18.0, 3.0));
+                    ui.painter().rect_filled(line, 2, ACCENT);
+                }
+                if resp.clicked() {
+                    picked = Some(i);
+                    resp.scroll_to_me(None);
+                }
+            }
+        });
+    });
+    picked
+}
+
+/// A setting that is on or off, with a switch at the end of the row.
+pub fn switch(ui: &mut Ui, label: &str, detail: &str, on: &mut bool) -> Response {
+    let height = if detail.is_empty() { 44.0 } else { 54.0 };
+    let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+    if resp.clicked() {
+        *on = !*on;
+        resp.mark_changed();
+    }
+    let p = ui.painter();
+    let text = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 58.0, rect.bottom())));
+    let y = if detail.is_empty() { rect.center().y } else { rect.center().y - 9.0 };
+    text.text(pos2(rect.left(), y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.5), TEXT);
+    if !detail.is_empty() {
+        text.text(pos2(rect.left(), y + 19.0), egui::Align2::LEFT_CENTER, detail, FontId::proportional(12.0), DIM);
+    }
+    let how = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
+    let track = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(46.0, 28.0));
+    let fill = if *on { ACCENT } else { RAISED };
+    p.rect_filled(track, 14, fill);
+    p.circle_filled(pos2(track.left() + 14.0 + how * 18.0, track.center().y), 11.0, Color32::WHITE);
+    resp
+}
+
+/// A setting that slides. Under a finger its whole row can be dragged from
+/// wherever it is touched, so a slip never makes it jump; a tap on the line
+/// sets it there, a double tap puts it back to its usual value, and a swipe
+/// up or down scrolls the settings instead. Computers get a plain slider
+/// with a box for typing.
+pub struct Slide<'a> {
+    label: &'a str,
+    range: (f64, f64),
+    log: bool,
+    neutral: Option<f64>,
+    show: &'a dyn Fn(f64) -> String,
+}
+
+/// What a touch on a slider turned out to be.
+#[derive(Clone, Copy)]
+enum Grip {
+    Slide { x0: f32, at0: f32 },
+    Scroll,
+}
+
+/// Room for a slider's name.
+const LABEL_W: f32 = 82.0;
+
+pub fn pct(v: f64) -> String {
+    format!("{:.0}%", v * 100.0)
+}
+
+pub fn signed(v: f64) -> String {
+    let v = (v * 100.0).round();
+    if v == 0.0 { "0".into() } else { format!("{v:+.0}") }
+}
+
+pub fn degrees(v: f64) -> String {
+    format!("{v:.0}°")
+}
+
+pub fn seconds(v: f64) -> String {
+    format!("{v:.1} s")
+}
+
+pub fn times(v: f64) -> String {
+    let s = format!("{v:.2}");
+    format!("{}x", s.trim_end_matches('0').trim_end_matches('.'))
+}
+
+impl<'a> Slide<'a> {
+    pub fn new(label: &'a str, range: RangeInclusive<f64>, show: &'a dyn Fn(f64) -> String) -> Self {
+        Slide { label, range: (*range.start(), *range.end()), log: false, neutral: None, show }
+    }
+
+    /// Even steps in how many times bigger, not in how much bigger.
+    pub fn log(mut self) -> Self {
+        self.log = true;
+        self
+    }
+
+    /// The usual value: the line fills from there, and it is a little sticky.
+    pub fn neutral(mut self, v: f64) -> Self {
+        self.neutral = Some(v);
+        self
+    }
+
+    fn to_line(&self, v: f64) -> f32 {
+        let (lo, hi) = self.range;
+        let v = v.clamp(lo, hi);
+        (if self.log { (v / lo).ln() / (hi / lo).ln() } else { (v - lo) / (hi - lo) }) as f32
+    }
+
+    fn value_at(&self, at: f32) -> f64 {
+        let (lo, hi) = self.range;
+        let at = at.clamp(0.0, 1.0) as f64;
+        if self.log { lo * (hi / lo).powf(at) } else { lo + (hi - lo) * at }
+    }
+
+    pub fn ui<N: egui::emath::Numeric>(self, ui: &mut Ui, value: &mut N) -> Response {
+        if touch(ui.ctx()) { self.finger(ui, value) } else { self.mouse(ui, value) }
+    }
+
+    fn mouse<N: egui::emath::Numeric>(self, ui: &mut Ui, value: &mut N) -> Response {
+        ui.horizontal(|ui| {
+            if !self.label.is_empty() {
+                ui.add_sized([78.0, 20.0], egui::Label::new(RichText::new(self.label).color(DIM)));
+            }
+            ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x - 76.0).clamp(40.0, 420.0);
+            let (lo, hi) = self.range;
+            let show = self.show;
+            let mut v = value.to_f64();
+            let mut resp = ui.add(egui::Slider::new(&mut v, lo..=hi).logarithmic(self.log).custom_formatter(move |v, _| show(v)));
+            if resp.changed() {
+                *value = N::from_f64(v);
+            }
+            if let Some(n) = self.neutral.filter(|_| resp.double_clicked()) {
+                *value = N::from_f64(n);
+                resp.mark_changed();
+            }
+            resp
+        })
+        .inner
+    }
+
+    fn finger<N: egui::emath::Numeric>(self, ui: &mut Ui, value: &mut N) -> Response {
+        let (row, mut resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 42.0), Sense::click_and_drag());
+        let label_w = if self.label.is_empty() { 12.0 } else { LABEL_W };
+        let line = Rect::from_min_max(pos2(row.left() + label_w, row.center().y - 2.0), pos2(row.right() - 62.0, row.center().y + 2.0));
+        let key = resp.id.with("grip");
+        let before = value.to_f64();
+        let mut now = before;
+        let sticky = |at: f32| match self.neutral {
+            Some(n) if (at - self.to_line(n)).abs() < 0.018 => n,
+            _ => self.value_at(at),
+        };
+        if resp.drag_started() {
+            let d = resp.total_drag_delta().unwrap_or_default();
+            let x = resp.interact_pointer_pos().map_or(0.0, |p| p.x);
+            let grip = if d.y.abs() > d.x.abs() { Grip::Scroll } else { Grip::Slide { x0: x, at0: self.to_line(before) } };
+            ui.data_mut(|m| m.insert_temp(key, grip));
+        }
+        if resp.dragged() {
+            match (ui.data(|m| m.get_temp::<Grip>(key)), resp.interact_pointer_pos()) {
+                (Some(Grip::Slide { x0, at0 }), Some(p)) => now = sticky(at0 + (p.x - x0) / line.width()),
+                (Some(Grip::Scroll), _) => ui.scroll_with_delta_animation(vec2(0.0, resp.drag_delta().y), egui::style::ScrollAnimation::none()),
+                _ => {}
+            }
+        }
+        if let (true, Some(n)) = (resp.double_clicked(), self.neutral) {
+            now = n;
+        } else if let Some(p) = resp.interact_pointer_pos().filter(|p| resp.clicked() && p.x > line.left() - 14.0 && p.x < line.right() + 14.0) {
+            now = sticky((p.x - line.left()) / line.width());
+        }
+        if now != before {
+            *value = N::from_f64(now);
+            resp.mark_changed();
+            let edge = |v: f64| Some(v) == self.neutral || v == self.range.0 || v == self.range.1;
+            if edge(now) {
+                crate::platform::haptic();
+            }
+        }
+
+        let held = resp.is_pointer_button_down_on() || resp.dragged();
+        let ink = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.6) };
+        let p = ui.painter();
+        if !self.label.is_empty() {
+            p.text(row.left_center(), egui::Align2::LEFT_CENTER, self.label, FontId::proportional(13.5), if held { TEXT } else { DIM });
+        }
+        let x = |at: f32| line.left() + line.width() * at.clamp(0.0, 1.0);
+        let (from, to) = (x(self.to_line(self.neutral.unwrap_or(self.range.0))), x(self.to_line(now)));
+        p.rect_filled(line, 2, RAISED.gamma_multiply(1.35));
+        let fill = if ui.is_enabled() { ACCENT } else { DIM };
+        p.rect_filled(Rect::from_x_y_ranges(from.min(to)..=from.max(to), line.y_range()), 2, fill);
+        if self.neutral.is_some_and(|n| n != self.range.0) {
+            p.circle_filled(pos2(from, line.center().y), 3.0, fill);
+        }
+        p.circle_filled(pos2(to, line.center().y + 1.0), if held { 13.0 } else { 11.0 }, Color32::from_black_alpha(90));
+        p.circle_filled(pos2(to, line.center().y), if held { 12.0 } else { 10.0 }, ink);
+        p.text(row.right_center(), egui::Align2::RIGHT_CENTER, (self.show)(now), strong(13.0), ink);
+        resp
+    }
+}
+
+/// A box for typing. Phones open their own keyboard window for it (the only
+/// way every keyboard works there: suggestions, swiping, any language).
+/// With `focus` it is ready to be typed over at once.
+pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_lines: bool, focus: bool) -> Response {
+    if crate::platform::OWN_KEYBOARD {
+        let shown = if text.trim().is_empty() { hint } else { text.trim_end() };
+        let color = if text.trim().is_empty() { DIM } else { TEXT };
+        let height = 46.0;
+        let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
+        ui.painter().rect_filled(rect, 12, BG);
+        ui.painter().rect_stroke(rect, 12, Stroke::new(1.0, RAISED), StrokeKind::Inside);
+        let inner = ui.painter().with_clip_rect(rect.shrink2(vec2(12.0, 0.0)).with_max_x(rect.right() - 40.0));
+        let galley = inner.layout_no_wrap(shown.replace('\n', "  "), FontId::proportional(16.0), color);
+        inner.galley(pos2(rect.left() + 14.0, rect.center().y - galley.size().y / 2.0), galley, color);
+        Icon::Edit.paint_sized(ui.painter(), rect.right_center() - vec2(22.0, 0.0), DIM, 0.8);
+        if resp.clicked() || focus {
+            crate::platform::edit_text(key, text, hint, many_lines, focus);
+        }
+        if let Some(new) = crate::platform::edited_text(key) {
+            if new != *text {
+                *text = new;
+                resp.mark_changed();
+            }
+        }
+        return resp;
+    }
+    let id = egui::Id::NULL.with(("text-input", key));
+    let edit = if many_lines { egui::TextEdit::multiline(text).desired_rows(2) } else { egui::TextEdit::singleline(text) };
+    let resp = ui.add(edit.id(id).hint_text(hint).font(FontId::proportional(16.0)).margin(vec2(12.0, 10.0)).desired_width(f32::INFINITY));
+    if focus {
+        resp.request_focus();
+        let mut state = egui::text_edit::TextEditState::load(ui.ctx(), id).unwrap_or_default();
+        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(text.chars().count()));
+        state.cursor.set_char_range(Some(all));
+        state.store(ui.ctx(), id);
+    }
+    resp
+}
+
+/// A square button with a drawn picture and a caption under it.
+pub fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 66.0), Sense::click());
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    let fill = if selected { ACCENT.gamma_multiply(0.2) } else if hot { RAISED.gamma_multiply(1.3) } else { RAISED };
+    ui.painter().rect_filled(rect, 12, fill);
+    if selected {
+        ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
+    }
+    let icon = Rect::from_min_size(rect.min + Vec2::new(13.0, 8.0), Vec2::new(40.0, 34.0));
+    draw(ui.painter(), icon, if selected { ACCENT } else { TEXT });
+    let color = if selected { ACCENT } else { TEXT };
     ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, FontId::proportional(11.5), color);
     resp
 }
@@ -185,12 +570,47 @@ pub enum Icon {
     Extract,
     /// Three dots: more actions.
     More,
+    /// A pencil.
+    Edit,
+    /// Cut away what is before (after) the playhead.
+    TrimLeft,
+    TrimRight,
+    /// A snowflake: hold one picture.
+    Freeze,
+    /// Two arrows in a circle: put another file in its place.
+    Replace,
+    /// A square leaving a trail: animations.
+    Animate,
+    /// Corners pointing outwards: full screen.
+    Expand,
+    /// An arrow both ways: drag to size and turn.
+    Resize,
+    /// Two frames of different shapes: the video's format.
+    Format,
+    Share,
+    Info,
+    /// Lines of text, lined up.
+    AlignLeft,
+    AlignCenter,
+    AlignRight,
+    /// A frame with overlapping corners.
+    Crop,
+    /// An arrow running backwards.
+    Reverse,
+    Mic,
+    /// A smiling face.
+    Smile,
 }
 
 impl Icon {
     pub fn paint(self, p: &egui::Painter, c: egui::Pos2, color: Color32) {
-        let s = Stroke::new(2.0, color);
-        let v = |x: f32, y: f32| c + Vec2::new(x, y);
+        self.paint_sized(p, c, color, 1.0);
+    }
+
+    /// Icons are about 20 points across; `k` times that.
+    pub fn paint_sized(self, p: &egui::Painter, c: egui::Pos2, color: Color32, k: f32) {
+        let s = Stroke::new((1.8 * k).max(1.2), color);
+        let v = |x: f32, y: f32| c + Vec2::new(x, y) * k;
         let line = |a: (f32, f32), b: (f32, f32)| {
             p.line_segment([v(a.0, a.1), v(b.0, b.1)], s);
         };
@@ -198,6 +618,13 @@ impl Icon {
             p.rect_stroke(egui::Rect::from_min_max(v(x0, y0), v(x1, y1)), 2, s, StrokeKind::Middle);
         };
         match self {
+            Icon::Resize => {
+                line((-6.0, -6.0), (6.0, 6.0));
+                for d in [-1.0, 1.0] {
+                    line((6.5 * d, 6.5 * d), (6.5 * d, 0.5 * d));
+                    line((6.5 * d, 6.5 * d), (0.5 * d, 6.5 * d));
+                }
+            }
             Icon::Plus => {
                 line((-8.0, 0.0), (8.0, 0.0));
                 line((0.0, -8.0), (0.0, 8.0));
@@ -208,7 +635,7 @@ impl Icon {
                 line((-3.0, 8.0), (3.0, 8.0));
             }
             Icon::Music => {
-                p.circle_filled(v(-5.0, 6.0), 3.5, color);
+                p.circle_filled(v(-5.0, 6.0), 3.5 * k, color);
                 line((-1.5, 6.0), (-1.5, -8.0));
                 line((-1.5, -8.0), (7.0, -5.0));
             }
@@ -223,7 +650,7 @@ impl Icon {
                 rect(-6.0, -6.0, 6.0, 9.0);
             }
             Icon::Speed => {
-                p.circle_stroke(c, 9.0, s);
+                p.circle_stroke(c, 9.0 * k, s);
                 line((0.0, 0.0), (5.0, -5.0));
             }
             Icon::Volume => {
@@ -238,9 +665,9 @@ impl Icon {
                 rect(-9.0, -4.0, 9.0, 4.0);
             }
             Icon::Filter => {
-                p.circle_stroke(v(-4.0, -3.0), 6.0, s);
-                p.circle_stroke(v(4.0, -3.0), 6.0, s);
-                p.circle_stroke(v(0.0, 4.0), 6.0, s);
+                p.circle_stroke(v(-4.0, -3.0), 6.0 * k, s);
+                p.circle_stroke(v(4.0, -3.0), 6.0 * k, s);
+                p.circle_stroke(v(0.0, 4.0), 6.0 * k, s);
             }
             Icon::Transition => {
                 rect(-10.0, -7.0, -1.0, 7.0);
@@ -276,14 +703,14 @@ impl Icon {
                 // A frame with corner handles.
                 rect(-7.0, -7.0, 7.0, 7.0);
                 for (x, y) in [(-7.0, -7.0), (7.0, -7.0), (7.0, 7.0), (-7.0, 7.0)] {
-                    p.circle_filled(v(x, y), 3.0, color);
+                    p.circle_filled(v(x, y), 3.0 * k, color);
                 }
             }
             Icon::Adjust => {
                 // Three sliders.
                 for (y, knob) in [(-7.0, 3.0), (0.0, -4.0), (7.0, 1.0)] {
                     line((-9.0, y), (9.0, y));
-                    p.circle_filled(v(knob, y), 3.0, color);
+                    p.circle_filled(v(knob, y), 3.0 * k, color);
                 }
             }
             Icon::Copy => {
@@ -297,12 +724,12 @@ impl Icon {
             Icon::Film => {
                 rect(-9.0, -7.0, 9.0, 7.0);
                 for x in [-5.0, 0.0, 5.0] {
-                    p.rect_filled(egui::Rect::from_center_size(v(x, -4.5), Vec2::splat(2.2)), 0, color);
-                    p.rect_filled(egui::Rect::from_center_size(v(x, 4.5), Vec2::splat(2.2)), 0, color);
+                    p.rect_filled(egui::Rect::from_center_size(v(x, -4.5), Vec2::splat(2.2 * k)), 0, color);
+                    p.rect_filled(egui::Rect::from_center_size(v(x, 4.5), Vec2::splat(2.2 * k)), 0, color);
                 }
             }
             Icon::Opacity => {
-                p.circle_stroke(c, 9.0, s);
+                p.circle_stroke(c, 9.0 * k, s);
                 p.add(egui::Shape::convex_polygon(vec![v(0.0, -9.0), v(6.4, -6.4), v(9.0, 0.0), v(6.4, 6.4), v(0.0, 9.0)], color, Stroke::NONE));
             }
             Icon::Cutout => {
@@ -314,7 +741,7 @@ impl Icon {
                     line((-9.0, o), (-9.0, o + 4.0));
                     line((9.0, o), (9.0, o + 4.0));
                 }
-                p.circle_filled(v(0.0, -2.5), 3.0, color);
+                p.circle_filled(v(0.0, -2.5), 3.0 * k, color);
                 line((-4.5, 6.0), (0.0, 2.0));
                 line((0.0, 2.0), (4.5, 6.0));
             }
@@ -334,7 +761,7 @@ impl Icon {
             Icon::Magnet => {
                 // A horseshoe magnet, poles up.
                 let points: Vec<egui::Pos2> =
-                    (0..=12).map(|k| std::f32::consts::PI * k as f32 / 12.0).map(|a| v(-6.0 * a.cos(), 1.0 + 6.0 * a.sin())).collect();
+                    (0..=12).map(|n| std::f32::consts::PI * n as f32 / 12.0).map(|a| v(-6.0 * a.cos(), 1.0 + 6.0 * a.sin())).collect();
                 p.add(egui::Shape::line(points, s));
                 line((-6.0, 1.0), (-6.0, -8.0));
                 line((6.0, 1.0), (6.0, -8.0));
@@ -360,14 +787,14 @@ impl Icon {
             Icon::Warning => {
                 p.add(egui::Shape::convex_polygon(vec![v(0.0, -8.0), v(8.0, 7.0), v(-8.0, 7.0)], color, Stroke::NONE));
                 p.line_segment([v(0.0, -3.0), v(0.0, 2.0)], Stroke::new(2.0, Color32::BLACK));
-                p.circle_filled(v(0.0, 4.5), 1.1, Color32::BLACK);
+                p.circle_filled(v(0.0, 4.5), 1.1 * k, Color32::BLACK);
             }
             Icon::Play => {
                 p.add(egui::Shape::convex_polygon(vec![v(-6.0, -9.0), v(9.0, 0.0), v(-6.0, 9.0)], color, Stroke::NONE));
             }
             Icon::Shape => {
                 p.rect_stroke(egui::Rect::from_min_max(v(-9.0, -9.0), v(2.0, 2.0)), 1, s, StrokeKind::Middle);
-                p.circle_filled(v(4.0, 4.0), 5.5, color);
+                p.circle_filled(v(4.0, 4.0), 5.5 * k, color);
             }
             Icon::Paste => {
                 rect(-7.0, -6.0, 7.0, 9.0);
@@ -383,27 +810,129 @@ impl Icon {
             }
             Icon::Mask => {
                 rect(-9.0, -8.0, 9.0, 8.0);
-                p.circle_filled(c, 5.0, color);
+                p.circle_filled(c, 5.0 * k, color);
             }
             Icon::Equaliser => {
                 for (x, top, knob) in [(-6.0, -8.0, 2.0), (0.0, -8.0, -4.0), (6.0, -8.0, 4.0)] {
                     line((x, top), (x, 8.0));
-                    p.rect_filled(egui::Rect::from_center_size(v(x, knob), Vec2::new(6.0, 3.0)), 1, color);
+                    p.rect_filled(egui::Rect::from_center_size(v(x, knob), Vec2::new(6.0, 3.0) * k), 1, color);
                 }
             }
             Icon::Extract => {
                 // A film frame with a wave coming out of it.
                 rect(-9.0, -7.0, -1.0, 7.0);
-                let wave: Vec<egui::Pos2> = (0..=12).map(|k| {
-                    let x = 1.0 + k as f32 * 0.7;
-                    v(x, (k as f32 * 1.1).sin() * 4.0)
+                let wave: Vec<egui::Pos2> = (0..=12).map(|n| {
+                    let x = 1.0 + n as f32 * 0.7;
+                    v(x, (n as f32 * 1.1).sin() * 4.0)
                 }).collect();
                 p.add(egui::Shape::line(wave, s));
             }
             Icon::More => {
                 for x in [-6.0, 0.0, 6.0] {
-                    p.circle_filled(v(x, 0.0), 2.0, color);
+                    p.circle_filled(v(x, 0.0), 2.0 * k, color);
                 }
+            }
+            Icon::Edit => {
+                p.add(egui::Shape::closed_line(vec![v(-8.0, 8.0), v(-7.0, 3.5), v(4.0, -7.5), v(7.5, -4.0), v(-3.5, 7.0)], s));
+                line((1.5, -5.0), (5.0, -1.5));
+            }
+            Icon::TrimLeft | Icon::TrimRight => {
+                // What is cut away is dashed, what stays is solid.
+                let d = if self == Icon::TrimLeft { 1.0 } else { -1.0 };
+                line((0.0, -10.0), (0.0, 10.0));
+                p.rect_filled(egui::Rect::from_two_pos(v(3.0 * d, -5.5), v(10.0 * d, 5.5)), 2.0 * k, color);
+                for y in [-5.0, 5.0] {
+                    line((-3.5 * d, y), (-5.5 * d, y));
+                    line((-8.0 * d, y), (-10.0 * d, y));
+                }
+                line((-10.0 * d, -1.5), (-10.0 * d, 1.5));
+            }
+            Icon::Freeze => {
+                for turn in 0..3 {
+                    let a = turn as f32 * std::f32::consts::PI / 3.0 + std::f32::consts::FRAC_PI_2;
+                    let (x, y) = (a.cos(), a.sin());
+                    line((-9.5 * x, -9.5 * y), (9.5 * x, 9.5 * y));
+                    for end in [-1.0, 1.0] {
+                        for side in [-0.6f32, 0.6] {
+                            let b = a + side;
+                            line((6.0 * x * end, 6.0 * y * end), ((6.0 * x + 3.6 * b.cos()) * end, (6.0 * y + 3.6 * b.sin()) * end));
+                        }
+                    }
+                }
+            }
+            Icon::Replace => {
+                for d in [1.0, -1.0] {
+                    let arc = |n: i32| {
+                        let a = (-160.0 + n as f32 * 14.0f32).to_radians();
+                        v(a.cos() * 8.5 * d, a.sin() * 8.5 * d)
+                    };
+                    p.add(egui::Shape::line((0..=10).map(arc).collect(), s));
+                    line((8.0 * d, -3.0 * d), (8.8 * d, -8.0 * d));
+                    line((8.0 * d, -3.0 * d), (3.4 * d, -3.6 * d));
+                }
+            }
+            Icon::Animate => {
+                p.rect_filled(egui::Rect::from_min_max(v(0.0, -6.0), v(10.0, 4.0)), 2.5 * k, color);
+                line((-9.0, -4.5), (-3.5, -4.5));
+                line((-6.5, 0.0), (-3.5, 0.0));
+                line((-9.0, 4.0), (-3.5, 4.0));
+                line((-3.0, 8.5), (7.0, 8.5));
+            }
+            Icon::Expand => {
+                for (x, y) in [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)] {
+                    line((8.0 * x, 8.0 * y), (3.0 * x, 8.0 * y));
+                    line((8.0 * x, 8.0 * y), (8.0 * x, 3.0 * y));
+                }
+            }
+            Icon::Format => {
+                rect(-9.0, -9.0, 1.0, 9.0);
+                line((4.5, -2.0), (9.5, -2.0));
+                line((9.5, -2.0), (9.5, 9.0));
+                line((9.5, 9.0), (4.5, 9.0));
+            }
+            Icon::Share => {
+                line((0.0, 3.0), (0.0, -9.0));
+                line((0.0, -9.0), (-4.5, -4.5));
+                line((0.0, -9.0), (4.5, -4.5));
+                p.add(egui::Shape::line(vec![v(-4.0, -1.0), v(-8.0, -1.0), v(-8.0, 9.0), v(8.0, 9.0), v(8.0, -1.0), v(4.0, -1.0)], s));
+            }
+            Icon::Info => {
+                p.circle_stroke(c, 9.0 * k, s);
+                line((0.0, -0.5), (0.0, 5.0));
+                p.circle_filled(v(0.0, -4.2), 1.3 * k, color);
+            }
+            Icon::AlignLeft | Icon::AlignCenter | Icon::AlignRight => {
+                for (y, w) in [(-6.0, 8.0), (0.0, 4.5), (6.0, 7.0)] {
+                    let shift = match self {
+                        Icon::AlignLeft => w - 8.0,
+                        Icon::AlignRight => 8.0 - w,
+                        _ => 0.0,
+                    };
+                    line((shift - w, y), (shift + w, y));
+                }
+            }
+            Icon::Crop => {
+                p.add(egui::Shape::line(vec![v(-5.0, -10.0), v(-5.0, 5.0), v(10.0, 5.0)], s));
+                p.add(egui::Shape::line(vec![v(-10.0, -5.0), v(5.0, -5.0), v(5.0, 10.0)], s));
+            }
+            Icon::Reverse => {
+                for x in [-1.0, 8.0] {
+                    p.add(egui::Shape::convex_polygon(vec![v(x, -7.0), v(x, 7.0), v(x - 8.5, 0.0)], color, Stroke::NONE));
+                }
+            }
+            Icon::Mic => {
+                p.rect_filled(egui::Rect::from_min_max(v(-3.5, -9.5), v(3.5, 2.0)), 3.5 * k, color);
+                let cup: Vec<egui::Pos2> = (0..=12).map(|n| std::f32::consts::PI * n as f32 / 12.0).map(|a| v(-7.0 * a.cos(), -1.0 + 7.0 * a.sin())).collect();
+                p.add(egui::Shape::line(cup, s));
+                line((0.0, 6.0), (0.0, 9.5));
+                line((-3.5, 9.5), (3.5, 9.5));
+            }
+            Icon::Smile => {
+                p.circle_stroke(c, 9.0 * k, s);
+                p.circle_filled(v(-3.2, -2.5), 1.4 * k, color);
+                p.circle_filled(v(3.2, -2.5), 1.4 * k, color);
+                let smile: Vec<egui::Pos2> = (0..=10).map(|n| (20.0 + n as f32 * 14.0f32).to_radians()).map(|a| v(5.0 * a.cos(), 0.8 + 4.4 * a.sin())).collect();
+                p.add(egui::Shape::line(smile, s));
             }
             Icon::Pause => {
                 p.rect_filled(egui::Rect::from_min_max(v(-7.0, -9.0), v(-2.0, 9.0)), 1, color);
@@ -441,11 +970,21 @@ pub fn align_pad(ui: &mut Ui) -> Option<(i8, i8)> {
     picked
 }
 
+/// A square icon-only button that stays lit while `on`.
+pub fn icon_toggle(ui: &mut Ui, icon: Icon, size: f32, on: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
+    if on || resp.hovered() {
+        ui.painter().rect_filled(rect, 10, if on { ACCENT.gamma_multiply(0.2) } else { RAISED });
+    }
+    icon.paint(ui.painter(), rect.center(), if on { ACCENT } else { TEXT });
+    resp
+}
+
 /// A round icon-only button.
 pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
     let color = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.5) };
-    if resp.hovered() {
+    if resp.hovered() || resp.is_pointer_button_down_on() {
         ui.painter().circle_filled(rect.center(), size / 2.0, RAISED);
     }
     icon.paint(ui.painter(), rect.center(), color);
