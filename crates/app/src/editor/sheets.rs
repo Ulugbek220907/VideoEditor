@@ -114,12 +114,12 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
     let open_id = egui::Id::NULL.with(("own-colour", key));
     let mut own = ui.data(|d| d.get_temp::<bool>(open_id)).unwrap_or(false);
     let wide = !widgets::touch(ui.ctx());
-    let size = if wide { 30.0 } else { 40.0 };
+    let size = if wide { 32.0 } else { widgets::FINGER };
     chip_rows(ui, wide, key, |ui| {
-        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        ui.spacing_mut().item_spacing = Vec2::ZERO;
         // Any colour: a ring of all of them.
         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
-        let r = size * 0.36;
+        let r = size * 0.34;
         for k in 0..24 {
             let a = k as f32 * std::f32::consts::TAU / 24.0;
             let (d, e) = (Vec2::angled(a), Vec2::angled(a + 0.29));
@@ -127,7 +127,7 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
             ui.painter().add(egui::Shape::convex_polygon(quad, Hsva::new(k as f32 / 24.0, 0.85, 1.0, 1.0), Stroke::NONE));
         }
         if own {
-            ui.painter().circle_stroke(rect.center(), size * 0.43, Stroke::new(2.5, ACCENT));
+            ui.painter().circle_stroke(rect.center(), size * 0.41, Stroke::new(2.5, ACCENT));
         }
         if resp.on_hover_text("Any colour").clicked() {
             own = !own;
@@ -135,9 +135,9 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
         for color in COLORS {
             let (rect, resp) = ui.allocate_exact_size(Vec2::splat(size), Sense::click());
             let on = current == color;
-            ui.painter().circle_filled(rect.center(), size * 0.36, Color32::from_rgb(color[0], color[1], color[2]));
+            ui.painter().circle_filled(rect.center(), size * 0.34, Color32::from_rgb(color[0], color[1], color[2]));
             let ring = if on { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.0, Color32::from_white_alpha(50)) };
-            ui.painter().circle_stroke(rect.center(), size * if on { 0.43 } else { 0.36 }, ring);
+            ui.painter().circle_stroke(rect.center(), size * if on { 0.41 } else { 0.34 }, ring);
             if resp.clicked() {
                 picked = Some(color);
             }
@@ -179,7 +179,7 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
 
 /// A bar of colours to slide along; returns the new place (0 to 1).
 fn strip(ui: &mut Ui, name: &str, value: f32, color: impl Fn(f32) -> Hsva) -> Option<f32> {
-    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 36.0), Sense::click_and_drag());
+    let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), widgets::hit(ui)), Sense::click_and_drag());
     ui.painter().text(row.left_center(), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), DIM);
     let bar = Rect::from_min_max(pos2(row.left() + 82.0, row.center().y - 11.0), pos2(row.right() - 8.0, row.center().y + 11.0));
     let mut mesh = egui::Mesh::default();
@@ -210,7 +210,7 @@ pub(crate) fn chip_rows(ui: &mut Ui, wrap: bool, id: &str, add: impl FnOnce(&mut
     if wrap {
         ui.horizontal_wrapped(add);
     } else {
-        egui::ScrollArea::horizontal().id_salt(id).show(ui, |ui| ui.horizontal(add));
+        widgets::swipe_row(ui, id, widgets::PANEL, add);
     }
 }
 
@@ -238,7 +238,8 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
     } else {
         *open = (*open).min(all.len() - 1);
         chip_rows(ui, false, "adjust", |ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.add_space(-8.0);
             for (i, (label, value)) in all.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
                 let on = *open == i;
@@ -415,7 +416,7 @@ impl Editor {
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {
-                    ui.colored_label(DIM, "Boxes, circles and arrows to point things out, or banners behind text");
+                    widgets::note(ui, "Boxes, circles and arrows to point things out, or banners behind text");
                 }
                 ui.horizontal_wrapped(|ui| {
                     for kind in ShapeKind::ALL {
@@ -439,7 +440,7 @@ impl Editor {
                 let open = &mut self.adjust_open;
                 let Some(f) = self.project.filter_item_mut(id) else { return };
                 if wide {
-                    ui.colored_label(DIM, "Changes the colours of everything under this filter");
+                    widgets::note(ui, "Changes the colours of everything under this filter");
                 }
                 adjust_ui(ui, &mut f.adjust, wide, open);
                 let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
@@ -466,7 +467,7 @@ impl Editor {
                 if speed_ui(ui, &mut speed, source) {
                     self.project.set_audio_speed(id, speed);
                 }
-                ui.colored_label(DIM, "Faster sounds higher, slower sounds deeper");
+                widgets::note(ui, "Faster sounds higher, slower sounds deeper");
             }
             (Sheet::Volume, Selection::Clip(id) | Selection::Overlay(id)) => self.clip_volume_ui(ui, id),
             (Sheet::Volume, Selection::Audio(id)) => self.audio_volume_ui(ui, id),
@@ -492,7 +493,7 @@ impl Editor {
                         }
                     }
                 });
-                ui.colored_label(DIM, match c.fit {
+                widgets::note(ui, match c.fit {
                     Fit::Fit => "The whole picture, with black around it",
                     Fit::Fill => "Fills the frame; the edges are cut off",
                     Fit::Blur => "The whole picture over a blurred copy of itself",
@@ -522,7 +523,7 @@ impl Editor {
             (Sheet::Cutout, Selection::Clip(id) | Selection::Overlay(id)) => {
                 let picking = &mut self.picking_key;
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                ui.colored_label(DIM, "Makes one colour see-through: a green screen, or any plain background");
+                widgets::note(ui, "Makes one colour see-through: a green screen, or any plain background");
                 let tolerance = c.key.map_or(0.2, |k| k.tolerance);
                 chip_rows(ui, wide, "keys", |ui| {
                     if chip(ui, c.key.is_none(), "Off").clicked() {
@@ -574,7 +575,7 @@ impl Editor {
             }
             ui.vertical(|ui| {
                 ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+                    ui.spacing_mut().item_spacing = vec2(8.0, if widgets::touch(ui.ctx()) { 0.0 } else { 8.0 });
                     if chip(ui, false, "Turn 90°").clicked() {
                         c.xform.rotation = ((c.xform.rotation / 90.0).round() * 90.0 + 90.0 + 180.0).rem_euclid(360.0) - 180.0;
                     }
@@ -621,7 +622,7 @@ impl Editor {
                 }
             }
         });
-        ui.colored_label(DIM, "Drag the edges on the picture, or drag inside to move the part that stays");
+        widgets::note(ui, "Drag the edges on the picture, or drag inside to move the part that stays");
     }
 
     /// The project's shape, quality and frame rate, and how editing behaves.
@@ -680,11 +681,11 @@ impl Editor {
         let t = self.time;
         let Some(c) = self.project.any_clip(id) else { return };
         if !c.has_audio || c.kind != ClipKind::Video {
-            ui.colored_label(DIM, "This clip has no sound");
+            widgets::note(ui, "This clip has no sound");
             return;
         }
         if c.detached {
-            ui.colored_label(DIM, "This clip's sound was moved to the audio track: select it there to change it.");
+            widgets::note(ui, "This clip's sound was moved to the audio track: select it there to change it.");
             return;
         }
         let (path, range, playhead) = (c.path.clone(), (c.start, c.end), source_at(c, start, t));
@@ -774,7 +775,7 @@ impl Editor {
         let Some(f) = self.project.filter_item(id) else { return };
         let (current, strength, adjust) = (f.filter, f.strength, f.adjust);
         if self.wide {
-            ui.colored_label(DIM, "Colours everything under it on the timeline; drag its ends there to change when");
+            widgets::note(ui, "Colours everything under it on the timeline; drag its ends there to change when");
         }
         let choice = self.filter_grid(ui, source, current, strength, adjust);
         let Some(f) = self.project.filter_item_mut(id) else { return };
@@ -845,7 +846,7 @@ impl Editor {
                 names.push("My looks");
             }
             self.filter_tab = self.filter_tab.min(names.len() - 1);
-            if let Some(i) = widgets::tabs(ui, "filters", &names, self.filter_tab) {
+            if let Some(i) = widgets::tabs(ui, "filters", widgets::PANEL, &names, self.filter_tab) {
                 self.filter_tab = i;
             }
             let tab = self.filter_tab;
@@ -914,7 +915,7 @@ impl Editor {
                         });
                     }
                 });
-                ui.colored_label(DIM, egui::RichText::new("Right click or long press a look to delete it").small());
+                widgets::note(ui, "Right click or long press a look to delete it");
             }
         });
         if let Some(i) = remove {
@@ -1044,7 +1045,7 @@ impl Editor {
                 s.x = place_at(col, span(0, out_w as f32));
                 s.y = place_at(row, span(1, out_h as f32));
             }
-            if !line && chip(ui, false, "Same width and height").clicked() {
+            if !line && chip(ui, false, "Equal sides").clicked() {
                 s.h = s.w;
             }
         });
@@ -1095,7 +1096,7 @@ fn speed_ui(ui: &mut Ui, speed: &mut f64, source: f64) -> bool {
         // Speeds people can read.
         *speed = (*speed * 20.0).round() / 20.0;
     }
-    ui.colored_label(DIM, format!("{:.1} s becomes {:.1} s", source, source / speed.max(0.01)));
+    widgets::note(ui, format!("{:.1} s becomes {:.1} s", source, source / speed.max(0.01)));
     *speed != before
 }
 
@@ -1179,10 +1180,10 @@ fn mask_ui(ui: &mut Ui, mask: &mut Option<Mask>, wide: bool) {
         }
     });
     let Some(m) = mask else {
-        ui.colored_label(DIM, "Shows only part of the picture: a circle for a face, a split for two clips side by side");
+        widgets::note(ui, "Shows only part of the picture: a circle for a face, a split for two clips side by side");
         return;
     };
-    ui.colored_label(DIM, egui::RichText::new("Drag on the picture to move the mask while this is open").small());
+    widgets::note(ui, "Drag on the picture to move the mask while this is open");
     let band = m.shape == MaskShape::Band;
     if m.shape != MaskShape::Linear {
         if !band {

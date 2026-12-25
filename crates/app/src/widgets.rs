@@ -85,13 +85,76 @@ pub fn apply_theme(ctx: &egui::Context) {
     });
 }
 
-/// Whether the phone layout is on: settings are then made for fingers.
+/// Distances between and around things, in points. One scale for every
+/// screen (the steps that Material, Fluent and Carbon have in common), so
+/// that things line up with each other.
+pub mod gap {
+    pub const XS: f32 = 4.0;
+    pub const S: f32 = 8.0;
+    pub const M: f32 = 12.0;
+    /// Also the margin at the sides of a phone's screen.
+    pub const L: f32 = 16.0;
+    /// Also the margin at the sides of a tablet's screen.
+    pub const XL: f32 = 24.0;
+    pub const XXL: f32 = 32.0;
+}
+
+/// The least a finger needs to hit something, both ways. Things may look
+/// smaller than that, as long as they can be touched around.
+pub const FINGER: f32 = 48.0;
+
+/// How tall a button is that is clicked with a mouse.
+pub const CLICK: f32 = 36.0;
+
+/// How tall a control has to be on this screen.
+pub fn hit(ui: &Ui) -> f32 {
+    if touch(ui.ctx()) { FINGER } else { CLICK }
+}
+
+/// Whether the controls are made for fingers.
 pub fn touch(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::NULL.with("touch"))).unwrap_or(false)
 }
 
 pub fn set_touch(ctx: &egui::Context, on: bool) {
-    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch"), on));
+    let id = egui::Id::NULL.with("touch");
+    if ctx.data(|d| d.get_temp(id)) == Some(on) {
+        return;
+    }
+    ctx.data_mut(|d| d.insert_temp(id, on));
+    // Plain buttons, menus and boxes follow.
+    ctx.all_styles_mut(|style| {
+        style.spacing.interact_size.y = if on { FINGER } else { CLICK };
+        // A finger that lands just beside something means it.
+        style.interaction.interact_radius = if on { gap::S } else { 4.0 };
+        // Swiping over words scrolls instead of selecting them.
+        style.interaction.selectable_labels = !on;
+    });
+}
+
+/// Tells screen readers (and tests) what a drawn control is.
+fn named(resp: &Response, ui: &Ui, on: bool, name: &str) {
+    let enabled = ui.is_enabled();
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
+}
+
+/// `v` kept between `lo` and `hi`. The usual `clamp` stops the program when
+/// they are the wrong way round, as happens when there is no room left; this
+/// takes the lower one then.
+pub fn within<T: PartialOrd>(v: T, lo: T, hi: T) -> T {
+    if v > hi && hi >= lo {
+        hi
+    } else if v >= lo && v <= hi {
+        v
+    } else {
+        lo
+    }
+}
+
+/// The place in `rect` nearest to `p`; its middle when `rect` is empty.
+pub fn nearest(rect: Rect, p: egui::Pos2) -> egui::Pos2 {
+    let axis = |v: f32, lo: f32, hi: f32| if lo < hi { within(v, lo, hi) } else { (lo + hi) / 2.0 };
+    pos2(axis(p.x, rect.left(), rect.right()), axis(p.y, rect.top(), rect.bottom()))
 }
 
 /// `m:ss.d`
@@ -125,9 +188,9 @@ pub fn crop_uv(tex: [usize; 2], target: Vec2) -> Rect {
 }
 
 /// Draws a texture centre-cropped into `rect` with rounded corners.
-pub fn rounded_image(painter: &egui::Painter, tex: &egui::TextureHandle, rect: egui::Rect, radius: u8) {
+pub fn rounded_image(painter: &egui::Painter, tex: &egui::TextureHandle, rect: egui::Rect, radius: impl Into<CornerRadius>) {
     let uv = crop_uv(tex.size(), rect.size());
-    painter.add(egui::epaint::RectShape::filled(rect, radius, Color32::WHITE).with_texture(tex.id(), uv));
+    painter.add(egui::epaint::RectShape::filled(rect, radius.into(), Color32::WHITE).with_texture(tex.id(), uv));
 }
 
 /// Files dragged onto the window from the desktop: `Some(paths)` once
@@ -151,9 +214,23 @@ pub fn dropped_files(ctx: &egui::Context, hint: &str) -> Option<Vec<std::path::P
 
 /// A pill that is highlighted when selected.
 pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    let (fill, color) = if selected { (ACCENT, ON_ACCENT) } else { (RAISED, TEXT) };
+    let (fill, ink) = if selected { (ACCENT, ON_ACCENT) } else { (RAISED, TEXT) };
     let font = if selected { strong(14.0) } else { FontId::proportional(14.0) };
-    ui.add(egui::Button::new(RichText::new(text).color(color).font(font)).fill(fill).corner_radius(20).min_size(Vec2::new(52.0, 38.0)))
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+    let width = (galley.size().x + 2.0 * 14.0).max(52.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, hit(ui)), Sense::click());
+    let pill = Rect::from_center_size(rect.center(), vec2(width, CLICK));
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    ui.painter().rect_filled(pill, 18, if hot { fill.gamma_multiply(if selected { 0.86 } else { 1.25 }) } else { fill });
+    ui.painter().galley(pill.center() - galley.size() / 2.0, galley, ink);
+    named(&resp, ui, selected, text);
+    resp
+}
+
+/// A sentence that explains what is above it.
+pub fn note(ui: &mut Ui, text: impl Into<String>) {
+    ui.add_space(gap::XS);
+    ui.label(RichText::new(text).size(13.0).color(DIM));
 }
 
 /// A full-width filled button with centred text.
@@ -179,14 +256,23 @@ pub fn wide_icon_button(ui: &mut Ui, icon: Option<Icon>, text: &str, filled: boo
         icon.paint(ui.painter(), pos2(left + 9.0, rect.center().y), ink);
     }
     ui.painter().galley(pos2(left + icon_w, rect.center().y - galley.size().y / 2.0), galley, ink);
+    named(&resp, ui, false, text);
     resp
 }
 
 /// The filled call-to-action button.
 pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
-    let enabled = ui.is_enabled();
-    let (fill, ink) = if enabled { (ACCENT, ON_ACCENT) } else { (RAISED, DIM) };
-    ui.add(egui::Button::new(RichText::new(text).color(ink).font(strong(14.5))).fill(fill).corner_radius(12).min_size(Vec2::new(72.0, 40.0)))
+    let (fill, ink) = if ui.is_enabled() { (ACCENT, ON_ACCENT) } else { (RAISED, DIM) };
+    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(14.5), ink);
+    let tall = if touch(ui.ctx()) { 40.0 } else { CLICK };
+    let width = (galley.size().x + 2.0 * gap::L).max(72.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, hit(ui)), Sense::click());
+    let button = Rect::from_center_size(rect.center(), vec2(width, tall));
+    let hot = resp.hovered() || resp.is_pointer_button_down_on();
+    ui.painter().rect_filled(button, 12, if hot { fill.gamma_multiply(0.86) } else { fill });
+    ui.painter().galley(button.center() - galley.size() / 2.0, galley, ink);
+    named(&resp, ui, false, text);
+    resp
 }
 
 /// Square toolbar button: a drawn icon above a caption.
@@ -204,18 +290,19 @@ pub fn tool_button_sized(ui: &mut Ui, icon: Icon, label: &str, active: bool, wid
         TEXT
     };
     let galley = ui.painter().layout_no_wrap(label.to_owned(), FontId::proportional(11.5), color);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(galley.size().x + 10.0), 56.0), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(width.max(galley.size().x + gap::S), 56.0), Sense::click());
     if resp.hovered() || resp.is_pointer_button_down_on() || active {
         ui.painter().rect_filled(rect.shrink2(vec2(1.0, 1.0)), 12, RAISED);
     }
     icon.paint(ui.painter(), rect.center_top() + vec2(0.0, 20.0), color);
     ui.painter().galley(pos2(rect.center().x - galley.size().x / 2.0, rect.bottom() - 8.0 - galley.size().y), galley, color);
+    named(&resp, ui, active, label);
     resp
 }
 
 /// A row of choices of equal width, one of which is on.
 pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, choices: &[(String, T)], value: &mut T) -> bool {
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), hit(ui)), Sense::hover());
     ui.painter().rect_filled(rect, 12, PANEL);
     let width = rect.width() / choices.len().max(1) as f32;
     let mut changed = false;
@@ -230,6 +317,7 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, choices: &[(String, T)], value
         }
         let (font, ink) = if on { (strong(14.0), ON_ACCENT) } else { (FontId::proportional(14.0), TEXT) };
         ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+        named(&resp, ui, on, label);
         if resp.clicked() && !on {
             *value = *choice;
             changed = true;
@@ -255,35 +343,80 @@ pub fn fade_ends(ui: &Ui, rect: Rect, offset: f32, length: f32, color: Color32) 
     }
 }
 
-/// Tabs in a row that can be swiped; returns the one tapped.
-pub fn tabs(ui: &mut Ui, id: &str, names: &[&str], open: usize) -> Option<usize> {
+/// A row that is swiped sideways. It starts at the margin like everything
+/// else, but runs on to the edge of the screen, fading into `back` there, so
+/// that one sees it goes on.
+pub fn swipe_row(ui: &mut Ui, id: &str, back: Color32, add: impl FnOnce(&mut Ui)) {
+    // In a page that scrolls there can be no room left in sight; the row is
+    // as tall as what is in it all the same.
+    let mut room = ui.available_rect_before_wrap();
+    room.max.y = room.max.y.max(room.min.y + 400.0);
+    let mut wide = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(room.expand2(vec2(gap::L, 0.0))).layout(egui::Layout::top_down(egui::Align::Min)));
+    wide.set_clip_rect(wide.clip_rect().expand2(vec2(gap::L, 0.0)));
+    let row = egui::ScrollArea::horizontal()
+        .id_salt(id)
+        .auto_shrink([false, true])
+        .content_margin(egui::Margin::symmetric(gap::L as i8, 0))
+        .scroll_source(no_bar())
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut wide, |ui| ui.horizontal(add));
+    let seen = row.inner_rect.with_max_y(row.inner_rect.top() + row.content_size.y);
+    fade_ends(&wide, seen, row.state.unclamped_offset().x, row.content_size.x, back);
+    ui.advance_cursor_after_rect(Rect::from_min_size(room.min, vec2(room.width(), row.content_size.y)));
+}
+
+/// Scrolling without a bar to take hold of: a finger next to it means what
+/// is under the bar.
+fn no_bar() -> egui::scroll_area::ScrollSource {
+    egui::scroll_area::ScrollSource { scroll_bar: false, ..Default::default() }
+}
+
+/// A list or page that scrolls up and down.
+pub fn scroll_down(ui: &Ui) -> egui::ScrollArea {
+    let area = egui::ScrollArea::vertical();
+    if touch(ui.ctx()) { area.scroll_source(no_bar()) } else { area }
+}
+
+/// A row of pictures that scrolls sideways.
+pub fn scroll_across(ui: &Ui) -> egui::ScrollArea {
+    let area = egui::ScrollArea::horizontal();
+    if touch(ui.ctx()) { area.scroll_source(no_bar()) } else { area }
+}
+
+/// Tabs in a row; returns the one tapped. More than fit are swiped.
+pub fn tabs(ui: &mut Ui, id: &str, back: Color32, names: &[&str], open: usize) -> Option<usize> {
     let mut picked = None;
-    egui::ScrollArea::horizontal().id_salt(("tabs", id)).show(ui, |ui| {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (i, name) in names.iter().enumerate() {
-                let on = i == open;
-                let font = if on { strong(14.0) } else { FontId::proportional(14.0) };
-                let galley = ui.painter().layout_no_wrap((*name).to_owned(), font, if on { TEXT } else { DIM });
-                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 22.0, 36.0), Sense::click());
-                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
-                if on {
-                    let line = Rect::from_center_size(rect.center_bottom() - vec2(0.0, 3.0), vec2(18.0, 3.0));
-                    ui.painter().rect_filled(line, 2, ACCENT);
-                }
-                if resp.clicked() {
-                    picked = Some(i);
-                    resp.scroll_to_me(None);
-                }
+    let mut row = |ui: &mut Ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        for (i, name) in names.iter().enumerate() {
+            let on = i == open;
+            let font = if on { strong(14.0) } else { FontId::proportional(14.0) };
+            let galley = ui.painter().layout_no_wrap((*name).to_owned(), font, if on { TEXT } else { DIM });
+            let width = (galley.size().x + gap::XL).max(FINGER);
+            if i == 0 {
+                // The first name starts where everything else does.
+                ui.add_space((galley.size().x - width) / 2.0);
             }
-        });
-    });
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, hit(ui)), Sense::click());
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, TEXT);
+            if on {
+                let line = Rect::from_center_size(rect.center() + vec2(0.0, 15.0), vec2(18.0, 3.0));
+                ui.painter().rect_filled(line, 2, ACCENT);
+            }
+            named(&resp, ui, on, name);
+            if resp.clicked() {
+                picked = Some(i);
+                resp.scroll_to_me(None);
+            }
+        }
+    };
+    swipe_row(ui, id, back, &mut row);
     picked
 }
 
 /// A setting that is on or off, with a switch at the end of the row.
 pub fn switch(ui: &mut Ui, label: &str, detail: &str, on: &mut bool) -> Response {
-    let height = if detail.is_empty() { 44.0 } else { 54.0 };
+    let height = if detail.is_empty() { hit(ui).max(40.0) } else { 56.0 };
     let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     if resp.clicked() {
         *on = !*on;
@@ -301,6 +434,8 @@ pub fn switch(ui: &mut Ui, label: &str, detail: &str, on: &mut bool) -> Response
     let fill = if *on { ACCENT } else { RAISED };
     p.rect_filled(track, 14, fill);
     p.circle_filled(pos2(track.left() + 14.0 + how * 18.0, track.center().y), 11.0, Color32::WHITE);
+    let (enabled, on) = (ui.is_enabled(), *on);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, enabled, on, label));
     resp
 }
 
@@ -405,7 +540,7 @@ impl<'a> Slide<'a> {
     }
 
     fn finger<N: egui::emath::Numeric>(self, ui: &mut Ui, value: &mut N) -> Response {
-        let (row, mut resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), 42.0), Sense::click_and_drag());
+        let (row, mut resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), FINGER), Sense::click_and_drag());
         let label_w = if self.label.is_empty() { 12.0 } else { LABEL_W };
         let line = Rect::from_min_max(pos2(row.left() + label_w, row.center().y - 2.0), pos2(row.right() - 62.0, row.center().y + 2.0));
         let key = resp.id.with("grip");
@@ -459,6 +594,8 @@ impl<'a> Slide<'a> {
         p.circle_filled(pos2(to, line.center().y + 1.0), if held { 13.0 } else { 11.0 }, Color32::from_black_alpha(90));
         p.circle_filled(pos2(to, line.center().y), if held { 12.0 } else { 10.0 }, ink);
         p.text(row.right_center(), egui::Align2::RIGHT_CENTER, (self.show)(now), strong(13.0), ink);
+        let enabled = ui.is_enabled();
+        resp.widget_info(|| egui::WidgetInfo::slider(enabled, now, self.label));
         resp
     }
 }
@@ -470,7 +607,7 @@ pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_li
     if crate::platform::OWN_KEYBOARD {
         let shown = if text.trim().is_empty() { hint } else { text.trim_end() };
         let color = if text.trim().is_empty() { DIM } else { TEXT };
-        let height = 46.0;
+        let height = FINGER;
         let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
         ui.painter().rect_filled(rect, 12, BG);
         ui.painter().rect_stroke(rect, 12, Stroke::new(1.0, RAISED), StrokeKind::Inside);
@@ -519,6 +656,7 @@ pub fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnc
     draw(ui.painter(), icon, if selected { ACCENT } else { TEXT });
     let color = if selected { ACCENT } else { TEXT };
     ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, FontId::proportional(11.5), color);
+    named(&resp, ui, selected, label);
     resp
 }
 
@@ -942,26 +1080,29 @@ impl Icon {
 /// A 3 x 3 pad of alignment targets (corners, edges, centre). Returns the
 /// tapped one as `(column, row)`, each -1, 0 or 1.
 pub fn align_pad(ui: &mut Ui) -> Option<(i8, i8)> {
-    let cell = 26.0;
-    let (rect, _) = ui.allocate_exact_size(Vec2::splat(cell * 3.0 + 4.0), Sense::hover());
-    ui.painter().rect_filled(rect, 8, RAISED);
+    let cell = if touch(ui.ctx()) { FINGER } else { 28.0 };
+    let (rect, _) = ui.allocate_exact_size(Vec2::splat(cell * 3.0), Sense::hover());
+    ui.painter().rect_filled(rect, 12, RAISED);
     let mut picked = None;
-    for row in -1i8..=1 {
-        for col in -1i8..=1 {
-            let c = rect.center() + Vec2::new(col as f32 * cell, row as f32 * cell);
-            let r = egui::Rect::from_center_size(c, Vec2::splat(cell));
-            let resp = ui.interact(r, ui.scope_id().with(("align", col, row)), Sense::click());
-            let color = if resp.hovered() { ACCENT } else { DIM };
-            if col == 0 && row == 0 {
-                ui.painter().circle_stroke(c, 5.0, Stroke::new(1.5, color));
-            } else {
-                // A small bracket pointing into its corner / edge.
-                let d = Vec2::new(col as f32, row as f32) * 5.0;
-                ui.painter().circle_filled(c + d * 0.4, 4.0, color);
-            }
-            if resp.clicked() {
-                picked = Some((col, row));
-            }
+    for (k, name) in ["Top left", "Top", "Top right", "Left", "Middle", "Right", "Bottom left", "Bottom", "Bottom right"].into_iter().enumerate() {
+        let (col, row) = ((k % 3) as i8 - 1, (k / 3) as i8 - 1);
+        let side = vec2(col as f32, row as f32);
+        let r = Rect::from_center_size(rect.center() + side * cell, Vec2::splat(cell));
+        let resp = ui.interact(r, ui.scope_id().with(("align", col, row)), Sense::click());
+        let hot = resp.hovered() || resp.is_pointer_button_down_on();
+        if hot {
+            ui.painter().rect_filled(r.shrink(3.0), 9, ACCENT.gamma_multiply(0.2));
+        }
+        // Small frames with a block where the picture would go.
+        let ink = if hot { ACCENT } else { TEXT };
+        let frame = Rect::from_center_size(r.center(), Vec2::splat(cell * 0.46));
+        ui.painter().rect_stroke(frame, 3, Stroke::new(1.2, ink.gamma_multiply(0.45)), StrokeKind::Inside);
+        let block = frame.width() * 0.42;
+        let reach = (frame.width() - block) / 2.0 - 2.5;
+        ui.painter().rect_filled(Rect::from_center_size(frame.center() + side * reach, Vec2::splat(block)), 2, ink);
+        named(&resp, ui, false, name);
+        if resp.clicked() {
+            picked = Some((col, row));
         }
     }
     picked

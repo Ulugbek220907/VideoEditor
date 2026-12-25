@@ -291,7 +291,7 @@ impl Browser {
         }
 
         ui.horizontal(|ui| {
-            if icon_button(ui, Icon::Close, 40.0).clicked() {
+            if icon_button(ui, Icon::Close, widgets::hit(ui)).clicked() {
                 event = BrowserEvent::Close;
             }
             let pictures = self.pick != Pick::Audio;
@@ -335,25 +335,23 @@ impl Browser {
             }
         };
         if touch {
-            egui::ScrollArea::horizontal().id_salt("sources").show(ui, |ui| ui.horizontal(&mut sources));
+            widgets::swipe_row(ui, "sources", widgets::BG, &mut sources);
         } else {
             ui.horizontal_wrapped(&mut sources);
         }
 
-        ui.horizontal(|ui| {
+        // Sounds from everywhere have nothing to choose here.
+        let choices = !self.audio() || self.source != Source::Recent;
+        let show = |ui: &mut Ui| {
             if !self.audio() {
-                for (show, label) in [(Show::All, "All"), (Show::Videos, "Videos"), (Show::Photos, "Photos")] {
-                    let on = self.show == show;
-                    let text = egui::RichText::new(label).color(if on { TEXT } else { DIM }).strong();
-                    let r = ui.add(egui::Button::new(text).frame(false).min_size(vec2(60.0, 32.0)));
-                    if on {
-                        let r = r.rect;
-                        ui.painter().line_segment([r.left_bottom() + vec2(14.0, -3.0), r.right_bottom() + vec2(-14.0, -3.0)], Stroke::new(2.5, ACCENT));
+                const SHOW: [(Show, &str); 3] = [(Show::All, "All"), (Show::Videos, "Videos"), (Show::Photos, "Photos")];
+                let open = SHOW.iter().position(|(s, _)| *s == self.show).unwrap_or(0);
+                ui.scope(|ui| {
+                    ui.set_max_width(200.0);
+                    if let Some(i) = widgets::tabs(ui, "show", widgets::BG, &SHOW.map(|(_, name)| name), open) {
+                        self.show = SHOW[i].0;
                     }
-                    if r.clicked() {
-                        self.show = show;
-                    }
-                }
+                });
             }
             if let Source::Folder(dir) = &self.source {
                 let is_root = shared.dirs.roots.iter().any(|(_, r)| r == dir);
@@ -367,8 +365,11 @@ impl Browser {
                     ui.add(egui::Label::new(egui::RichText::new(name).color(DIM).small()).truncate());
                 });
             }
-        });
-        ui.add_space(2.0);
+        };
+        if choices {
+            ui.horizontal(show);
+            ui.add_space(2.0);
+        }
 
         let tray_h = if self.single {
             0.0
@@ -437,7 +438,7 @@ impl Browser {
         let rows = entries.len().div_ceil(cols);
         let mut tapped = None;
         ui.spacing_mut().item_spacing = vec2(gap, gap);
-        egui::ScrollArea::vertical().id_salt(("grid", self.pick == Pick::Audio)).max_height(height).auto_shrink(false).show_rows(
+        widgets::scroll_down(ui).id_salt(("grid", self.pick == Pick::Audio)).max_height(height).auto_shrink(false).show_rows(
             ui,
             tile,
             rows,
@@ -509,7 +510,7 @@ impl Browser {
     fn rows(&mut self, ui: &mut Ui, ctx: &egui::Context, thumbs: &mut Thumbs, entries: &[Entry], height: f32) -> Option<Entry> {
         let row_h = 58.0;
         let mut tapped = None;
-        egui::ScrollArea::vertical().id_salt("rows").max_height(height).auto_shrink(false).show_rows(ui, row_h, entries.len(), |ui, range| {
+        widgets::scroll_down(ui).id_salt("rows").max_height(height).auto_shrink(false).show_rows(ui, row_h, entries.len(), |ui, range| {
             for e in &entries[range] {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 let painter = ui.painter();
@@ -557,13 +558,17 @@ impl Browser {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(rect, 14, PANEL);
         let n = self.picked.len();
-        let add = Rect::from_min_size(pos2(rect.right() - 112.0, rect.center().y - 22.0), vec2(104.0, 44.0));
+        let add = Rect::from_center_size(pos2(rect.right() - 60.0, rect.center().y), vec2(96.0, widgets::hit(ui)));
         let label = if n > 0 { format!("Add ({n})") } else { "Add".to_owned() };
-        let resp = ui.place(add, |ui: &mut Ui| ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner);
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(add).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner
+            })
+            .inner;
         if resp.clicked() && n > 0 {
             return Some(BrowserEvent::Add(self.picked.clone()));
         }
-        let strip = Rect::from_min_max(rect.min + vec2(8.0, 0.0), pos2(add.left() - 8.0, rect.bottom()));
+        let strip = Rect::from_min_max(rect.min + vec2(12.0, 0.0), pos2(add.left() - 8.0, rect.bottom()));
         if n == 0 {
             let hint = match self.pick {
                 Pick::Audio => "Tap sounds to select them",
@@ -577,7 +582,7 @@ impl Browser {
         // Small pictures of what is selected; tap one to unselect it.
         let mut remove = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            egui::ScrollArea::horizontal().id_salt("tray").stick_to_right(true).show(ui, |ui| {
+            widgets::scroll_across(ui).id_salt("tray").stick_to_right(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, path) in self.picked.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::click());

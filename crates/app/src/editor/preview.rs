@@ -398,9 +398,9 @@ impl Editor {
         let corners: Vec<(Corner, Pos2)> = match quad.filter(|_| !wide && !main && handles_on) {
             Some(q) => {
                 let room = full.shrink(14.0);
-                let mut list = vec![(Corner::Delete, room.clamp(q[0])), (Corner::Duplicate, room.clamp(q[3])), (Corner::Grip, room.clamp(q[2]))];
+                let mut list = vec![(Corner::Delete, widgets::nearest(room, q[0])), (Corner::Duplicate, widgets::nearest(room, q[3])), (Corner::Grip, widgets::nearest(room, q[2]))];
                 if matches!(shown, Some(Item::Text(_) | Item::Shape(_))) && !self.is_sticker_selected() {
-                    list.push((Corner::Edit, room.clamp(q[1])));
+                    list.push((Corner::Edit, widgets::nearest(room, q[1])));
                 }
                 list
             }
@@ -698,7 +698,7 @@ impl Editor {
         if handles_on && corners.is_empty() {
             let r = if wide { 6.0 } else { 7.0 };
             for corner in q {
-                let corner = if wide { corner } else { full.shrink(6.0).clamp(corner) };
+                let corner = if wide { corner } else { widgets::nearest(full.shrink(6.0), corner) };
                 frame.circle_filled(corner, r, Color32::WHITE);
                 frame.circle_stroke(corner, r, Stroke::new(1.5, ACCENT));
             }
@@ -720,7 +720,7 @@ impl Editor {
                     Corner::Duplicate => (q[3], Icon::Copy),
                 };
                 let (fill, ink) = if *corner == Corner::Grip { (ACCENT, ON_ACCENT) } else { (Color32::WHITE, BG) };
-                round_button(&frame, room.clamp(at), icon, fill, ink);
+                round_button(&frame, widgets::nearest(room, at), icon, fill, ink);
             }
         }
         let readout = match item {
@@ -828,12 +828,12 @@ impl Editor {
         if let (PreviewDrag::Crop { x, y, from, at }, Some(p)) = (self.preview_drag, ui.input(|i| i.pointer.interact_pos())) {
             let d = (p - at) / picture.size();
             let axis = |side: i8, start: f32, size: f32, d: f32| match side {
-                0 => (((start + d).clamp(0.0, 1.0 - size)), size),
+                0 => (widgets::within(start + d, 0.0, 1.0 - size), size),
                 s if s < 0 => {
-                    let a = (start + d).clamp(0.0, start + size - Crop::MIN);
+                    let a = widgets::within(start + d, 0.0, start + size - Crop::MIN);
                     (a, start + size - a)
                 }
-                _ => (start, (size + d).clamp(Crop::MIN, 1.0 - start)),
+                _ => (start, widgets::within(size + d, Crop::MIN, 1.0 - start)),
             };
             // Taken by the middle it moves; by an edge only that edge does.
             let ((cx, cw), (cy, ch)) = match (x, y) {

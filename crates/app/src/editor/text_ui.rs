@@ -165,7 +165,7 @@ impl Editor {
         } else {
             let mut names = TABS.to_vec();
             names.push("Animate");
-            if let Some(i) = widgets::tabs(ui, "text", &names, self.text_tab) {
+            if let Some(i) = widgets::tabs(ui, "text", widgets::PANEL, &names, self.text_tab) {
                 self.text_tab = i;
             }
             // The same height for every tab, so nothing jumps.
@@ -245,7 +245,7 @@ impl Editor {
                         ui.horizontal(|ui| {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             for (align, icon) in [(TextAlign::Left, Icon::AlignLeft), (TextAlign::Center, Icon::AlignCenter), (TextAlign::Right, Icon::AlignRight)] {
-                                if widgets::icon_toggle(ui, icon, 40.0, t.align == align).on_hover_text("Line up the lines").clicked() {
+                                if widgets::icon_toggle(ui, icon, widgets::hit(ui), t.align == align).on_hover_text("Line up the lines").clicked() {
                                     t.align = align;
                                 }
                             }

@@ -5,11 +5,13 @@
 
 use super::tools::Kind;
 use super::{Editor, Selection, Sheet};
+use crate::browser::{Browser, Pick};
 use crate::platform::Dirs;
 use crate::{widgets, Shared};
 use editor_core::media::{AudioReader, EncodeParams, Result, VideoEncoder, VideoReader};
 use editor_core::{ClipKind, MediaBackend, MediaInfo, Orientation, Project, Resolution, Settings, ShapeKind};
 use egui::{pos2, vec2, Rect};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -32,6 +34,25 @@ impl MediaBackend for NoMedia {
     fn create_encoder(&self, _: &EncodeParams) -> Result<Box<dyn VideoEncoder>> {
         Err("no encoding in tests".into())
     }
+}
+
+/// A new, empty folder for everything the app keeps.
+fn shared(name: &str) -> (Shared, Arc<dyn MediaBackend>, PathBuf) {
+    let tmp = std::env::temp_dir().join(format!("{name}-test-{}", std::process::id()));
+    let dirs = Dirs {
+        data: tmp.join("data"),
+        projects: tmp.join("projects"),
+        tmp: tmp.join("tmp"),
+        exports: tmp.join("exports"),
+        roots: vec![("Videos".into(), tmp.join("videos")), ("Music".into(), tmp.join("music"))],
+        media_roots: Vec::new(),
+        audio_roots: Vec::new(),
+    };
+    for d in [&dirs.data, &dirs.projects, &dirs.tmp, &dirs.exports] {
+        std::fs::create_dir_all(d).unwrap();
+    }
+    let backend: Arc<dyn MediaBackend> = Arc::new(NoMedia);
+    (Shared { backend: Ok(backend.clone()), dirs }, backend, tmp)
 }
 
 /// One of everything, with long names where names are shown.
@@ -61,34 +82,36 @@ fn selections(p: &Project) -> Vec<Selection> {
     all
 }
 
-fn frame(ctx: &egui::Context, editor: &mut Editor, shared: &Shared, size: (f32, f32)) {
+/// The panels the selected item has.
+fn sheets(editor: &mut Editor) -> Vec<Sheet> {
+    let tools = editor.tool_list();
+    tools
+        .iter()
+        .filter_map(|t| match t.kind {
+            Kind::Sheet(s) if t.enabled => Some(s),
+            _ => None,
+        })
+        .collect()
+}
+
+fn draw(ctx: &egui::Context, size: (f32, f32), mut add: impl FnMut(&mut egui::Ui)) {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1))), ..Default::default() };
     let mut shown = ctx.run_ui(input, |ui| {
-        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-            editor.ui(ui, shared);
-        });
+        egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, &mut add);
     });
     // Nothing draws here, and egui insists on that being meant.
     shown.textures_delta.clear();
 }
 
+fn frame(ctx: &egui::Context, editor: &mut Editor, shared: &Shared, size: (f32, f32)) {
+    draw(ctx, size, |ui| {
+        editor.ui(ui, shared);
+    });
+}
+
 #[test]
 fn every_panel_fits_its_space() {
-    let tmp = std::env::temp_dir().join(format!("layout-test-{}", std::process::id()));
-    let dirs = Dirs {
-        data: tmp.join("data"),
-        projects: tmp.join("projects"),
-        tmp: tmp.join("tmp"),
-        exports: tmp.join("exports"),
-        roots: Vec::new(),
-        media_roots: Vec::new(),
-        audio_roots: Vec::new(),
-    };
-    for d in [&dirs.data, &dirs.projects, &dirs.tmp, &dirs.exports] {
-        std::fs::create_dir_all(d).unwrap();
-    }
-    let backend: Arc<dyn MediaBackend> = Arc::new(NoMedia);
-    let shared = Shared { backend: Ok(backend.clone()), dirs };
+    let (shared, backend, tmp) = shared("layout");
 
     // Window sizes in points: laptops and monitors (also at 125% and 150%
     // scaling), phones, and a tablet held upright.
@@ -105,15 +128,7 @@ fn every_panel_fits_its_space() {
             frame(&ctx, &mut editor, &shared, size);
             for selection in selections(&editor.project) {
                 editor.select(selection);
-                let sheets: Vec<Sheet> = editor
-                    .tool_list()
-                    .iter()
-                    .filter_map(|t| match t.kind {
-                        Kind::Sheet(s) if t.enabled => Some(s),
-                        _ => None,
-                    })
-                    .collect();
-                for sheet in sheets {
+                for sheet in sheets(&mut editor) {
                     editor.sheet = sheet;
                     editor.overflow = 0.0;
                     // Panels take their size from the frame before.
@@ -132,4 +147,92 @@ fn every_panel_fits_its_space() {
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(checked > 100, "only {checked} panels were checked");
     assert!(problems.is_empty(), "{} of {checked} panels are wider than their space:\n{}", problems.len(), problems.join("\n"));
+}
+
+/// Looks at what was last drawn for things to tap that are too small for a
+/// finger. 48 points is what Android's guidelines ask for.
+struct Targets {
+    checked: usize,
+    small: BTreeMap<String, String>,
+}
+
+impl Targets {
+    fn check(&mut self, ctx: &egui::Context, size: (f32, f32), place: &str) {
+        let screen = Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1));
+        ctx.viewport(|v| {
+            for (_, widgets) in v.prev_pass.widgets.layers() {
+                for w in widgets.iter().filter(|w| w.enabled && w.visible && w.sense.senses_click()) {
+                    // Only what is wholly in view: rows that scroll cut some off.
+                    if !screen.contains_rect(w.rect) || (w.interact_rect.size() - w.rect.size()).length() > 1.0 {
+                        continue;
+                    }
+                    self.checked += 1;
+                    if w.rect.width() < 47.5 || w.rect.height() < 47.5 {
+                        let name = v.prev_pass.widgets.info(w.id).and_then(|i| i.label.clone()).unwrap_or_default();
+                        let at = w.rect;
+                        let what = format!("{:.0}x{:.0} at {:.0},{:.0} {name:?}", at.width(), at.height(), at.left(), at.top());
+                        self.small.entry(what).or_insert_with(|| format!("{}x{} {place}", size.0, size.1));
+                    }
+                }
+            }
+        });
+    }
+}
+
+#[test]
+fn fingers_can_hit_everything() {
+    let (shared, backend, tmp) = shared("target");
+    let path = shared.dirs.projects.join("layout.json");
+    std::fs::write(&path, project(Orientation::Portrait).to_json()).unwrap();
+    let mut targets = Targets { checked: 0, small: BTreeMap::new() };
+    // Small and common phones, and a tablet both ways.
+    for size in [(360.0, 640.0), (412.0, 860.0), (800.0, 1280.0), (1280.0, 800.0)] {
+        let ctx = egui::Context::default();
+        widgets::apply_theme(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+
+        let mut home = crate::home::Home::new(&shared);
+        for _ in 0..3 {
+            draw(&ctx, size, |ui| {
+                home.ui(ui, &shared);
+            });
+        }
+        targets.check(&ctx, size, "home");
+
+        for pick in [Pick::Media, Pick::Audio] {
+            let mut thumbs = crate::thumbs::Thumbs::new(backend.clone(), ctx.clone());
+            let mut browser = Browser::new(pick, &shared);
+            for _ in 0..3 {
+                draw(&ctx, size, |ui| {
+                    browser.ui(ui, &shared, &mut thumbs);
+                });
+            }
+            targets.check(&ctx, size, "picker");
+        }
+
+        let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+        frame(&ctx, &mut editor, &shared, size);
+        for selection in selections(&editor.project) {
+            editor.select(selection);
+            let mut all = sheets(&mut editor);
+            all.insert(0, Sheet::None);
+            for sheet in all {
+                editor.sheet = sheet;
+                for _ in 0..3 {
+                    frame(&ctx, &mut editor, &shared, size);
+                }
+                targets.check(&ctx, size, &format!("{} / {sheet:?}", editor.selection_title().0));
+            }
+        }
+        editor.open_export(&shared);
+        for _ in 0..3 {
+            frame(&ctx, &mut editor, &shared, size);
+        }
+        assert!(editor.exporting());
+        targets.check(&ctx, size, "export");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(targets.checked > 2000, "only {} things to tap were checked", targets.checked);
+    let small: Vec<String> = targets.small.iter().map(|(what, place)| format!("{what} ({place})")).collect();
+    assert!(small.is_empty(), "{} things are too small for a finger:\n{}", small.len(), small.join("\n"));
 }

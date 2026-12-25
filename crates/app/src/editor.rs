@@ -949,11 +949,12 @@ impl Editor {
     /// Draws the screen. Returns true when the user leaves the editor.
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared) -> bool {
         let ctx = ui.ctx().clone();
-        // Landscape windows (laptops, desktops) get the timeline across the
-        // bottom, the library on the left, the preview in the middle and the
-        // inspector on the right; tall ones (phones) stack everything.
+        // Landscape windows on computers get the timeline across the bottom,
+        // the library on the left, the preview in the middle and the
+        // inspector on the right; tall ones, phones and tablets stack
+        // everything and are made for fingers.
         let size = ui.available_size();
-        self.wide = size.x >= 760.0 && size.x > size.y * 1.15 && size.y >= 480.0;
+        self.wide = !platform::touch_screen(&ctx) && size.x >= 760.0 && size.x > size.y * 1.15 && size.y >= 480.0;
         widgets::set_touch(&ctx, !self.wide);
         self.tick(&ctx);
         let free = !ctx.text_edit_focused() && self.browser.is_none() && matches!(self.export, ExportState::Idle);
@@ -991,7 +992,7 @@ impl Editor {
         }
 
         if let Some(mut browser) = self.browser.take() {
-            let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
+            let event = egui::Frame::new().inner_margin(egui::Margin::symmetric(if ui.available_width() < 600.0 { 16 } else { 24 }, 8)).show(ui, |ui| browser.ui(ui, shared, &mut self.thumbs)).inner;
             match event {
                 BrowserEvent::Close => {
                     self.thumbs.cancel_pending();

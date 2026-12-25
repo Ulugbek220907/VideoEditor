@@ -1,17 +1,29 @@
-//! The layout for phones, stacked for one hand: the picture on top, the
-//! timeline under it, and the tools at the bottom in reach of the thumb.
-//! A tool's settings take the place of the tools.
+//! The layout for phones and tablets, stacked for one hand: the picture on
+//! top, the timeline under it, and the tools at the bottom in reach of the
+//! thumb. A tool's settings take the place of the tools; on a tablet held
+//! sideways they open beside the picture instead.
 
 use super::preview::PreviewAsk;
 use super::tools::{Act, Kind, Tool};
 use super::{Editor, Selection, Sheet};
 use crate::timeline::Action;
-use crate::widgets::{self, fmt_time, icon_button, strong, tool_button_sized, Icon, ACCENT, BG, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{self, fmt_time, gap, icon_button, strong, tool_button_sized, Icon, ACCENT, BG, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use egui::{pos2, vec2, Align, Align2, Color32, FontId, Layout, Panel, Rect, Sense, Stroke, Ui, Vec2};
 
-const TRANSPORT_H: f32 = 48.0;
-const HEADER_H: f32 = 44.0;
+const TRANSPORT_H: f32 = FINGER;
+const HEADER_H: f32 = 52.0;
+/// The settings beside the picture on tablets held sideways.
+const PANE_W: f32 = 360.0;
+/// Settings and text get no wider than this.
+pub(super) const READABLE_W: f32 = 640.0;
+
+/// How far the bars' buttons are from the side of the screen: a finger's
+/// room around an icon then puts the icon itself on the margin (16 points on
+/// phones, 24 on tablets).
+fn edge(ui: &Ui) -> i8 {
+    if ui.available_width() < 600.0 { 4 } else { 12 }
+}
 
 fn bar(fill: Color32, x: i8, y: i8) -> egui::Frame {
     egui::Frame::new().fill(fill).inner_margin(egui::Margin::symmetric(x, y))
@@ -23,15 +35,20 @@ impl Editor {
             self.fullscreen_ui(ui);
             return (None, PreviewAsk::Nothing);
         }
-        Panel::top("top").frame(bar(BG, 6, 4)).show_separator_line(false).show(ui, |ui| self.phone_bar(ui, shared, back));
+        let edge = edge(ui);
+        let sideways = ui.available_width() >= 840.0 && ui.available_width() > ui.available_height();
+        Panel::top("top").frame(bar(BG, edge, 4)).show_separator_line(false).show(ui, |ui| self.phone_bar(ui, shared, back));
         let empty = self.project.duration() <= 0.0;
-        if self.sheet != Sheet::None {
+        if self.sheet != Sheet::None && !sideways {
             self.sheet_panel(ui);
         } else {
             Panel::bottom("tools").frame(bar(BG, 0, 4)).show_separator_line(false).show(ui, |ui| self.toolbar(ui, shared));
         }
         let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
-        Panel::bottom("transport").frame(bar(BG, 8, 0)).show_separator_line(false).show(ui, |ui| {
+        if self.sheet != Sheet::None && sideways {
+            self.sheet_pane(ui);
+        }
+        Panel::bottom("transport").frame(bar(BG, edge, 0)).show_separator_line(false).show(ui, |ui| {
             ui.add_enabled_ui(!empty, |ui| self.phone_transport(ui));
         });
         self.picture_bottom = ui.available_rect_before_wrap().bottom();
@@ -41,25 +58,25 @@ impl Editor {
 
     fn phone_bar(&mut self, ui: &mut Ui, shared: &Shared, back: &mut bool) {
         ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, Icon::Back, 44.0).clicked() {
+            ui.spacing_mut().item_spacing.x = gap::XS;
+            if icon_button(ui, Icon::Back, FINGER).clicked() {
                 self.save();
                 *back = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(4.0);
+                ui.add_space(gap::M);
                 let ready = self.project.duration() > 0.0;
                 if ui.add_enabled_ui(ready, |ui| widgets::primary_button(ui, "Export")).inner.clicked() {
                     self.playing = false;
                     self.open_export(shared);
                 }
-                ui.add_space(4.0);
+                ui.add_space(gap::XS);
                 // The format: its shape drawn small, and its name.
                 let o = self.project.settings.orientation;
                 let galley = ui.painter().layout_no_wrap(o.label().to_owned(), strong(13.0), TEXT);
-                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, 36.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, FINGER), Sense::click());
                 let open = self.sheet == Sheet::Settings;
-                ui.painter().rect_filled(rect, 18, if open || resp.is_pointer_button_down_on() { RAISED } else { PANEL });
+                ui.painter().rect_filled(rect.shrink2(vec2(0.0, 6.0)), 18, if open || resp.is_pointer_button_down_on() { RAISED } else { PANEL });
                 let (w, h) = o.ratio();
                 let shape = vec2(w as f32, h as f32) * (14.0 / w.max(h) as f32);
                 let ink = if open { ACCENT } else { TEXT };
@@ -71,7 +88,7 @@ impl Editor {
                 }
                 // The project's name in what is left; a tap renames it.
                 ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
-                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+                    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), FINGER), Sense::click());
                     let mut job = egui::text::LayoutJob::simple_singleline(self.project.name.clone(), strong(15.0), TEXT);
                     job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width());
                     let galley = ui.painter().layout_job(job);
@@ -92,7 +109,7 @@ impl Editor {
         let now = p.layout_no_wrap(fmt_time(self.time), strong(13.0), TEXT);
         let total = p.layout_no_wrap(format!(" / {}", fmt_time(self.project.duration())), FontId::proportional(13.0), DIM);
         let y = rect.center().y - now.size().y / 2.0;
-        let x = rect.left() + 4.0;
+        let x = rect.left() + gap::M;
         let next = x + now.size().x;
         p.galley(pos2(x, y), now, TEXT);
         p.galley(pos2(next, y), total, DIM);
@@ -110,10 +127,10 @@ impl Editor {
         }
 
         let button = |k: f32, icon: Icon, on: bool, name: &str| {
-            let r = Rect::from_center_size(rect.right_center() - vec2(20.0 + k * 42.0, 0.0), vec2(42.0, TRANSPORT_H));
+            let r = Rect::from_center_size(rect.right_center() - vec2((k + 0.5) * FINGER, 0.0), vec2(FINGER, TRANSPORT_H));
             let resp = ui.interact(r, ui.scope_id().with(name), if on { Sense::click() } else { Sense::hover() });
             if on && resp.is_pointer_button_down_on() {
-                ui.painter().circle_filled(r.center(), 19.0, RAISED);
+                ui.painter().circle_filled(r.center(), 21.0, RAISED);
             }
             icon.paint(ui.painter(), r.center(), if on { TEXT } else { DIM.gamma_multiply(0.45) });
             on && resp.clicked()
@@ -147,21 +164,21 @@ impl Editor {
             ui.spacing_mut().item_spacing.x = 0.0;
             let mut room = ui.available_width();
             if selected {
-                let (rect, resp) = ui.allocate_exact_size(vec2(44.0, 56.0), Sense::click());
+                let (rect, resp) = ui.allocate_exact_size(vec2(FINGER, 56.0), Sense::click());
                 ui.painter().rect_filled(Rect::from_center_size(rect.center(), vec2(32.0, 48.0)), 10, if resp.is_pointer_button_down_on() { RAISED } else { PANEL });
                 Icon::Left.paint(ui.painter(), rect.center(), TEXT);
                 if resp.clicked() {
                     self.select(Selection::None);
                 }
-                room -= 44.0;
+                room -= FINGER;
             }
             if !delete.is_empty() {
-                room -= 60.0;
+                room -= 64.0;
             }
             // Wide enough that a cut off one shows there is more to see.
             let n = rest.len() as f32;
             let fit = (room / 64.0).floor();
-            let width = if n <= fit { (room / n.max(1.0)).min(92.0) } else { room / ((room / 70.0 - 0.5).round() + 0.5) };
+            let width = if n <= fit { (room / n.max(1.0)).min(92.0) } else { room / ((room / 60.0 - 0.5).round() + 0.5) };
             // Scrolls back to the start for every new selection.
             let id = ("tools", format!("{:?}", std::mem::discriminant(&self.selection)));
             let row = egui::ScrollArea::horizontal().id_salt(id).max_width(room).auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| {
@@ -179,7 +196,7 @@ impl Editor {
             });
             widgets::fade_ends(ui, row.inner_rect, row.state.unclamped_offset().x, row.content_size.x, widgets::BG);
             for tool in &delete {
-                if tool_button_sized(ui, tool.icon, tool.label, false, 60.0).clicked() {
+                if tool_button_sized(ui, tool.icon, tool.label, false, 64.0).clicked() {
                     clicked = Some(tool.kind);
                 }
             }
@@ -198,35 +215,16 @@ impl Editor {
         matches!(self.selection, Selection::Text(id) if self.project.texts.iter().any(|t| t.id == id && super::stickers::is_sticker(&t.text)))
     }
 
-    /// The settings of a tool, with a tick to finish.
+    /// The settings of a tool, in place of the tools.
     fn sheet_panel(&mut self, ui: &mut Ui) {
-        // As tall as the settings, but the picture keeps about a third of
+        // As tall as the settings, but the picture keeps almost a third of
         // the screen; taller settings scroll.
         let room = ui.available_height();
-        let picture = (room * 0.34).min(300.0);
-        let max = (room - TRANSPORT_H - self.timeline_height() - HEADER_H - 16.0 - picture).clamp(150.0, 340.0);
-        let frame = egui::Frame::new().fill(PANEL).corner_radius(egui::CornerRadius { nw: 18, ne: 18, sw: 0, se: 0 }).inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 12 });
-        let mut done = false;
-        let shown = Panel::bottom("sheet").frame(frame).show_separator_line(false).show(ui, |ui| {
-            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
-            ui.painter().text(header.left_center(), Align2::LEFT_CENTER, self.sheet.title(), strong(16.0), TEXT);
-            let tick = Rect::from_center_size(header.right_center() - vec2(16.0, 0.0), vec2(52.0, HEADER_H));
-            let resp = ui.interact(tick, ui.scope_id().with("sheet-done"), Sense::click());
-            let c = header.right_center() - vec2(16.0, 0.0);
-            ui.painter().circle_filled(c, 16.0, if resp.is_pointer_button_down_on() { ACCENT.gamma_multiply(0.8) } else { ACCENT });
-            ui.painter().add(egui::Shape::line(vec![c + vec2(-6.0, 0.5), c + vec2(-1.8, 5.0), c + vec2(6.5, -4.5)], Stroke::new(2.4, ON_ACCENT)));
-            done = resp.clicked();
-            egui::ScrollArea::vertical().max_height(max).min_scrolled_height(max).id_salt(("sheet-scroll", self.sheet.title())).show(ui, |ui| {
-                let room = ui.max_rect().width();
-                ui.set_width(room);
-                self.sheet_ui(ui);
-                self.overflow = (ui.min_rect().width() - room).max(0.0);
-            });
-        });
-        if done {
-            self.sheet = Sheet::None;
-            self.picking_key = false;
-        }
+        let picture = (room * 0.3).min(300.0);
+        let max = (room - TRANSPORT_H - self.timeline_height() - HEADER_H - gap::L - picture).clamp(150.0, 340.0);
+        let side = (ui.available_width() - READABLE_W).max(2.0 * gap::L) / 2.0;
+        let frame = egui::Frame::new().fill(PANEL).corner_radius(egui::CornerRadius { nw: 20, ne: 20, sw: 0, se: 0 }).inner_margin(egui::Margin { left: side as i8, right: side as i8, top: 0, bottom: 12 });
+        let shown = Panel::bottom("sheet").frame(frame).show_separator_line(false).show(ui, |ui| self.sheet_content(ui, max));
         // A panel takes the height its content had the frame before; when
         // that changes (another sheet), lay out again at once.
         let height = shown.response.rect.height();
@@ -234,6 +232,38 @@ impl Editor {
         if ui.ctx().data(|d| d.get_temp::<f32>(key)).is_none_or(|h| (h - height).abs() > 0.5) {
             ui.ctx().data_mut(|d| d.insert_temp(key, height));
             ui.ctx().request_discard("sheet height");
+        }
+    }
+
+    /// The same beside the picture, as tall as it.
+    fn sheet_pane(&mut self, ui: &mut Ui) {
+        let frame = egui::Frame::new().fill(PANEL).corner_radius(egui::CornerRadius { nw: 20, ne: 0, sw: 20, se: 0 }).inner_margin(egui::Margin { left: 16, right: 16, top: 0, bottom: 12 });
+        Panel::right("sheet-pane").frame(frame).resizable(false).show_separator_line(false).exact_size(PANE_W).show(ui, |ui| {
+            let height = ui.available_height() - HEADER_H;
+            self.sheet_content(ui, height);
+        });
+    }
+
+    /// The name of the settings, a tick to finish, and the settings.
+    fn sheet_content(&mut self, ui: &mut Ui, max: f32) {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
+        ui.painter().text(header.left_center(), Align2::LEFT_CENTER, self.sheet.title(), strong(16.0), TEXT);
+        let c = header.right_center() - vec2(16.0, 0.0);
+        let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(FINGER)), ui.scope_id().with("sheet-done"), Sense::click());
+        ui.painter().circle_filled(c, 16.0, if resp.is_pointer_button_down_on() { ACCENT.gamma_multiply(0.8) } else { ACCENT });
+        ui.painter().add(egui::Shape::line(vec![c + vec2(-6.0, 0.5), c + vec2(-1.8, 5.0), c + vec2(6.5, -4.5)], Stroke::new(2.4, ON_ACCENT)));
+        widgets::scroll_down(ui).max_height(max).min_scrolled_height(max).id_salt(("sheet-scroll", self.sheet.title())).show(ui, |ui| {
+            let room = ui.max_rect().width();
+            ui.set_width(room);
+            // Controls bring room for a finger around them already.
+            ui.spacing_mut().item_spacing.y = gap::XS;
+            self.sheet_ui(ui);
+            self.overflow = (ui.min_rect().width() - room).max(0.0);
+        });
+        if resp.clicked() {
+            self.sheet = Sheet::None;
+            self.picking_key = false;
         }
     }
 

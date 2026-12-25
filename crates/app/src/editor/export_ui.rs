@@ -172,13 +172,15 @@ impl Editor {
         let sound_only = matches!(self.prefs.export.kind, ExportKind::Sound(_));
         let mut save_to = self.prefs.save_to;
         let (mut next, mut start, mut failed) = (None, false, None);
-        let page = egui::Frame::new().inner_margin(egui::Margin { left: 16, right: 16, top: 6, bottom: 12 });
+        // A column that stays easy to read on tablets.
+        let side = (ui.available_width() - super::phone::READABLE_W).max(32.0) / 2.0;
+        let page = egui::Frame::new().inner_margin(egui::Margin { left: side as i8, right: side as i8, top: 4, bottom: 12 });
         page.show(ui, |ui| {
             let running = matches!(self.export, ExportState::Running { .. });
-            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 46.0), Sense::hover());
+            let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::hover());
             if !running {
-                let back = Rect::from_center_size(header.left_center() + vec2(12.0, 0.0), Vec2::splat(44.0));
-                if ui.place(back, |ui: &mut Ui| icon_button(ui, Icon::Left, 44.0)).clicked() {
+                let back = Rect::from_center_size(header.left_center() + vec2(12.0, 0.0), Vec2::splat(48.0));
+                if ui.place(back, |ui: &mut Ui| icon_button(ui, Icon::Back, 48.0)).clicked() {
                     next = Some(ExportState::Idle);
                 }
             }
@@ -197,7 +199,7 @@ impl Editor {
                     let button = 56.0;
                     let room = (ui.available_height() - button - 16.0).max(80.0);
                     let mut bytes = 0;
-                    egui::ScrollArea::vertical().max_height(room).auto_shrink(false).id_salt("export-page").show(ui, |ui| {
+                    widgets::scroll_down(ui).max_height(room).auto_shrink(false).id_salt("export-page").show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 8.0;
                         still(ui, picture, aspect, (room * 0.34).clamp(90.0, 300.0));
                         bytes = page_form(ui, form, &self.project, duration, &mut save_to);
@@ -226,7 +228,7 @@ impl Editor {
                         ui.colored_label(DIM, "Keep the app open until it is done");
                         ui.add_space(14.0);
                         let stopping = cancel.load(Ordering::Relaxed);
-                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).min_size(vec2(120.0, 44.0)).corner_radius(22)).clicked() {
+                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).min_size(vec2(120.0, 48.0)).corner_radius(24)).clicked() {
                             cancel.store(true, Ordering::Relaxed);
                         }
                     });
@@ -250,9 +252,9 @@ impl Editor {
                         }
                         ui.add_space(4.0);
                     }
-                    let half = vec2((ui.available_width() - 10.0) / 2.0, 50.0);
+                    let half = vec2((ui.available_width() - 8.0) / 2.0, 52.0);
                     ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 10.0;
+                        ui.spacing_mut().item_spacing.x = 8.0;
                         let quiet = |text: &str| egui::Button::new(egui::RichText::new(text).font(strong(15.0))).min_size(half).corner_radius(14);
                         if ui.add(quiet(if sound_only { "Listen" } else { "Watch it" })).clicked() {
                             failed = platform::open(&saved.target).err();

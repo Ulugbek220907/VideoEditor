@@ -5,7 +5,7 @@
 //! right.
 
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{self, gap, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::is_image;
 use editor_core::{Orientation, Project, Resolution, Settings};
@@ -185,7 +185,7 @@ impl Home {
             let image = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba);
             self.logo = Some(ui.ctx().load_texture("logo", image, egui::TextureOptions::LINEAR));
         }
-        let wide = ui.available_width() >= 820.0 && ui.available_width() > ui.available_height() && ui.available_height() >= 480.0;
+        let wide = !crate::platform::touch_screen(ui.ctx()) && ui.available_width() >= 820.0 && ui.available_width() > ui.available_height() && ui.available_height() >= 480.0;
         widgets::set_touch(ui.ctx(), !wide);
         // The phone's back button closes what is open, then leaves.
         if ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::BrowserBack)) {
@@ -208,14 +208,17 @@ impl Home {
     fn header(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             if let Some(logo) = &self.logo {
-                ui.add(egui::Image::new((logo.id(), Vec2::splat(38.0))));
+                ui.add(egui::Image::new((logo.id(), Vec2::splat(40.0))));
             }
             ui.label(egui::RichText::new(crate::APP_NAME).font(strong(20.0)).color(TEXT));
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon_button(ui, Icon::Info, 44.0).on_hover_text("About this app").clicked() {
-                    self.about = true;
-                }
-            });
+            // The icon itself is on the margin, not the room around it, which
+            // must not make the page wider.
+            let size = widgets::hit(ui);
+            let at = pos2(ui.max_rect().right() - 11.0, ui.min_rect().center().y);
+            let about = ui.place(Rect::from_center_size(at, Vec2::splat(size)), |ui: &mut Ui| icon_button(ui, Icon::Info, size));
+            if about.on_hover_text("About this app").clicked() {
+                self.about = true;
+            }
         });
     }
 
@@ -231,7 +234,7 @@ impl Home {
             ui.heading(crate::APP_NAME);
             ui.colored_label(DIM, format!("Version {}", env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
-            egui::ScrollArea::vertical().max_height(screen.y * 0.55).show(ui, |ui| {
+            widgets::scroll_down(ui).max_height(screen.y * 0.55).show(ui, |ui| {
                 ui.label(egui::RichText::new("Your videos stay with you").font(strong(15.0)));
                 ui.label("Everything happens on this device. No account, no ads, no watermark, and nothing is uploaded or collected.");
                 ui.add_space(10.0);
@@ -348,17 +351,9 @@ impl Home {
                 return;
             }
             egui::ScrollArea::vertical().id_salt("home-grid").auto_shrink(false).show(ui, |ui| {
-                let gap = 16.0;
-                let cols = ((ui.available_width() + gap) / (240.0 + gap)).floor().max(1.0);
-                let card_w = (ui.available_width() - gap * (cols - 1.0)) / cols;
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing = vec2(gap, gap);
-                    for i in shown {
-                        if let Some(path) = self.card(ui, i, card_w) {
-                            open = Some(path);
-                        }
-                    }
-                });
+                if let Some(path) = self.cards(ui, shown) {
+                    open = Some(path);
+                }
             });
         });
         open
@@ -374,39 +369,48 @@ impl Home {
         let hovered = resp.hovered();
         ui.painter().rect_filled(rect, 12, if hovered { RAISED } else { PANEL });
         let pic = Rect::from_min_size(rect.min, vec2(width, pic_h));
-        ui.painter().rect_filled(pic, egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 }, Color32::from_rgb(12, 13, 16));
+        let top = egui::CornerRadius { nw: 12, ne: 12, sw: 0, se: 0 };
+        ui.painter().rect_filled(pic, top, RAISED);
         // The video's frame shape inside the picture area, with its first picture.
         let aspect = s.settings.aspect();
         let frame_size = if aspect > width / pic_h { vec2(width, width / aspect) } else { vec2(pic_h * aspect, pic_h) };
         let frame = Rect::from_center_size(pic.center(), frame_size * 0.92);
-        ui.painter().rect_filled(frame, 4, Color32::BLACK);
         if let (Some((path, at)), Some(thumbs)) = (&s.picture, self.thumbs.as_mut()) {
             let at = if is_image(path) { 0.0 } else { *at + 0.5 };
             if let Some(tex) = thumbs.get(&ctx, path, at, thumbs::LARGE) {
+                // The same picture, darkened, fills what the frame leaves.
+                widgets::rounded_image(ui.painter(), tex, pic, top);
+                ui.painter().rect_filled(pic, top, Color32::from_black_alpha(170));
                 widgets::rounded_image(ui.painter(), tex, frame, 4);
             }
         } else {
             Icon::Film.paint(ui.painter(), frame.center(), DIM);
         }
         // Length badge.
-        let badge_text = widgets::fmt_time(s.duration);
+        let badge_text = widgets::fmt_clock(s.duration);
         let galley = ui.painter().layout_no_wrap(badge_text, FontId::proportional(11.0), Color32::WHITE);
         let badge = Rect::from_min_size(pic.right_bottom() - galley.size() - vec2(16.0, 12.0), galley.size() + vec2(8.0, 4.0));
         ui.painter().rect_filled(badge, 5, Color32::from_black_alpha(180));
         ui.painter().galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
         // Name and details.
-        let text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left() + 12.0, pic.bottom()), pos2(rect.right() - 40.0, rect.bottom())));
-        text.text(pos2(rect.left() + 14.0, pic.bottom() + 12.0), Align2::LEFT_TOP, &s.name, FontId::proportional(15.0), TEXT);
-        let detail = format!("{} · {} · {} clip{} · {}", s.settings.orientation.label(), s.settings.resolution.label(), s.clips, if s.clips == 1 { "" } else { "s" }, ago(s.modified));
-        text.text(pos2(rect.left() + 14.0, pic.bottom() + 36.0), Align2::LEFT_TOP, detail, FontId::proportional(12.0), DIM);
+        let more_size = widgets::hit(ui);
+        let line = |text: String, y: f32, font: FontId, color: Color32| {
+            let mut job = egui::text::LayoutJob::simple_singleline(text, font, color);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(width - gap::M - more_size - gap::XS);
+            let galley = ui.painter().layout_job(job);
+            ui.painter().galley(pos2(rect.left() + gap::M, pic.bottom() + y - galley.size().y / 2.0), galley, color);
+        };
+        line(s.name.clone(), 23.0, strong(15.0), TEXT);
+        let detail = format!("{} · {} clip{} · {}", s.settings.orientation.label(), s.clips, if s.clips == 1 { "" } else { "s" }, ago(s.modified));
+        line(detail, 43.0, FontId::proportional(12.5), DIM);
         if hovered {
             ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
         }
         // The "more" button with the project's actions.
-        let more = Rect::from_center_size(pos2(rect.right() - 22.0, pic.bottom() + 32.0), vec2(32.0, 32.0));
+        let more = Rect::from_center_size(pos2(rect.right() - more_size / 2.0 - gap::XS, pic.bottom() + 32.0), Vec2::splat(more_size));
         let path = s.path.clone();
         let name = s.name.clone();
-        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 30.0)).on_hover_text("Rename, duplicate or delete");
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).on_hover_text("Rename, duplicate or delete");
         let mut action = None;
         egui::Popup::menu(&more_resp).show(|ui| {
             if ui.button("Open").clicked() {
@@ -469,49 +473,71 @@ impl Home {
         self.needs_reload = true;
     }
 
+    /// Phones get a list; from 600 points on there is room for a grid.
     fn narrow_ui(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
         let mut open = None;
-        egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            // A centred column on wide screens.
-            let column = 640.0f32.min(ui.available_width() - 32.0);
-            let side = ((ui.available_width() - column) / 2.0).max(16.0);
-            ui.horizontal_top(|ui| {
-                ui.add_space(side);
-                ui.vertical(|ui| {
-                    ui.set_width(column);
-                    ui.add_space(10.0);
-                    self.header(ui);
-                    ui.add_space(12.0);
-                    if let Some(e) = &self.error {
-                        ui.colored_label(widgets::DANGER, e);
-                        ui.add_space(8.0);
+        let grid = ui.available_width() >= 600.0;
+        widgets::scroll_down(ui).auto_shrink(false).show(ui, |ui| {
+            let margin = if grid { gap::XL } else { gap::L };
+            egui::Frame::new().inner_margin(egui::Margin::symmetric(margin as i8, gap::S as i8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.header(ui);
+                ui.add_space(gap::S);
+                if let Some(e) = &self.error {
+                    ui.colored_label(widgets::DANGER, e);
+                    ui.add_space(gap::S);
+                }
+                let begin = ui.add_enabled_ui(shared.backend.is_ok(), |ui| {
+                    ui.set_max_width(ui.available_width().min(400.0));
+                    begin_button(ui)
+                });
+                if begin.inner.clicked() {
+                    open = self.create(shared);
+                }
+                ui.add_space(gap::L);
+                if self.saved.is_empty() {
+                    ui.add_space(gap::XXL);
+                    ui.vertical_centered(|ui| {
+                        let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
+                        ui.painter().circle_filled(r.center(), 36.0, PANEL);
+                        Icon::Film.paint_sized(ui.painter(), r.center(), DIM, 1.4);
+                        ui.add_space(gap::S);
+                        ui.label(egui::RichText::new("Your videos will be here").font(strong(16.0)));
+                        ui.colored_label(DIM, "They are saved by themselves while you edit.");
+                    });
+                    return;
+                }
+                ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
+                if grid {
+                    let all = (0..self.saved.len()).collect();
+                    if let Some(p) = self.cards(ui, all) {
+                        open = Some(p);
                     }
-                    if ui.add_enabled_ui(shared.backend.is_ok(), begin_button).inner.clicked() {
-                        open = self.create(shared);
-                    }
-                    ui.add_space(22.0);
-                    if self.saved.is_empty() {
-                        ui.add_space(30.0);
-                        ui.vertical_centered(|ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(72.0, 72.0), Sense::hover());
-                            ui.painter().circle_filled(r.center(), 36.0, PANEL);
-                            Icon::Film.paint_sized(ui.painter(), r.center(), DIM, 1.4);
-                            ui.add_space(8.0);
-                            ui.label(egui::RichText::new("Your videos will be here").font(strong(16.0)));
-                            ui.colored_label(DIM, "They are saved by themselves while you edit.");
-                        });
-                    } else {
-                        ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
-                        ui.add_space(4.0);
-                    }
+                } else {
                     for i in 0..self.saved.len() {
                         if let Some(p) = self.row(ui, i) {
                             open = Some(p);
                         }
                     }
-                    ui.add_space(24.0);
-                });
+                }
+                ui.add_space(gap::L);
             });
+        });
+        open
+    }
+
+    /// Projects as a grid of cards, as many in a row as fit.
+    fn cards(&mut self, ui: &mut Ui, which: Vec<usize>) -> Option<PathBuf> {
+        let mut open = None;
+        let cols = ((ui.available_width() + gap::L) / (232.0 + gap::L)).floor().max(1.0);
+        let width = ((ui.available_width() - gap::L * (cols - 1.0)) / cols).floor();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = Vec2::splat(gap::L);
+            for i in which {
+                if let Some(path) = self.card(ui, i, width) {
+                    open = Some(path);
+                }
+            }
         });
         open
     }
@@ -538,9 +564,9 @@ impl Home {
         ui.painter().rect_filled(badge, 5, Color32::from_black_alpha(170));
         ui.painter().galley(badge.min + vec2(4.0, 2.0), galley, Color32::WHITE);
         let text = ui.painter().with_clip_rect(Rect::from_min_max(pos2(pic.right() + 8.0, rect.top()), pos2(rect.right() - 48.0, rect.bottom())));
-        text.text(pos2(pic.right() + 14.0, rect.center().y - 11.0), Align2::LEFT_CENTER, &s.name, strong(16.0), TEXT);
+        text.text(pos2(pic.right() + gap::L, rect.center().y - 11.0), Align2::LEFT_CENTER, &s.name, strong(16.0), TEXT);
         let detail = format!("{} · {}", s.settings.orientation.label(), ago(s.modified));
-        text.text(pos2(pic.right() + 14.0, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(13.0), DIM);
+        text.text(pos2(pic.right() + gap::L, rect.center().y + 12.0), Align2::LEFT_CENTER, detail, FontId::proportional(13.0), DIM);
         let more = Rect::from_center_size(rect.right_center() - vec2(26.0, 0.0), vec2(48.0, 48.0));
         let (path, name) = (s.path.clone(), s.name.clone());
         let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, 48.0));

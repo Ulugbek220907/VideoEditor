@@ -423,7 +423,7 @@ impl Editor {
         if let Some(h) = hover {
             let zoom = ui.input(|i| i.zoom_delta());
             if zoom != 1.0 {
-                let ax = h.x.clamp(v.left, v.rows_rect.right());
+                let ax = crate::widgets::within(h.x, v.left, v.rows_rect.right());
                 let at = v.t(ax);
                 self.zoom = (self.zoom * zoom).clamp(MIN_ZOOM, MAX_ZOOM);
                 self.desk.view = at - ((ax - v.left) / self.zoom) as f64;

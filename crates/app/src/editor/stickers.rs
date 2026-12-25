@@ -91,7 +91,7 @@ impl Editor {
         let groups = groups();
         let names: Vec<&str> = groups.iter().map(|g| g.0).collect();
         self.sticker_tab = self.sticker_tab.min(groups.len() - 1);
-        if let Some(i) = widgets::tabs(ui, "stickers", &names, self.sticker_tab) {
+        if let Some(i) = widgets::tabs(ui, "stickers", widgets::PANEL, &names, self.sticker_tab) {
             self.sticker_tab = i;
         }
         let (_, first, list) = &groups[self.sticker_tab];

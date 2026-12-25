@@ -16,12 +16,15 @@ mkdir -p "$out"
 density=$(adb shell wm density | grep -o '[0-9]*' | tail -1)
 read -r W H < <(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr x ' ')
 px() { echo $(($1 * density / 160)); }
-# Taps at a place given in dp. A negative place counts from the far edge.
+# The system's bar at the bottom: three buttons, or the line to swipe.
+if [ "$(adb shell getprop ro.build.version.sdk)" -lt 30 ]; then bar=48; else bar=24; fi
+# Taps at a place given in dp. A negative one counts from the right edge, or
+# from the bottom of the app, above the system's bar.
 tap() {
   local x y
   x=$(px "$1") y=$(px "$2")
   ((x < 0)) && x=$((W + x))
-  ((y < 0)) && y=$((H + y))
+  ((y < 0)) && y=$((H + y - $(px "$bar")))
   adb shell input tap "$x" "$y"
   sleep "${3:-1.5}"
 }
@@ -54,27 +57,32 @@ alive() {
   if adb logcat -d | grep -q "ANR in $id"; then fail "the app hangs after: $1"; fi
 }
 # Waits for something of the system's own screens and taps it. Takes a regular
-# expression for its text or description.
+# expression for its text or description, and "last" for the last one that
+# fits instead of the first.
 find_node() {
   adb shell uiautomator dump /sdcard/smoke-ui.xml > /dev/null 2>&1 || return 1
   adb shell cat /sdcard/smoke-ui.xml | tr '>' '\n' > "$out/ui.txt"
-  python3 - "$out/ui.txt" "$1" <<'P'
+  python3 - "$out/ui.txt" "$1" "${2:-first}" <<'P'
 import re, sys
+found = None
 for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
     words = re.findall(r'(?:text|content-desc|resource-id)="([^"]*)"', line)
     b = re.search(r'bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', line)
     if b and any(re.search(sys.argv[2], w) for w in words):
         x1, y1, x2, y2 = map(int, b.groups())
         if x2 > x1 and y2 > y1:
-            print((x1 + x2) // 2, (y1 + y2) // 2)
-            sys.exit(0)
-sys.exit(1)
+            found = ((x1 + x2) // 2, (y1 + y2) // 2)
+            if sys.argv[3] == "first":
+                break
+if not found:
+    sys.exit(1)
+print(*found)
 P
 }
 tap_node() {
   local at
   for _ in $(seq "${2:-10}"); do
-    if at=$(find_node "$1"); then
+    if at=$(find_node "$1" "${3:-first}"); then
       # shellcheck disable=SC2086
       adb shell input tap $at
       sleep 1.5
@@ -119,7 +127,16 @@ shot 1-home
 echo "--- picking a video"
 tap 206 150 4
 shot 2-picker
-tap_node "^(Video|smoke-video)" || fail "the picker shows no video"
+video="^(Video([^s]|$)|smoke-video)"
+if ! tap_node "$video" 5; then
+  # Older systems open their file picker, which may start at an empty list of
+  # recent files. All videos are in its side menu, by folder.
+  tap_node "^Show roots$" 2 || fail "the picker shows no video"
+  tap_node "^Videos$" 3 last || true
+  shot 2-picker-videos
+  tap_node "^Camera$" 3 || true
+  tap_node "$video" 5 || fail "the picker shows no video"
+fi
 shot 3-picked
 tap_node "^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$" 4 || true
 sleep 4
@@ -127,13 +144,13 @@ alive "picking"
 shot 4-editor
 
 echo "--- playing"
-tap 206 -235 2
+tap 206 -216 2
 alive "playing"
 shot 5-playing
-tap 206 -235
+tap 206 -216
 
 echo "--- text"
-tap 262 -66 3
+tap 222 -32 3
 shot 6-typing
 adb shell input text "Hello%sphone"
 sleep 1
@@ -147,15 +164,15 @@ adb shell input keyevent KEYCODE_BACK
 sleep 1
 
 echo "--- voice"
-tap 187 -66 2
+tap 158 -32 2
 shot 9-voice
-tap 206 -200 2
+tap 206 -156 2
 if tap_node "(?i)^(while using the app|allow)$" 3; then
-  tap 206 -200 1
+  tap 206 -156 1
 fi
 sleep 2
 shot 10-recording
-tap 206 -200 2
+tap 206 -156 2
 alive "recording"
 shot 11-voice-added
 
@@ -165,9 +182,9 @@ sleep 1
 before=$(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort)
 tap -47 63 3
 shot 12-export
-tap 206 -78 3
+tap 206 -42 3
 if tap_node "(?i)^allow$" 2; then
-  tap 206 -78 3
+  tap 206 -42 3
 fi
 shot 13-exporting
 made=""

@@ -309,10 +309,11 @@ fn window_insets(app: &AndroidApp) -> Result<Option<(f32, f32)>, jni::errors::Er
         if insets.is_null() {
             return Ok(None);
         }
-        let top = env.call_method(&insets, "getSystemWindowInsetTop", "()I", &[])?.i()?;
-        // The keyboard is left out: typing has a field of its own above it,
-        // and the picture stays as it is behind them.
-        let bottom = env.call_method(&insets, "getSystemWindowInsetBottom", "()I", &[])?.i()?;
+        // The stable ones are the system's bars alone, without the keyboard:
+        // typing has a field of its own above that, and the picture stays as
+        // it is behind them.
+        let top = env.call_method(&insets, "getStableInsetTop", "()I", &[])?.i()?;
+        let bottom = env.call_method(&insets, "getStableInsetBottom", "()I", &[])?.i()?;
         Ok(Some((top.max(0) as f32, bottom.max(0) as f32)))
     })();
     if result.is_err() {
@@ -582,7 +583,13 @@ pub fn reveal(target: &str) -> Result<(), String> {
 /// ties both to the window, and Android lets a window have only one: the app
 /// would end at the start on every phone without a good Vulkan.
 pub fn graphics() -> egui_wgpu::WgpuConfiguration {
-    let ready = graphics_with(wgpu::Backends::VULKAN).or_else(|| graphics_with(wgpu::Backends::GL));
+    // Vulkan that is only emulated by the processor is much slower than
+    // OpenGL there.
+    let ready = match graphics_with(wgpu::Backends::VULKAN) {
+        Some(slow) if slow.adapter.get_info().device_type == wgpu::DeviceType::Cpu => graphics_with(wgpu::Backends::GL).or(Some(slow)),
+        None => graphics_with(wgpu::Backends::GL),
+        good => good,
+    };
     let mut config = egui_wgpu::WgpuConfiguration::default();
     if let Some(ready) = ready {
         config.wgpu_setup = ready.into();

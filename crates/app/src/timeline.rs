@@ -15,7 +15,7 @@
 use crate::editor::{Editor, Selection};
 use crate::thumbs::{self, Thumbs};
 use crate::waveform::{Peaks, Waveforms};
-use crate::widgets::{self, crop_uv, ACCENT, DIM, PANEL, TEXT};
+use crate::widgets::{self, crop_uv, within, ACCENT, DIM, PANEL, TEXT};
 use editor_core::{Clip, ClipKind, Span, TransitionKind, MIN_CLIP};
 use egui::{pos2, vec2, Align2, Color32, FontId, Id, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -853,7 +853,7 @@ impl Editor {
                 if let Some(text) = self.project.text_mut(id) {
                     let end = text.start + text.duration;
                     if edge == Edge::Start {
-                        let start = t.clamp(0.0, end - MIN_CLIP);
+                        let start = within(t, 0.0, end - MIN_CLIP);
                         text.start = start;
                         text.duration = end - start;
                     } else {
@@ -866,7 +866,7 @@ impl Editor {
                 if let Some(s) = self.project.shape_mut(id) {
                     let end = s.start + s.duration;
                     if edge == Edge::Start {
-                        let start = t.clamp(0.0, end - MIN_CLIP);
+                        let start = within(t, 0.0, end - MIN_CLIP);
                         s.start = start;
                         s.duration = end - start;
                     } else {
@@ -879,7 +879,7 @@ impl Editor {
                 if let Some(f) = self.project.filter_item_mut(id) {
                     let end = f.start + f.duration;
                     if edge == Edge::Start {
-                        let start = t.clamp(0.0, end - MIN_CLIP);
+                        let start = within(t, 0.0, end - MIN_CLIP);
                         f.start = start;
                         f.duration = end - start;
                     } else {
@@ -911,7 +911,7 @@ impl Editor {
                     let speed = a.speed.max(0.01);
                     if edge == Edge::Start {
                         // Timeline seconds `d` move the in point by `d * speed`.
-                        let d = (t - a.start).clamp((-a.src_in / speed).max(-a.start), a.duration() - MIN_CLIP);
+                        let d = within(t - a.start, (-a.src_in / speed).max(-a.start), a.duration() - MIN_CLIP);
                         a.src_in += d * speed;
                         a.start += d;
                     } else {
@@ -1113,7 +1113,7 @@ impl Editor {
                 let galley = painter.layout_no_wrap(format!("{:.1} s", end - start), widgets::strong(13.0), widgets::ON_ACCENT);
                 let x = if edge == Edge::Start { r.left() } else { r.right() };
                 let half = galley.size().x / 2.0 + 9.0;
-                let c = pos2(x.clamp(rect.left() + half + 4.0, rect.right() - half - 4.0), rect.top() + 11.0);
+                let c = pos2(within(x, rect.left() + half + 4.0, rect.right() - half - 4.0), rect.top() + 11.0);
                 painter.rect_filled(Rect::from_center_size(c, galley.size() + vec2(18.0, 6.0)), 11, ACCENT);
                 painter.galley(c - galley.size() / 2.0, galley, widgets::ON_ACCENT);
             }

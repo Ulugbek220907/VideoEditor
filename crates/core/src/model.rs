@@ -1426,7 +1426,8 @@ impl Project {
             let min_len = MIN_CLIP * c.speed;
             let max_end = c.max_end().max(min_len);
             let start = start.clamp(0.0, max_end - min_len);
-            let end = end.clamp(start + min_len, max_end);
+            // Not `clamp`: rounding can put these two the wrong way round.
+            let end = end.min(max_end).max(start + min_len);
             c.start = start;
             c.end = end;
         }
@@ -1996,6 +1997,21 @@ mod tests {
         assert_eq!(Settings::new(Resolution::K1, Orientation::Feed).size(), (1080, 1350));
         assert_eq!(Orientation::nearest(1080, 2400), Orientation::Portrait);
         assert_eq!(Orientation::nearest(4032, 3024), Orientation::Classic);
+    }
+
+    /// The left edge can be dragged all the way to the right, whatever the
+    /// length: rounding must not turn the limits around.
+    #[test]
+    fn trimming_to_the_very_end() {
+        for tenths in 1..400 {
+            let info = MediaInfo { duration: tenths as f64 * 0.137, width: 160, height: 90, has_video: true, has_audio: true };
+            let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+            let id = p.add_clip("a".into(), ClipKind::Video, &info, None);
+            p.any_clip_mut(id).unwrap().speed = 0.25 + tenths as f64 * 0.007;
+            p.trim_clip(id, 99.0, 99.0);
+            let c = p.any_clip(id).unwrap();
+            assert!((c.duration() - MIN_CLIP).abs() < 1e-6, "{} s", c.duration());
+        }
     }
 
     #[test]

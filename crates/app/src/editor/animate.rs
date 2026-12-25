@@ -2,7 +2,7 @@
 //! and the pictures of the transitions. Every tile shows what it does.
 
 use super::{Editor, Selection};
-use crate::widgets::{self, chip, seconds, Slide, ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{self, chip, seconds, Slide, ACCENT, RAISED, TEXT};
 use editor_core::compose::transition_frame;
 use editor_core::motion::Pose;
 use editor_core::{Anim, Anims, Frame, MediaBackend, Motion, TransitionKind};
@@ -89,7 +89,7 @@ impl Editor {
         let text = matches!(self.selection, Selection::Text(_));
         let names: &[&str] = if clip.is_some() { &["In", "Out", "Camera"] } else { &["In", "Out"] };
         self.anim_tab = self.anim_tab.min(names.len() - 1);
-        if let Some(i) = widgets::tabs(ui, "animate", names, self.anim_tab) {
+        if let Some(i) = widgets::tabs(ui, "animate", widgets::PANEL, names, self.anim_tab) {
             self.anim_tab = i;
         }
         let tab = self.anim_tab;
@@ -108,7 +108,7 @@ impl Editor {
                     }
                 }
             });
-            ui.colored_label(DIM, "Moves slowly for as long as the clip lasts. Lovely on photos.");
+            widgets::note(ui, "Moves slowly for as long as the clip lasts. Lovely on photos.");
         } else {
             let Some(a) = self.anims_mut() else { return };
             let side = if tab == 0 { &mut a.enter } else { &mut a.exit };
@@ -174,7 +174,7 @@ impl Editor {
         });
         // Both clips must stay at least twice as long as the overlap.
         if on && overlap + 0.05 < c.transition.duration {
-            ui.colored_label(DIM, format!("Shortened to {overlap:.1} s to fit these clips"));
+            widgets::note(ui, format!("Shortened to {overlap:.1} s to fit these clips"));
         }
         ui.horizontal_wrapped(|ui| {
             if chip(ui, false, "Use between all clips").clicked() {

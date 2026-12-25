@@ -28,6 +28,14 @@ pub struct Dirs {
     pub audio_roots: Vec<PathBuf>,
 }
 
+/// Whether people use their fingers here: phones and tablets of any size.
+/// `EDITOR_TOUCH=1` shows a computer what they look like.
+pub fn touch_screen(ctx: &egui::Context) -> bool {
+    static TOUCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TOUCH.get_or_init(|| cfg!(target_os = "android") || std::env::var_os("EDITOR_TOUCH").is_some())
+        || cfg!(test) && ctx.data(|d| d.get_temp(egui::Id::NULL.with("touch screen"))).unwrap_or(false)
+}
+
 impl Dirs {
     pub fn prefs_file(&self) -> PathBuf {
         self.data.join("prefs.json")
