@@ -13,6 +13,7 @@ internet.
   it. The recording is kept in the app's own storage on your phone.
 - **Finished videos** are saved to your phone's gallery. They leave your phone
   only when you share them with another app yourself.
+- **Notifications** only show how far an export is and when it is done.
 - **Projects and settings** are kept in the app's own storage. If you have
   turned on Android's backup, Android stores a copy of the projects (not of
   the videos in them) in your own Google account. The developer cannot see it.

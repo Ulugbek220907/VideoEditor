@@ -17,7 +17,8 @@ density=$(adb shell wm density | grep -o '[0-9]*' | tail -1)
 read -r W H < <(adb shell wm size | tail -1 | grep -o '[0-9]*x[0-9]*' | tr x ' ')
 px() { echo $(($1 * density / 160)); }
 # The system's bar at the bottom: three buttons, or the line to swipe.
-if [ "$(adb shell getprop ro.build.version.sdk)" -lt 30 ]; then bar=48; else bar=24; fi
+sdk=$(adb shell getprop ro.build.version.sdk | tr -d '\r')
+if [ "$sdk" -lt 30 ]; then bar=48; else bar=24; fi
 # Taps at a place given in dp. A negative one counts from the right edge, or
 # from the bottom of the app, above the system's bar.
 tap() {
@@ -109,13 +110,28 @@ adb shell content call --uri content://media --method scan_volume --arg external
 for f in smoke-photo.jpg smoke-video.mp4; do
   adb shell am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d "file:///storage/emulated/0/DCIM/Camera/$f" > /dev/null || true
 done
-for n in $(seq 15); do
-  adb shell content query --uri content://media/external/video/media --projection _display_name | grep -q smoke-video && break
-  [ "$n" = 15 ] && echo "the video is still not in the media library"
-  sleep 2
-done
-# The file picker remembers from before that there were none.
-for p in com.google.android.documentsui com.android.documentsui; do adb shell am force-stop "$p" || true; done
+in_library() {
+  for _ in $(seq 20); do
+    adb shell content query --uri content://media/external/video/media --projection _display_name 2> /dev/null | grep -q smoke-video && return 0
+    sleep 2
+  done
+  echo "the video is still not in the media library"
+}
+in_library
+if [ "$sdk" -lt 30 ]; then
+  # The file picker of older systems remembers from before that there were no
+  # videos, and files copied like this do not tell it otherwise. Phones start
+  # up with the videos already on them.
+  adb reboot
+  adb wait-for-device
+  for _ in $(seq 60); do
+    [ "$(adb shell getprop sys.boot_completed 2> /dev/null | tr -d '\r')" = 1 ] && break
+    sleep 3
+  done
+  sleep 10
+  adb shell input keyevent KEYCODE_MENU
+  in_library
+fi
 
 adb uninstall "$id" > /dev/null 2>&1 || true
 adb install "$apk" > /dev/null
@@ -194,25 +210,56 @@ before=$(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort)
 tap -47 63 3
 shot 12-export
 tap 206 -42 3
-if tap_node "(?i)^allow$" 2; then
+# Android 9 asks about the gallery before it starts, newer versions about
+# notifications while it runs.
+if tap_node "(?i)^allow$" 2 && [ "$sdk" -lt 29 ]; then
   tap 206 -42 3
 fi
 shot 13-exporting
-made=""
-for _ in $(seq 60); do
-  made=$(comm -13 <(echo "$before") <(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort) | grep '\.mp4$' | head -1 || true)
-  [ -n "$made" ] && break
-  adb shell pidof "$id" > /dev/null || fail "the app is gone while exporting"
-  sleep 2
-done
-[ -n "$made" ] || fail "no exported video appeared"
-sleep 3
+# Waits for a video that was not there before.
+wait_for_export() {
+  made=""
+  for _ in $(seq 60); do
+    made=$(comm -13 <(echo "$before") <(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort) | grep '\.mp4$' | head -1 || true)
+    [ -n "$made" ] && break
+    adb shell pidof "$id" > /dev/null || fail "the app is gone while exporting"
+    sleep 2
+  done
+  [ -n "$made" ] || fail "no exported video appeared"
+  sleep 3
+}
+wait_for_export
 shot 14-exported
 adb pull "/sdcard/DCIM/Camera/$made" "$out/exported.mp4" > /dev/null
 ffprobe -v error -show_entries stream=codec_name,width,height,avg_frame_rate:format=duration -of compact "$out/exported.mp4"
 seconds=$(ffprobe -v error -show_entries format=duration -of csv=p=0 "$out/exported.mp4")
 python3 -c "import sys; sys.exit(not 5.5 < float('$seconds') < 6.6)" || fail "the export is $seconds s long, not 6"
 ffmpeg -y -v error -ss 2 -i "$out/exported.mp4" -frames:v 1 "$out/15-frame.png"
+
+echo "--- exporting behind another app"
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+before=$(adb shell ls /sdcard/DCIM/Camera | tr -d '\r' | sort)
+tap -47 63 3
+tap 206 -42 1
+adb shell input keyevent KEYCODE_HOME
+sleep 2
+adb shell dumpsys activity services "$id" > "$out/services.txt"
+grep -q "isForeground=true" "$out/services.txt" || { cat "$out/services.txt"; fail "the export does not go on behind other apps"; }
+adb shell cmd statusbar expand-notifications
+sleep 2
+shot 15-behind
+adb shell cmd statusbar collapse
+wait_for_export
+adb shell dumpsys activity services "$id" > "$out/services.txt"
+if grep -q "isForeground=true" "$out/services.txt"; then fail "the notification stays after the export"; fi
+adb shell cmd statusbar expand-notifications
+sleep 1
+shot 15-behind-done
+tap_node "^Your video is ready$" 5 || fail "nobody is told that the video is ready"
+sleep 3
+alive "opening it from the notification"
+shot 15-behind-back
 
 echo "--- leaving and coming back"
 start() { adb shell am start -W -n "$id/videoeditor.app.MainActivity" | grep -E "Status|LaunchState"; sleep 4; }

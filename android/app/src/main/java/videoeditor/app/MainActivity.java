@@ -58,6 +58,7 @@ import java.util.Locale;
 public final class MainActivity extends NativeActivity {
     private static final int PICK = 1;
     private static final int ASK = 2;
+    private static final int ASK_QUIETLY = 3;
 
     private final Object lock = new Object();
     /** What was picked and not fetched yet: lines, or "!" and a problem. */
@@ -69,12 +70,27 @@ public final class MainActivity extends NativeActivity {
     private boolean isTyping;
     /** Whether a wide video fills the screen. */
     private boolean sideways;
+    /** Whether the app can be seen. */
+    private boolean seen;
 
     @Override
     protected void onCreate(Bundle state) {
         // The app keeps its own state in files; it always starts afresh.
         super.onCreate(null);
         turn();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        seen = true;
+        ExportService.told(this);
+    }
+
+    @Override
+    protected void onStop() {
+        seen = false;
+        super.onStop();
     }
 
     // ---- Which way up ----
@@ -393,6 +409,42 @@ public final class MainActivity extends NativeActivity {
         synchronized (lock) {
             return isTyping;
         }
+    }
+
+    // ---- Exporting ----
+
+    /** An export starts: from now on it goes on behind other apps too. */
+    @SuppressLint("InlinedApi") // Older versions never ask.
+    public void exportBegins() {
+        runOnUiThread(() -> {
+            ExportService.begin(this);
+            // It works without, only unseen. So this asks once and leaves it
+            // at that: after a "no" Android wants the question explained.
+            String notes = Manifest.permission.POST_NOTIFICATIONS;
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    && checkSelfPermission(notes) != PackageManager.PERMISSION_GRANTED
+                    && !shouldShowRequestPermissionRationale(notes)) {
+                requestPermissions(new String[] {notes}, ASK_QUIETLY);
+            }
+        });
+    }
+
+    /** Shows how far the export is, in percent. Returns whether it was
+     * cancelled in the notification. */
+    public boolean exportGoesOn(int percent) {
+        runOnUiThread(() -> ExportService.progress(percent));
+        return ExportService.stopped;
+    }
+
+    /** The export is over. The title is shown to someone in another app; it
+     * is null when there is nothing to say. */
+    public void exportEnds(String title) {
+        runOnUiThread(() -> {
+            ExportService.end();
+            if (title != null && !seen) {
+                ExportService.tell(this, title);
+            }
+        });
     }
 
     // ---- Small things ----

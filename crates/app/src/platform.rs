@@ -158,6 +158,22 @@ pub fn may_record() -> bool {
     true
 }
 
+/// An export starts. Only phones have to be told to let it finish while other
+/// apps are used.
+#[cfg(not(target_os = "android"))]
+pub fn export_begins() {}
+
+/// Shows how far the export is outside the app. Returns whether it was
+/// cancelled there.
+#[cfg(not(target_os = "android"))]
+pub fn export_goes_on(_percent: i32) -> bool {
+    false
+}
+
+/// The export is over. `title` is told to someone who is using another app.
+#[cfg(not(target_os = "android"))]
+pub fn export_ends(_title: Option<&str>) {}
+
 /// Back on the start screen: puts the app away, as on every phone.
 #[cfg(not(target_os = "android"))]
 pub fn leave() {}

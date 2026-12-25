@@ -10,6 +10,16 @@
     <!-- Speaking over a video. Asked for when the button is first tapped. -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
 
+    <!-- Finishing an export while other apps are used or the screen is off,
+         and showing how far it is. "Data sync" is the kind for that before
+         Android 15. Google Play wants both explained in its form about
+         foreground services. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROCESSING" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <uses-feature
         android:name="android.hardware.microphone"
         android:required="false" />
@@ -47,5 +57,10 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <service
+            android:name="videoeditor.app.ExportService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProcessing|dataSync" />
     </application>
 </manifest>

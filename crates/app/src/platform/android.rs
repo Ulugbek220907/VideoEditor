@@ -115,6 +115,35 @@ pub fn haptic() {
     tell("haptic", "()V", &[]);
 }
 
+/// An export starts: Android is told to leave the app running behind others.
+pub fn export_begins() {
+    tell("exportBegins", "()V", &[]);
+}
+
+/// Shows how far the export is in the notifications. Returns whether it was
+/// cancelled there.
+pub fn export_goes_on(percent: i32) -> bool {
+    with_env(|env, activity| Ok(java!(env, env.call_method(activity, "exportGoesOn", "(I)Z", &[JValue::Int(percent)])).z()?)).unwrap_or_else(|e| {
+        log::warn!("exportGoesOn: {e}");
+        false
+    })
+}
+
+/// The export is over. `title` is told to someone who is using another app.
+pub fn export_ends(title: Option<&str>) {
+    let result = with_env(|env, activity| {
+        let title = match title {
+            Some(t) => JObject::from(env.new_string(t)?),
+            None => JObject::null(),
+        };
+        java!(env, env.call_method(activity, "exportEnds", "(Ljava/lang/String;)V", &[JValue::Object(&title)]));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("exportEnds: {e}");
+    }
+}
+
 /// Back on the start screen: puts the app away, as on every phone.
 pub fn leave() {
     tell("leave", "()V", &[]);

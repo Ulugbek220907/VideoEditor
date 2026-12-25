@@ -50,6 +50,16 @@ people for 14 days in a row** before the app can go public. Start it early.
 | Target audience | 13 and over (choosing children brings extra rules) |
 | Government, financial, health | No |
 | Photo and video permissions | Nothing to declare: the app uses Android's picker |
+| Foreground service permissions | *Media processing* and *Data sync* (the same thing before Android 15). See below |
+
+**Foreground services.** Google asks what they are for and may want a short
+screen recording of it. Describe it like this, and record: tap Export, go to
+the home screen, pull down the notifications, wait for "Your video is ready".
+
+> The user taps Export to turn an edited project into a video file. That takes
+> minutes and happens on the phone, without the internet. The service lets it
+> finish while the user is in another app or the screen is off. A notification
+> shows the progress and has a Cancel button. It stops when the file is saved.
 
 ## Store text
 

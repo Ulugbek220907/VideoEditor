@@ -225,8 +225,12 @@ for trying out, refused by Google Play. `packaging/play/README.md` explains the
 key, the store page and everything else about publishing.
 
 - Android 9 (API 28) or newer; targets API 36; 64 and 32 bit; 16 KB pages.
-- **Permissions**: the microphone, asked for when a voice is first recorded,
-  and on Android 9 only, saving to the gallery. No internet access.
+- **Permissions**: the microphone, asked for when a voice is first recorded;
+  notifications, asked for once when a video is first exported; and on
+  Android 9 only, saving to the gallery. No internet access.
+- An export goes on while other apps are used or the screen is off
+  (`ExportService.java`). A notification shows how far it is and can cancel
+  it. Swiping the app away stops it.
 - What needs Java (picker, keyboard, decoding HEIC) is in
   `android/app/src/main/java/…/MainActivity.java`; the Rust side of it is
   `crates/app/src/platform/android.rs`.
@@ -236,7 +240,7 @@ key, the store page and everything else about publishing.
 
 CI builds the app on every push, checks the package, and uses it on emulators
 with Android 10 and 15 (`android/smoke.sh`: pick a video, add text, record a
-voice, export, check the file).
+voice, export, check the file, export again behind another app).
 
 ## Tests
 

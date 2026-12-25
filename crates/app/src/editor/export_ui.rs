@@ -38,6 +38,8 @@ pub(crate) struct Form {
 /// The sizes offered, by their short side.
 const SIZES: [(u32, &str); 4] = [(720, "720p"), (1080, "1080p"), (1440, "2K"), (2160, "4K")];
 const RATES: [u32; 5] = [24, 25, 30, 50, 60];
+/// What people can do while an export runs.
+const MEANWHILE: &str = if platform::CAN_SHARE { "You can use other apps meanwhile.\nClosing this one stops it." } else { "Keep the app open until it is done" };
 
 /// A file name without the characters some systems refuse.
 pub(crate) fn clean_name(name: &str) -> String {
@@ -125,18 +127,40 @@ impl Editor {
         let (project, backend, tmp, save_to) = (self.project.clone(), self.backend.clone(), shared.dirs.tmp.clone(), self.prefs.save_to);
         let (progress2, cancel2, ctx) = (progress.clone(), cancel.clone(), ctx.clone());
         let kind = form.kind;
+        platform::export_begins();
         std::thread::spawn(move || {
-            let report = |p: f32| progress2.store(p.to_bits(), Ordering::Relaxed);
-            let result = match kind {
+            // Outside the app a few updates a second are plenty, and Android
+            // drops more than that.
+            let told = std::sync::Mutex::new(Instant::now());
+            let report = |p: f32| {
+                progress2.store(p.to_bits(), Ordering::Relaxed);
+                let Ok(mut told) = told.try_lock() else { return };
+                if told.elapsed().as_millis() >= 400 {
+                    *told = Instant::now();
+                    if platform::export_goes_on((p * 100.0) as i32) {
+                        cancel2.store(true, Ordering::Relaxed);
+                    }
+                }
+            };
+            // Should this ever panic, people get told instead of waiting for
+            // good.
+            let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match kind {
                 ExportKind::Video => export_video(&project, &backend, &output, &tmp, &settings, &report, &cancel2),
                 ExportKind::Sound(format) => export_audio(&project, &backend, &output, &tmp, format, &report, &cancel2),
-            };
+            }));
+            let result = made.unwrap_or_else(|_| Err("Something went wrong inside the app".to_owned()));
             let mime = match kind {
                 ExportKind::Video => "video/mp4",
                 ExportKind::Sound(AudioFormat::M4a) => "audio/mp4",
                 ExportKind::Sound(AudioFormat::Wav) => "audio/wav",
             };
             let result = result.and_then(|()| platform::publish(&output, save_to, mime));
+            platform::export_ends(match (&result, kind) {
+                (Ok(_), ExportKind::Video) => Some("Your video is ready"),
+                (Ok(_), ExportKind::Sound(_)) => Some("Your sound is ready"),
+                (Err(e), _) if e == CANCELLED => None,
+                (Err(_), _) => Some("The export didn't work"),
+            });
             let _ = tx.send(result);
             ctx.request_repaint();
         });
@@ -225,7 +249,7 @@ impl Editor {
                     };
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new(left).font(strong(16.0)));
-                        ui.colored_label(DIM, "Keep the app open until it is done");
+                        ui.colored_label(DIM, MEANWHILE);
                         ui.add_space(14.0);
                         let stopping = cancel.load(Ordering::Relaxed);
                         if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).min_size(vec2(120.0, 48.0)).corner_radius(24)).clicked() {
@@ -330,7 +354,7 @@ impl Editor {
                     let what = if *sound { "sound" } else { "video" };
                     ui.heading(if p >= 1.0 && platform::CAN_SHARE { "Saving…".to_owned() } else { format!("Exporting the {what}…") });
                     ui.add(egui::ProgressBar::new(p).show_percentage());
-                    ui.colored_label(DIM, "Keep the app open until this finishes.");
+                    ui.colored_label(DIM, MEANWHILE);
                     ui.add_space(8.0);
                     if ui.add_enabled(!cancel.load(Ordering::Relaxed), egui::Button::new("Cancel")).clicked() {
                         cancel.store(true, Ordering::Relaxed);

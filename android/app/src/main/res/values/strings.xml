@@ -3,4 +3,12 @@
     <!-- Also APP_NAME in crates/app/src/lib.rs. -->
     <string name="app_name">Video Editor</string>
     <string name="done">Done</string>
+    <!-- Notifications about an export. The channels are listed in the
+         system's settings. -->
+    <string name="channel_working">Export in progress</string>
+    <string name="channel_ready">Finished exports</string>
+    <string name="note_working">Exporting</string>
+    <string name="note_stopping">Stopping…</string>
+    <string name="note_cancel">Cancel</string>
+    <string name="note_open">Tap to open the app</string>
 </resources>
