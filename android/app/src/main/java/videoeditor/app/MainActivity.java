@@ -371,6 +371,17 @@ public final class MainActivity extends NativeActivity {
         });
     }
 
+    /** Keeps the screen on, or lets it turn off again. */
+    public void keepAwake(boolean on) {
+        runOnUiThread(() -> {
+            if (on) {
+                getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            } else {
+                getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+            }
+        });
+    }
+
     /** Puts the app away without ending it. */
     public void leave() {
         runOnUiThread(() -> moveTaskToBack(true));

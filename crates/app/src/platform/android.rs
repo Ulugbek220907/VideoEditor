@@ -12,7 +12,6 @@ use jni::JNIEnv;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 pub use winit::platform::android::activity::AndroidApp;
-use winit::platform::android::activity::WindowManagerFlags;
 
 static APP: OnceLock<AndroidApp> = OnceLock::new();
 
@@ -80,11 +79,11 @@ pub(super) fn data_folder() -> PathBuf {
 }
 
 /// Keeps the screen from turning off, while a video is being made.
+///
+/// Not with `AndroidApp::set_window_flags`: it waits for a lock that the
+/// event loop holds while it runs this app.
 pub fn keep_awake(on: bool) {
-    if let Some(app) = APP.get() {
-        let (add, remove) = if on { (WindowManagerFlags::KEEP_SCREEN_ON, WindowManagerFlags::empty()) } else { (WindowManagerFlags::empty(), WindowManagerFlags::KEEP_SCREEN_ON) };
-        app.set_window_flags(add, remove);
-    }
+    tell("keepAwake", "(Z)V", &[JValue::Bool(on as u8)]);
 }
 
 /// Calls a method of the activity that returns nothing.

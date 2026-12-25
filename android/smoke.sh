@@ -29,11 +29,20 @@ shot() { adb exec-out screencap -p > "$out/$1.png"; echo "picture: $1"; }
 fail() {
   echo "FAILED: $1"
   shot failed || true
-  adb logcat -d -t 400 > "$out/logcat.txt" || true
-  grep -iE "panick|fatal|AndroidRuntime|RustStdout|editor_app|videoeditor" "$out/logcat.txt" | tail -60 || true
+  adb logcat -d > "$out/logcat.txt" || true
+  grep -E " editor *:|panicked|FATAL|Fatal signal|DEBUG *:|ANR in|videoeditor" "$out/logcat.txt" | cut -c1-300 | head -120 || true
+  if [ -f "$out/ui.txt" ]; then
+    echo "On the screen:"
+    grep -oE '(text|content-desc)="[^"]+"' "$out/ui.txt" | sort -u | head -40 || true
+  fi
   exit 1
 }
-alive() { adb shell pidof "$id" > /dev/null || fail "the app is gone after: $1"; }
+# The app is there, in front, and answers.
+alive() {
+  adb shell pidof "$id" > /dev/null || fail "the app is gone after: $1"
+  adb shell dumpsys activity activities | grep -E "ResumedActivity|topResumedActivity" | grep -q "$id" || fail "the app is not in front after: $1"
+  if adb logcat -d | grep -q "ANR in $id"; then fail "the app hangs after: $1"; fi
+}
 # Waits for something of the system's own screens and taps it. Takes a regular
 # expression for its text or description.
 find_node() {
@@ -93,7 +102,7 @@ shot 1-home
 echo "--- picking a video"
 tap 206 150 4
 shot 2-picker
-tap_node "^(Video taken|smoke-video)|, [Vv]ideo|Video,|icon_thumbnail" || fail "the picker shows no video"
+tap_node "^(Video|smoke-video)" || fail "the picker shows no video"
 shot 3-picked
 tap_node "^(Add|Done|Select|Open|ADD|OPEN)( \(\d+\))?$" 4 || true
 sleep 4
@@ -102,6 +111,7 @@ shot 4-editor
 
 echo "--- playing"
 tap 206 -235 2
+alive "playing"
 shot 5-playing
 tap 206 -235
 
