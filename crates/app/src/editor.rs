@@ -42,6 +42,7 @@ pub(crate) use library::LibraryDrop;
 pub(crate) use sheets::{format_tile, paint_shape_icon, Sheet};
 pub(crate) use stickers::{emoji_picture, is_sticker, paint_sticker};
 
+use crate::lang::{t, tf, tn};
 use crate::browser::{Browser, BrowserEvent, Pick};
 use crate::platform;
 use crate::looks::{Looks, Previews};
@@ -52,7 +53,7 @@ use crate::thumbs::Thumbs;
 use crate::timeline::{Action, TimelineState, Track};
 use crate::tracks::DeskState;
 use crate::waveform::Waveforms;
-use crate::widgets::{self, chip, fmt_time, icon_button, primary_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
+use crate::widgets::{Hint, self, chip, fmt_time, icon_button, primary_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
 use preview::{Placement, PreviewAsk, PreviewDrag};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
@@ -252,8 +253,8 @@ pub struct Editor {
 impl Editor {
     pub fn open(path: &Path, backend: Arc<dyn MediaBackend>, ctx: &egui::Context, dirs: &platform::Dirs) -> Result<Self, String> {
         let prefs_path = dirs.prefs_file();
-        let json = std::fs::read_to_string(path).map_err(|e| format!("Could not open the project: {e}"))?;
-        let project = Project::from_json(&json).map_err(|e| format!("The project file is damaged: {e}"))?;
+        let json = std::fs::read_to_string(path).map_err(|e| tf!("Could not open the project: {e}", e = e))?;
+        let project = Project::from_json(&json).map_err(|e| tf!("The project file is damaged: {e}", e = e))?;
         Ok(Editor {
             committed: project.clone(),
             snapshot: Arc::new(project.clone()),
@@ -841,7 +842,7 @@ impl Editor {
                     self.say(ctx, "The picture holds for 2 seconds. Drag its edges to change that.");
                 }
             }
-            Err(e) => self.say(ctx, format!("Could not take the picture: {e}")),
+            Err(e) => self.say(ctx, tf!("Could not take the picture: {e}", e = e)),
         }
     }
 
@@ -928,7 +929,7 @@ impl Editor {
                     Ok(info) if info.has_video => {
                         self.project.replace_media(id, path, kind, &info);
                     }
-                    Ok(_) => self.say(ctx, format!("{} has no picture", file_label(&path))),
+                    Ok(_) => self.say(ctx, tf!("{file} has no picture", file = file_label(&path))),
                     Err(e) => self.say(ctx, e),
                 }
             }
@@ -953,7 +954,7 @@ impl Editor {
             let has_picture = info.has_video && (kind == ClipKind::Image || (is_video(&path) && info.duration > 0.0));
             match pick {
                 Pick::Media | Pick::Overlay if !has_picture => {
-                    problem = Some(format!("{} has no picture", file_label(&path)));
+                    problem = Some(tf!("{file} has no picture", file = file_label(&path)));
                     continue;
                 }
                 Pick::Media => {
@@ -984,7 +985,7 @@ impl Editor {
                 }
                 Pick::Audio => {
                     if !info.has_audio || info.duration <= 0.0 || !(is_audio(&path) || is_video(&path)) {
-                        problem = Some(format!("{} has no sound", file_label(&path)));
+                        problem = Some(tf!("{file} has no sound", file = file_label(&path)));
                         continue;
                     }
                     self.project.add_audio(path, info.duration, audio_at);
@@ -993,11 +994,6 @@ impl Editor {
             }
             added += 1;
         }
-        let what = match pick {
-            Pick::Media => "clip",
-            Pick::Overlay => "picture on a layer",
-            Pick::Audio => "sound",
-        };
         if added > 0 {
             self.fresh = false;
             // The picture shows that it worked.
@@ -1007,10 +1003,12 @@ impl Editor {
         }
         let message = match (added, problem) {
             (0, Some(e)) => e,
-            (n, Some(e)) => format!("Added {n} of {total}. {e}"),
-            (1, None) => format!("Added 1 {what}"),
-            (n, None) if pick == Pick::Overlay => format!("Added {n} pictures on a layer"),
-            (n, None) => format!("Added {n} {what}s"),
+            (n, Some(e)) => tf!("Added {n} of {total}. {e}", n = n, total = total, e = e),
+            (n, None) => match pick {
+                Pick::Media => tn!(n, "Added {n} clip|Added {n} clips"),
+                Pick::Overlay => tn!(n, "Added {n} picture on a layer|Added {n} pictures on a layer"),
+                Pick::Audio => tn!(n, "Added {n} sound|Added {n} sounds"),
+            },
         };
         self.say(ctx, message);
     }
@@ -1030,7 +1028,7 @@ impl Editor {
             self.add_picked(ctx, sounds, Pick::Audio);
         }
         if let Some(p) = other.first() {
-            self.say(ctx, format!("{} is not a video, photo or sound file", file_label(p)));
+            self.say(ctx, tf!("{file} is not a video, photo or sound file", file = file_label(p)));
         }
     }
 
@@ -1222,7 +1220,7 @@ impl Editor {
 
     fn top_bar(&mut self, ui: &mut Ui, shared: &Shared, back: &mut bool) {
         ui.horizontal(|ui| {
-            if icon_button(ui, Icon::Back, 40.0).on_hover_text("Back to projects").clicked() {
+            if icon_button(ui, Icon::Back, 40.0).hint("Back to projects").clicked() {
                 self.save();
                 *back = true;
             }
@@ -1234,16 +1232,16 @@ impl Editor {
             let room = (ui.available_width() - 320.0).max(40.0);
             ui.allocate_ui_with_layout(Vec2::new(room, 36.0), Layout::left_to_right(Align::Center), |ui| {
                 let name = ui.add(egui::Label::new(egui::RichText::new(&self.project.name).size(16.0)).truncate().sense(Sense::click()));
-                if name.on_hover_text("Click to rename").clicked() {
+                if name.hint("Click to rename").clicked() {
                     self.renaming = Some(self.project.name.clone());
                 }
             });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add_enabled_ui(self.project.duration() > 0.0, |ui| primary_button(ui, "Export")).inner.on_hover_text("Ctrl+E").clicked() {
+                if ui.add_enabled_ui(self.project.duration() > 0.0, |ui| primary_button(ui, "Export")).inner.hint(&crate::lang::shortcut("Ctrl+E")).clicked() {
                     self.open_export(shared);
                 }
                 let s = self.project.settings;
-                let label = format!("{} · {}", s.orientation.label(), s.resolution.label());
+                let label = format!("{} · {}", s.orientation.label(), t(s.resolution.label()));
                 if chip(ui, self.sheet == Sheet::Settings, &label).clicked() {
                     self.sheet = if self.sheet == Sheet::Settings { Sheet::None } else { Sheet::Settings };
                 }
@@ -1275,7 +1273,7 @@ impl Editor {
             let on = button != keys::KeyButton::Off;
             let resp = ui.interact(r, ui.scope_id().with("keyframe"), if on { Sense::click() } else { Sense::hover() });
             let name = if button == keys::KeyButton::Remove { "Remove this keyframe (K)" } else { "Add a keyframe: what is moved, sized, turned or faded here is reached at this moment (K)" };
-            let resp = resp.on_hover_text(name);
+            let resp = resp.hint(name);
             let ground = if on && resp.hovered() { widgets::RAISED } else { BG };
             ui.painter().circle_filled(r.center(), 18.0, ground);
             let ink = match button {
@@ -1298,7 +1296,7 @@ impl Editor {
         if room >= 4.0 * 40.0 {
             for (name, factor) in [("Zoom in", 1.4), ("Zoom out", 1.0 / 1.4)] {
                 let r = slot(k);
-                let resp = ui.interact(r, ui.scope_id().with(name), Sense::click()).on_hover_text(name);
+                let resp = ui.interact(r, ui.scope_id().with(name), Sense::click()).hint(name);
                 if resp.hovered() {
                     ui.painter().circle_filled(r.center(), 18.0, widgets::RAISED);
                 }
@@ -1375,7 +1373,7 @@ impl Editor {
         let Some(name) = &mut self.renaming else { return };
         let mut done = None;
         widgets::dialog(ctx, "rename", 340.0, |ui| {
-            ui.heading("Rename");
+            ui.heading(t("Rename"));
             let fresh = ui.data(|d| d.get_temp::<String>(egui::Id::NULL.with("renaming"))).is_none();
             ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("renaming"), name.clone()));
             let edit = widgets::text_input(ui, "project-name", name, "Name", false, fresh);

@@ -1,6 +1,7 @@
 //! Filters in the app: looks people save to use again (in any project), and
 //! small previews of every filter on the selected clip.
 
+use crate::lang::tf;
 use editor_core::look::graded;
 use editor_core::media::{is_image, load_thumbnail};
 use editor_core::{Adjust, Filter, Frame, MediaBackend};
@@ -39,7 +40,7 @@ impl Looks {
 
     /// A name not used yet: "My look 1", "My look 2", ...
     pub fn next_name(&self) -> String {
-        (1..).map(|n| format!("My look {n}")).find(|n| !self.items.iter().any(|l| &l.name == n)).unwrap_or_default()
+        (1..).map(|n| tf!("My look {n}", n = n)).find(|n| !self.items.iter().any(|l| &l.name == n)).unwrap_or_default()
     }
 
     pub fn add(&mut self, look: SavedLook) {

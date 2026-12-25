@@ -650,6 +650,9 @@ Copyright David Tolnay
 syn 3.0.10 (MIT licence)
 Copyright David Tolnay
 
+sys-locale 0.3.2 (MIT licence)
+Copyright (c) 2021 1Password
+
 termcolor 1.4.1 (MIT licence)
 Copyright (c) 2015 Andrew Gallant
 

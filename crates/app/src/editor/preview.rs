@@ -3,6 +3,7 @@
 //! cropping, and picking the colour to remove.
 
 use super::{Editor, Selection, Sheet};
+use crate::lang::t;
 use crate::platform::haptic;
 use crate::timeline::Item;
 use crate::widgets::{self, strong, Icon, ACCENT, BG, DIM, ON_ACCENT, TEXT, WARN};
@@ -727,7 +728,7 @@ impl Editor {
         let readout = match item {
             Item::Clip(_) | Item::Overlay(_) => format!("{:.0}%  ·  {:.0}°", at.w * 100.0, at.rotation),
             Item::Shape(_) => format!("{:.0} × {:.0}  ·  {:.0}°", at.w * fh, at.h * fh, at.rotation),
-            _ => format!("Size {:.0}  ·  {:.0}°", at.w * 1000.0, at.rotation),
+            _ => format!("{} {:.0}  ·  {:.0}°", t("Size"), at.w * 1000.0, at.rotation),
         };
         let mut readout = if wide { format!("X {:.0}  Y {:.0}  ·  {readout}", at.x * fw, at.y * fh) } else { readout };
         // The mask's outline while its settings are open.
@@ -736,7 +737,7 @@ impl Editor {
                 frame.add(egui::Shape::dashed_line(&line, Stroke::new(2.0, WARN), 6.0, 4.0));
             }
             if let Some(m) = clip.mask {
-                readout = format!("Mask  {:.0}%  ·  {:.0}°", m.w * 100.0, m.rotation);
+                readout = format!("{}  {:.0}%  ·  {:.0}°", t("Mask"), m.w * 100.0, m.rotation);
             }
         }
         if (grid && wide) || gesture {
@@ -747,7 +748,7 @@ impl Editor {
         }
         if self.picking_key {
             let c = rect.center_bottom() - vec2(0.0, 24.0);
-            let galley = painter.layout_no_wrap("Tap the colour to remove".to_owned(), strong(14.0), Color32::WHITE);
+            let galley = painter.layout_no_wrap(t("Tap the colour to remove").to_owned(), strong(14.0), Color32::WHITE);
             painter.rect_filled(Rect::from_center_size(c, galley.size() + vec2(24.0, 14.0)), 17, Color32::from_black_alpha(190));
             painter.galley(c - galley.size() / 2.0, galley, Color32::WHITE);
             return false;
@@ -759,10 +760,10 @@ impl Editor {
         painter.rect_filled(pill, 18, Color32::from_black_alpha(205));
         painter.rect_stroke(pill, 18, Stroke::new(1.0, WARN), StrokeKind::Inside);
         Icon::Warning.paint(&painter, pill.left_center() + vec2(20.0, 0.0), WARN);
-        painter.text(pill.left_center() + vec2(35.0, 0.0), Align2::LEFT_CENTER, "Black edges", FontId::proportional(13.0), Color32::WHITE);
+        painter.text(pill.left_center() + vec2(35.0, 0.0), Align2::LEFT_CENTER, t("Black edges"), FontId::proportional(13.0), Color32::WHITE);
         let fill = Rect::from_min_max(pill.right_top() + vec2(-60.0, 4.0), pill.right_bottom() - vec2(4.0, 4.0));
         painter.rect_filled(fill, 14, if resp.hovered() { ACCENT.gamma_multiply(0.85) } else { ACCENT });
-        painter.text(fill.center(), Align2::CENTER_CENTER, "Fill", strong(13.0), ON_ACCENT);
+        painter.text(fill.center(), Align2::CENTER_CENTER, t("Fill"), strong(13.0), ON_ACCENT);
         if resp.clicked() {
             if let Some(c) = self.project.any_clip_mut(id) {
                 // Centred, turned as it is, just big enough to cover.
@@ -782,9 +783,9 @@ impl Editor {
         let r = (rect.height() * 0.12).clamp(20.0, 34.0);
         p.circle_filled(c, r, if resp.hovered() { ACCENT.gamma_multiply(0.85) } else { ACCENT });
         Icon::Plus.paint_sized(&p, c, ON_ACCENT, r / 20.0);
-        p.text(c + vec2(0.0, r + 22.0), Align2::CENTER_CENTER, "Add videos or photos", strong(16.0), TEXT);
+        p.text(c + vec2(0.0, r + 22.0), Align2::CENTER_CENTER, t("Add videos or photos"), strong(16.0), TEXT);
         if self.wide {
-            p.text(c + vec2(0.0, r + 44.0), Align2::CENTER_CENTER, "or drop files onto the window", FontId::proportional(13.0), DIM);
+            p.text(c + vec2(0.0, r + 44.0), Align2::CENTER_CENTER, t("or drop files onto the window"), FontId::proportional(13.0), DIM);
         }
         if resp.clicked() {
             PreviewAsk::AddMedia

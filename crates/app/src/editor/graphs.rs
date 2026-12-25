@@ -1,6 +1,7 @@
 //! Graph editors for sound: the equaliser's frequency curve with a handle
 //! per band, and the volume curve drawn over the waveform.
 
+use crate::lang::t;
 use crate::waveform::{self, Peaks};
 use crate::widgets::{ACCENT, DIM, RAISED, TEXT};
 use editor_core::fx::eq_response;
@@ -161,7 +162,7 @@ pub(crate) fn curve_editor(
             waveform::paint(&p, rect, outer, peaks, from, to, Color32::from_rgb(96, 165, 250).gamma_multiply(0.75), &|t| 0.5 * volume * sound_ref.gain_at(t));
         }
         None => {
-            p.text(rect.center(), Align2::CENTER_CENTER, "Reading the sound…", FontId::proportional(12.0), DIM);
+            p.text(rect.center(), Align2::CENTER_CENTER, t("Reading the sound…"), FontId::proportional(12.0), DIM);
         }
     }
     // 100% and 200% lines.

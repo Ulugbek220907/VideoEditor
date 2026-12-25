@@ -220,6 +220,9 @@ adb shell input keyevent KEYCODE_BACK
 sleep 1
 
 echo "--- voice"
+# From the beginning: a recording stops by itself where the video ends.
+adb shell input swipe "$(px 60)" "$((H - $(px "$bar") - $(px 260)))" "$((W - $(px 20)))" "$((H - $(px "$bar") - $(px 260)))" 200
+sleep 2
 tap 222 -32 2
 shot 9-voice
 tap 206 -156 2
@@ -352,7 +355,8 @@ tap 130 -174 2
 shot 18-wide
 adb shell input keyevent KEYCODE_BACK
 sleep 1
-tap -28 -255 5
+# There are three rows under the clips: captions, the text and the voice.
+tap -28 -294 5
 alive "turning sideways"
 shot 19-full-screen
 [ "$(held)" = sideways ] || fail "a wide video does not turn the phone sideways"
@@ -361,6 +365,17 @@ sleep 5
 alive "turning back"
 shot 20-upright
 [ "$(held)" = upright ] || fail "the phone stays sideways after the full screen"
+
+if [ "$sdk" -ge 33 ]; then
+  echo "--- another language, chosen in the system's settings"
+  adb shell cmd locale set-app-locales "$id" --user current --locales ru
+  sleep 3
+  tap 206 300 3
+  [ -n "$(in_log "language: ru")" ] || fail "the app does not speak the chosen language"
+  alive "changing the language"
+  shot 21-russian
+  adb shell cmd locale set-app-locales "$id" --user current --locales ""
+fi
 
 adb logcat -d > "$out/logcat.txt"
 if grep -E "panicked|FATAL EXCEPTION|Fatal signal" "$out/logcat.txt"; then

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="done">Selesai</string>
+    <string name="channel_working">Ekspor berjalan</string>
+    <string name="channel_ready">Ekspor selesai</string>
+    <string name="note_working">Mengekspor</string>
+    <string name="note_stopping">Menghentikan…</string>
+    <string name="note_cancel">Batal</string>
+    <string name="note_open">Ketuk untuk membuka aplikasi</string>
+</resources>

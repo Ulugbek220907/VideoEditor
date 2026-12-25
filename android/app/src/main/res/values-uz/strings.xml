@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="done">Tayyor</string>
+    <string name="channel_working">Davom etayotgan eksport</string>
+    <string name="channel_ready">Tugagan eksportlar</string>
+    <string name="note_working">Eksport qilinmoqda</string>
+    <string name="note_stopping">Toʻxtatilmoqda…</string>
+    <string name="note_cancel">Bekor qilish</string>
+    <string name="note_open">Ilovani ochish uchun bosing</string>
+</resources>

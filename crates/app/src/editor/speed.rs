@@ -2,6 +2,7 @@
 //! backwards.
 
 use super::{graphs, Editor, Selection};
+use crate::lang::{decimal, t, tf};
 use crate::widgets::{self, chip, gap, picture_button, Slide, PANEL};
 use crate::Shared;
 use editor_core::reverse::{reverse, Part};
@@ -44,9 +45,9 @@ fn is_curve(points: &[SpeedPoint], curve: Curve, start: f64, end: f64) -> bool {
 
 fn lasts(source: f64, after: f64) -> String {
     if (after - source).abs() < 0.05 {
-        format!("Lasts {source:.1} s")
+        tf!("Lasts {a} s", a = decimal(source, 1))
     } else {
-        format!("{source:.1} s becomes {after:.1} s")
+        tf!("{a} s becomes {b} s", a = decimal(source, 1), b = decimal(after, 1))
     }
 }
 
@@ -109,7 +110,7 @@ impl Editor {
         });
         ui.add_space(gap::S);
         graphs::speed_editor(ui, &mut points, (from, to), Some(playhead), &mut self.curve_drag);
-        ui.add(egui::Label::new(egui::RichText::new("Tap to add a point, drag to shape it, double tap to remove").small().color(widgets::DIM)).wrap());
+        ui.add(egui::Label::new(egui::RichText::new(t("Tap to add a point, drag to shape it, double tap to remove")).small().color(widgets::DIM)).wrap());
         if self.project.any_clip(id).is_some_and(|c| c.curve != points) {
             self.repace(id, |p| {
                 if points.is_empty() {

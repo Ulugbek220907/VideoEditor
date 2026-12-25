@@ -1,6 +1,7 @@
 //! Slow work that has to be waited for, like reversing a clip: it runs in
 //! the background while a small window shows how far it is.
 
+use crate::lang::t;
 use crate::widgets::{self, gap, strong, ACCENT, DIM, RAISED, TEXT};
 use egui::{vec2, Align2, Rect, Sense};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -53,17 +54,17 @@ impl<T: Send + 'static> Job<T> {
         let p = f32::from_bits(self.progress.load(Ordering::Relaxed)).clamp(0.0, 1.0);
         let stop = widgets::dialog(ctx, "job", 280.0, |ui| {
             ui.vertical_centered(|ui| {
-                ui.label(egui::RichText::new(self.title).font(strong(17.0)).color(TEXT));
+                ui.label(egui::RichText::new(t(self.title)).font(strong(17.0)).color(TEXT));
                 ui.add_space(gap::L);
                 let (bar, _) = ui.allocate_exact_size(vec2(ui.available_width(), 6.0), Sense::hover());
                 ui.painter().rect_filled(bar, 3, RAISED);
                 let done = Rect::from_min_size(bar.min, vec2((bar.width() * p).max(6.0), bar.height()));
                 ui.painter().rect_filled(done, 3, ACCENT);
                 let (text, _) = ui.allocate_exact_size(vec2(ui.available_width(), 28.0), Sense::hover());
-                let label = if stopping { "Stopping…".to_owned() } else { format!("{:.0}%", p * 100.0) };
+                let label = if stopping { t("Stopping…").to_owned() } else { format!("{:.0}%", p * 100.0) };
                 ui.painter().text(text.center(), Align2::CENTER_CENTER, label, strong(14.0), DIM);
                 ui.add_space(gap::S);
-                ui.add_enabled(!stopping, egui::Button::new("Cancel").min_size(vec2(120.0, widgets::FINGER)).corner_radius(24)).clicked()
+                ui.add_enabled(!stopping, egui::Button::new(t("Cancel")).min_size(vec2(120.0, widgets::FINGER)).corner_radius(24)).clicked()
             })
             .inner
         });

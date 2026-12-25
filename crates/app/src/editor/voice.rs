@@ -1,6 +1,7 @@
 //! Speaking over the video: the settings page with the record button, and
 //! what happens while it records.
 
+use crate::lang::{t, tf};
 use super::{Editor, ExportState, Selection, Sheet};
 use crate::platform;
 use crate::record::{Recorder, Take};
@@ -157,11 +158,11 @@ impl Editor {
         let how = ctx.animate_bool_with_time(resp.id, recording, 0.15);
         let half = egui::lerp(28.0..=13.0, how) * pressed;
         p.rect_filled(egui::Rect::from_center_size(c, Vec2::splat(half * 2.0)), egui::lerp(half..=5.0, how), RECORD);
-        let (text, font, color) = if recording { (fmt_time(seconds), strong(17.0), TEXT) } else { ("Tap and speak while the video plays".to_owned(), FontId::proportional(13.5), DIM) };
+        let (text, font, color) = if recording { (fmt_time(seconds), strong(17.0), TEXT) } else { (t("Tap and speak while the video plays").to_owned(), FontId::proportional(13.5), DIM) };
         p.text(rect.center_top() + vec2(0.0, 108.0), Align2::CENTER_CENTER, text, font, color);
         if recording {
             let left = (self.project.duration() - self.time).max(0.0);
-            p.text(rect.right_top() + vec2(0.0, 48.0), Align2::RIGHT_CENTER, format!("{} left", fmt_clock(left)), FontId::proportional(13.0), DIM);
+            p.text(rect.right_top() + vec2(0.0, 48.0), Align2::RIGHT_CENTER, tf!("{time} left", time = fmt_clock(left)), FontId::proportional(13.0), DIM);
         }
         if resp.clicked() {
             if recording {

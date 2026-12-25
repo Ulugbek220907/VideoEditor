@@ -1,9 +1,10 @@
 //! Texts: the ready-made styles and the settings of a text.
 
+use crate::lang::{t, tf};
 use super::sheets::{color_row, place_at, section};
 use super::{Editor, Selection, Sheet};
 use crate::platform;
-use crate::widgets::{self, chip, pct, signed, Icon, Slide, ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, pct, signed, Icon, Slide, ACCENT, DIM, RAISED, TEXT};
 use editor_core::{fonts, Anim, Anims, Spoken, TextAlign, TextFont, TextOverlay};
 use egui::{pos2, vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::path::{Path, PathBuf};
@@ -288,7 +289,7 @@ impl Editor {
                 super::sheets::chip_rows(ui, wide, "text-fonts", |ui| {
                     ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                     let add = style_tile(ui, size, false, "Add font", |p, r| Icon::Plus.paint(p, r.center() + vec2(0.0, 3.0), ACCENT));
-                    bring = add.on_hover_text("Use a font file of your own (.ttf or .otf)").clicked();
+                    bring = add.hint("Use a font file of your own (.ttf or .otf)").clicked();
                     for name in fonts::own_fonts() {
                         let on = t.own_font.as_deref() == Some(&name);
                         let label = Path::new(&name).file_stem().map_or_else(String::new, |n| n.to_string_lossy().into_owned());
@@ -300,10 +301,10 @@ impl Editor {
                             ui.painter().circle_filled(c, 9.0, Color32::from_black_alpha(170));
                             Icon::Close.paint_sized(ui.painter(), c, TEXT, 0.55);
                             let cross = Rect::from_center_size(resp.rect.right_top() + vec2(-18.0, 18.0), vec2(36.0, 36.0));
-                            if ui.interact(cross, ui.scope_id().with(("remove-font", &name)), Sense::click()).on_hover_text("Remove this font from the app").clicked() {
+                            if ui.interact(cross, ui.scope_id().with(("remove-font", &name)), Sense::click()).hint("Remove this font from the app").clicked() {
                                 fonts::remove_font(&name);
                                 t.own_font = None;
-                                self.tip = Some(format!("{label} is no longer in the app"));
+                                self.tip = Some(tf!("{name} is no longer in the app", name = label));
                                 continue;
                             }
                         }
@@ -325,14 +326,14 @@ impl Editor {
             }
             2 => {
                 let fade = &mut self.text_fade;
-                ui.horizontal(|ui| {
+                super::sheets::chip_rows(ui, wide, "text-colours", |ui| {
                     if chip(ui, !*fade, "Colour").clicked() {
                         *fade = false;
                     }
-                    if chip(ui, *fade, "Fades to").on_hover_text("The colour at the feet of the letters").clicked() {
+                    if chip(ui, *fade, "Fades to").hint("The colour at the feet of the letters").clicked() {
                         *fade = true;
                     }
-                    if ui.add_enabled_ui(t.gradient.is_some(), |ui| chip(ui, false, "One colour")).inner.clicked() {
+                    if ui.add_enabled(t.gradient.is_some(), |ui: &mut Ui| chip(ui, false, "One colour")).clicked() {
                         (t.gradient, *fade) = (None, false);
                     }
                 });
@@ -418,7 +419,7 @@ impl Editor {
                             ui.spacing_mut().item_spacing.x = 4.0;
                             let size = widgets::hit(ui).min((ui.available_width() - 8.0) / 3.0);
                             for (align, icon) in [(TextAlign::Left, Icon::AlignLeft), (TextAlign::Center, Icon::AlignCenter), (TextAlign::Right, Icon::AlignRight)] {
-                                if widgets::icon_toggle(ui, icon, size, t.align == align).on_hover_text("Line up the lines").clicked() {
+                                if widgets::icon_toggle(ui, icon, size, t.align == align).hint("Line up the lines").clicked() {
                                     t.align = align;
                                 }
                             }
@@ -449,7 +450,7 @@ impl Editor {
                 platform::Files::Fonts => ("Add fonts", "Fonts", &fonts::FONT_EXT),
                 _ => ("Open subtitles", "Subtitles", &editor_core::subtitles::SUBTITLE_EXT),
             };
-            if let Some(paths) = rfd::FileDialog::new().set_title(title).add_filter(name, endings).pick_files() {
+            if let Some(paths) = rfd::FileDialog::new().set_title(t(title)).add_filter(t(name), endings).pick_files() {
                 self.brought(files, paths);
             }
         }
@@ -480,7 +481,7 @@ impl Editor {
     }
 
     pub(crate) fn add_text(&mut self) {
-        let id = self.project.add_text("Your text", self.time);
+        let id = self.project.add_text(t("Your text"), self.time);
         self.selection = Selection::Text(id);
         self.sheet = Sheet::Text;
         self.text_tab = 0;
@@ -489,7 +490,7 @@ impl Editor {
 
     /// Adds a text in one of the ready-made styles at the playhead.
     pub(crate) fn add_styled_text(&mut self, style: TextStyle) {
-        let id = self.project.add_text(style.sample(), self.time);
+        let id = self.project.add_text(t(style.sample()), self.time);
         if let Some(t) = self.project.text_mut(id) {
             style.apply(t);
         }
@@ -511,7 +512,7 @@ fn style_tile(ui: &mut Ui, size: Vec2, on: bool, name: &str, draw: impl FnOnce(&
     p.rect_filled(rect, 12, if resp.hovered() { RAISED.gamma_multiply(1.25) } else { RAISED });
     let pic = Rect::from_min_max(rect.min, pos2(rect.right(), rect.bottom() - 18.0));
     draw(&p, pic);
-    p.text(pos2(rect.center().x, rect.bottom() - 6.0), egui::Align2::CENTER_BOTTOM, name, egui::FontId::proportional(11.0), if on { TEXT } else { DIM });
+    widgets::caption(&p, pos2(rect.center().x, rect.bottom() - 6.0), name, 11.0, if on { TEXT } else { DIM }, rect.width() - 6.0);
     if on {
         p.rect_stroke(rect, 12, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }

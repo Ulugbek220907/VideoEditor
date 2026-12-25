@@ -1,10 +1,11 @@
 //! The captions: what is said, line by line, with everything to write them,
 //! to bring them in from a subtitle file and to take them out as one.
 
+use crate::lang::{tf, tn};
 use super::text_ui::TextStyle;
 use super::{Editor, Selection, Sheet};
 use crate::platform;
-use crate::widgets::{self, chip, fmt_time, gap, hit, Icon, ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, fmt_time, gap, hit, Icon, ACCENT, DIM, RAISED, TEXT};
 use editor_core::subtitles::{self, Line};
 use editor_core::{TextOverlay, MIN_CLIP};
 use egui::{pos2, vec2, Align2, FontId, Rect, Sense, Ui};
@@ -66,9 +67,9 @@ impl Editor {
         let count = lines.len();
         let late = lines.iter().filter(|l| l.start >= self.project.duration()).count();
         self.tip = Some(match (late, before) {
-            (0, 0) => format!("{count} captions added"),
-            (0, _) => format!("{count} captions in place of the {before} before. Undo brings those back."),
-            _ => format!("{count} captions added, {late} of them after the end of the video"),
+            (0, 0) => tn!(count, "{n} caption added|{n} captions added"),
+            (0, _) => tn!(count, "{n} caption in place of the ones before. Undo brings those back.|{n} captions in place of the ones before. Undo brings those back."),
+            _ => tn!(count, "{n} caption added, {late} after the end of the video|{n} captions added, {late} of them after the end of the video", late = late),
         });
     }
 
@@ -95,7 +96,7 @@ impl Editor {
         let lines = self.project.caption_lines();
         let file = self.prefs_path.with_file_name("captions.srt");
         if let Err(e) = std::fs::write(&file, subtitles::write(&lines, false)) {
-            self.say(ctx, format!("The captions could not be written: {e}"));
+            self.say(ctx, tf!("The captions could not be written: {e}", e = e));
             return;
         }
         let name: String = self.project.name.chars().map(|c| if "/\\:*?\"<>|".contains(c) { ' ' } else { c }).collect();
@@ -131,7 +132,7 @@ impl Editor {
             }
         }
         super::sheets::chip_rows(ui, wide, "captions-do", |ui| {
-            if chip(ui, false, "+ Line").on_hover_text("A new line at the playhead").clicked() {
+            if chip(ui, false, "+ Line").hint("A new line at the playhead").clicked() {
                 self.add_caption();
             }
             if !wide && chip(ui, false, "Look").clicked() {
@@ -139,19 +140,19 @@ impl Editor {
                 self.selection = Selection::Text(at.0);
                 (self.sheet, self.text_tab) = (Sheet::Text, 0);
             }
-            if chip(ui, false, "From speech").on_hover_text("Write down what is said in the video").clicked() {
+            if chip(ui, false, "From speech").hint("Write down what is said in the video").clicked() {
                 self.open_captions(Sheet::Listen);
             }
-            if chip(ui, false, "Open file").on_hover_text("Subtitles from a .srt or .vtt file, in place of these").clicked() {
+            if chip(ui, false, "Open file").hint("Subtitles from a .srt or .vtt file, in place of these").clicked() {
                 self.bring(platform::Files::Subtitles);
             }
-            if chip(ui, false, "Save file").on_hover_text("As a .srt file, which YouTube and most players understand").clicked() {
+            if chip(ui, false, "Save file").hint("As a .srt file, which YouTube and most players understand").clicked() {
                 self.save_captions(&ctx);
             }
             if chip(ui, false, "Delete all").clicked() {
                 self.project.remove_captions();
                 self.selection = Selection::None;
-                self.say(&ctx, format!("{} captions deleted. Undo brings them back.", list.len()));
+                self.say(&ctx, tn!(list.len(), "{n} caption deleted. Undo brings it back.|{n} captions deleted. Undo brings them back."));
             }
         });
         widgets::switch(ui, "One look for all lines", "", &mut self.captions_alike);
@@ -201,7 +202,7 @@ impl Editor {
             let mut x = words.left();
             for (icon, name, what) in tools {
                 let r = Rect::from_min_size(pos2(x, row.bottom()), vec2(height.max(44.0), height));
-                let b = ui.interact(r, ui.scope_id().with((name, id)), Sense::click()).on_hover_text(name);
+                let b = ui.interact(r, ui.scope_id().with((name, id)), Sense::click()).hint(name);
                 b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, name));
                 if b.hovered() {
                     p.circle_filled(r.center(), 18.0, RAISED.gamma_multiply(1.6));

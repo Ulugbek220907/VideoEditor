@@ -2,8 +2,9 @@
 //! tab of the inspector on computers.
 
 use super::{graphs, Editor, Selection};
+use crate::lang::{decimal, t, tf};
 use crate::looks::{SavedLook, Swatch};
-use crate::widgets::{self, chip, degrees, pct, picture_button, seconds, signed, strong, switch, Slide, ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, degrees, pct, picture_button, seconds, signed, strong, switch, Slide, ACCENT, DIM, RAISED, TEXT};
 use editor_core::compose::clip_quad;
 use editor_core::{
     Adjust, Clip, ClipKind, Crop, Filter, FilterGroup, Fit, Mask, MaskShape, Orientation, Resolution, ShapeKind, SoundFx, Transform, Voice, MIN_CLIP,
@@ -130,7 +131,7 @@ const DUCKED: f32 = 0.75;
 
 /// The name of a group of settings.
 pub(super) fn section(ui: &mut Ui, name: &str) {
-    ui.label(egui::RichText::new(name).font(strong(13.0)).color(TEXT));
+    ui.label(egui::RichText::new(t(name)).font(strong(13.0)).color(TEXT));
 }
 
 /// Where something goes along one axis when it is lined up with a side
@@ -161,7 +162,7 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
         if own {
             ui.painter().circle_stroke(rect.center(), size * 0.41, Stroke::new(2.5, ACCENT));
         }
-        if resp.on_hover_text("Any colour").clicked() {
+        if resp.hint("Any colour").clicked() {
             own = !own;
         }
         for color in COLORS {
@@ -212,7 +213,7 @@ pub(super) fn color_row(ui: &mut Ui, key: &str, current: [u8; 3]) -> Option<[u8;
 /// A bar of colours to slide along; returns the new place (0 to 1).
 fn strip(ui: &mut Ui, name: &str, value: f32, color: impl Fn(f32) -> Hsva) -> Option<f32> {
     let (row, resp) = ui.allocate_exact_size(vec2(ui.available_width().min(560.0), widgets::hit(ui)), Sense::click_and_drag());
-    ui.painter().text(row.left_center(), egui::Align2::LEFT_CENTER, name, egui::FontId::proportional(13.0), DIM);
+    ui.painter().text(row.left_center(), egui::Align2::LEFT_CENTER, t(name), egui::FontId::proportional(13.0), DIM);
     let bar = Rect::from_min_max(pos2(row.left() + 82.0, row.center().y - 11.0), pos2(row.right() - 8.0, row.center().y + 11.0));
     let mut mesh = egui::Mesh::default();
     const N: u32 = 24;
@@ -288,7 +289,7 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
                 } else {
                     adjust_icon(p, c, i, ink);
                 }
-                p.text(rect.center_bottom() - vec2(0.0, 4.0), egui::Align2::CENTER_BOTTOM, *label, egui::FontId::proportional(11.5), ink);
+                widgets::caption(p, rect.center_bottom() - vec2(0.0, 4.0), label, 11.5, ink, rect.width() - 4.0);
                 if resp.clicked() {
                     *open = i;
                     resp.scroll_to_me(None);
@@ -598,7 +599,7 @@ impl Editor {
                     if chip(ui, c.xform.mirror, "Mirror").clicked() {
                         c.xform.mirror = !c.xform.mirror;
                     }
-                    if chip(ui, false, "Fill").on_hover_text("Just big enough to cover the frame").clicked() {
+                    if chip(ui, false, "Fill").hint("Just big enough to cover the frame").clicked() {
                         let scale = editor_core::compose::cover_scale(c, out_w, out_h);
                         c.xform = Transform { x: 0.0, y: 0.0, scale, ..c.xform };
                     }
@@ -649,7 +650,7 @@ impl Editor {
         // narrow panel.
         let heading = |ui: &mut Ui, text: String| {
             ui.add_space(2.0);
-            ui.label(egui::RichText::new(text).size(12.5).color(DIM));
+            ui.label(egui::RichText::new(t(&text)).size(12.5).color(DIM));
         };
         if wide {
             heading(ui, "Shape".into());
@@ -675,7 +676,7 @@ impl Editor {
             }
             return;
         }
-        heading(ui, format!("Quality · {w} × {h} pixels"));
+        heading(ui, tf!("Quality · {w} × {h} pixels", w = w, h = h));
         ui.horizontal_wrapped(|ui| {
             for r in Resolution::ALL {
                 if chip(ui, p.settings.resolution == r, r.label()).clicked() {
@@ -716,16 +717,16 @@ impl Editor {
             if chip(ui, c.volume == 0.0, "Mute").clicked() {
                 c.volume = if c.volume == 0.0 { 1.0 } else { 0.0 };
             }
-            if chip(ui, false, "Use for all clips").on_hover_text("Give every clip this volume").clicked() {
+            if chip(ui, false, "Use for all clips").hint("Give every clip this volume").clicked() {
                 all = Some(c.volume);
             }
-            extract = chip(ui, false, "Extract audio").on_hover_text("Move the sound to the audio track").clicked();
+            extract = chip(ui, false, "Extract audio").hint("Move the sound to the audio track").clicked();
         });
         curve_ui(ui, self.wide, &mut c.sound, range, peaks.as_deref(), c.volume, Some(playhead), curve_drag);
         let ctx = ui.ctx().clone();
         if let Some(v) = all {
             self.project.clips.iter_mut().for_each(|c| c.volume = v);
-            self.say(&ctx, if v == 0.0 { "Every clip is muted now".to_owned() } else { format!("Every clip is at {:.0}% now", v * 100.0) });
+            self.say(&ctx, if v == 0.0 { "Every clip is muted now".to_owned() } else { tf!("Every clip is at {n}% now", n = format!("{:.0}", v * 100.0)) });
         }
         if extract {
             self.extract_audio(&ctx);
@@ -744,13 +745,13 @@ impl Editor {
             if chip(ui, a.volume == 0.0, "Mute").clicked() {
                 a.volume = if a.volume == 0.0 { 1.0 } else { 0.0 };
             }
-            if chip(ui, false, "Background").on_hover_text("Quiet, for under a voice").clicked() {
+            if chip(ui, false, "Background").hint("Quiet, for under a voice").clicked() {
                 a.volume = 0.25;
             }
             // As loud as it can be without clipping (its loudest moment at
             // about 90%).
             let peak = peaks.as_ref().map(|p| p.max(range.0, range.1)).filter(|p| *p > 0.01);
-            if ui.add_enabled(peak.is_some(), |ui: &mut Ui| chip(ui, false, "As loud as possible")).on_hover_text("Without distortion").clicked() {
+            if ui.add_enabled(peak.is_some(), |ui: &mut Ui| chip(ui, false, "As loud as possible")).hint("Without distortion").clicked() {
                 if let Some(peak) = peak {
                     a.volume = (0.9 / peak).clamp(0.0, 2.0);
                 }
@@ -854,7 +855,7 @@ impl Editor {
             }
             let color = if selected { ACCENT } else { TEXT };
             let font = egui::FontId::proportional(11.0);
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), font, color);
+            let galley = ui.painter().layout_no_wrap(t(label).to_owned(), font, color);
             let clip = ui.painter().with_clip_rect(rect);
             clip.galley(egui::pos2(rect.center().x - galley.size().x.min(tile.x) / 2.0, pic.bottom() + 2.0), galley, color);
             resp
@@ -895,7 +896,7 @@ impl Editor {
         }
         egui::ScrollArea::vertical().max_height(f32::INFINITY).id_salt("filters").show(ui, |ui| {
             for group in FilterGroup::ALL {
-                ui.label(egui::RichText::new(group.label()).size(12.5).color(DIM));
+                ui.label(egui::RichText::new(t(group.label())).size(12.5).color(DIM));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     for f in Filter::ALL.into_iter().filter(|f| f.group() == group) {
@@ -913,7 +914,7 @@ impl Editor {
                 });
             }
             if !self.looks.items.is_empty() {
-                ui.label(egui::RichText::new("My looks").size(12.5).color(DIM));
+                ui.label(egui::RichText::new(t("My looks")).size(12.5).color(DIM));
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
                     for (i, look) in self.looks.items.iter().enumerate() {
@@ -929,7 +930,7 @@ impl Editor {
                             }
                         }
                         resp.context_menu(|ui| {
-                            if ui.button("Delete this look").clicked() {
+                            if ui.button(t("Delete this look")).clicked() {
                                 remove = Some(i);
                                 ui.close();
                             }
@@ -958,7 +959,7 @@ impl Editor {
                 if widgets::primary_button(ui, "Save").clicked() || ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                     done = Some(true);
                 }
-                if ui.button("Cancel").clicked() {
+                if ui.button(t("Cancel")).clicked() {
                     done = Some(false);
                 }
             });
@@ -968,7 +969,7 @@ impl Editor {
                     let name = if name.is_empty() { self.looks.next_name() } else { name };
                     self.looks.add(SavedLook { name: name.clone(), ..look });
                     self.naming_look = None;
-                    self.say(&ctx, format!("Saved \"{name}\" · it is in Filters, under My looks"));
+                    self.say(&ctx, tf!("Saved “{name}”. It is in Filters, under My looks", name = name));
                 }
                 Some(false) => self.naming_look = None,
                 None => {}
@@ -1005,7 +1006,7 @@ impl Editor {
                 return;
             }
             let resp = ui.add_enabled(!plain, |ui: &mut Ui| chip(ui, false, "Save look"));
-            if resp.on_hover_text("Keep this filter and these adjustments to use on other clips and projects").clicked() {
+            if resp.hint("Keep this filter and these adjustments to use on other clips and projects").clicked() {
                 self.naming_look = Some(self.looks.next_name());
             }
         });
@@ -1042,7 +1043,7 @@ impl Editor {
             if let Some(c) = color_row(ui, "shape-line", s.stroke_color) {
                 s.stroke_color = c;
             }
-            Slide::new("Thickness", 0.002..=0.06, &|v| format!("{:.1}%", v * 100.0)).ui(ui, &mut s.stroke);
+            Slide::new("Thickness", 0.002..=0.06, &|v| format!("{}%", decimal(v * 100.0, 1))).ui(ui, &mut s.stroke);
         }
         Slide::new("Width", 0.02..=2.0, &pct).log().ui(ui, &mut s.w);
         if !line {
@@ -1077,8 +1078,8 @@ pub(crate) fn format_tile(ui: &mut Ui, on: bool, o: Orientation, width: f32) -> 
     let k = 32.0 / w.max(h) as f32;
     let shape = Rect::from_center_size(rect.center_top() + vec2(0.0, 26.0), vec2(w as f32, h as f32) * k);
     p.rect_stroke(shape, 3, Stroke::new(1.8, ink), StrokeKind::Middle);
-    p.text(rect.center_bottom() - vec2(0.0, 21.0), egui::Align2::CENTER_BOTTOM, o.label(), strong(13.0), ink);
-    p.text(rect.center_bottom() - vec2(0.0, 7.0), egui::Align2::CENTER_BOTTOM, o.caption(), egui::FontId::proportional(10.0), DIM);
+    p.text(rect.center_bottom() - vec2(0.0, 21.0), egui::Align2::CENTER_BOTTOM, t(o.label()), strong(13.0), ink);
+    widgets::caption(p, rect.center_bottom() - vec2(0.0, 7.0), o.caption(), 10.0, DIM, rect.width() - 6.0);
     if on {
         p.rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
     }
@@ -1100,7 +1101,7 @@ fn fit_icon(p: &egui::Painter, rect: Rect, fit: Fit, ink: Color32) {
 #[allow(clippy::too_many_arguments)]
 fn curve_ui(ui: &mut Ui, wide: bool, sound: &mut SoundFx, range: (f64, f64), peaks: Option<&crate::waveform::Peaks>, volume: f32, playhead: Option<f64>, drag: &mut Option<usize>) {
     section(ui, "Volume over time");
-    ui.add(egui::Label::new(egui::RichText::new("Tap to add a point, drag to shape it, double tap to remove").small().color(DIM)).wrap());
+    ui.add(egui::Label::new(egui::RichText::new(t("Tap to add a point, drag to shape it, double tap to remove")).small().color(DIM)).wrap());
     graphs::curve_editor(ui, sound, range, peaks, volume, playhead, drag);
     chip_rows(ui, wide, "curve-actions", |ui| {
         let len = range.1 - range.0;
@@ -1115,7 +1116,7 @@ fn curve_ui(ui: &mut Ui, wide: bool, sound: &mut SoundFx, range: (f64, f64), pea
             sound.set_point(range.1 - edge, 1.0);
             sound.set_point(range.1, 0.0);
         }
-        if chip(ui, false, "Dip in the middle").on_hover_text("Quieter in the middle, for a voice over").clicked() {
+        if chip(ui, false, "Dip in the middle").hint("Quieter in the middle, for a voice over").clicked() {
             sound.envelope.clear();
             let q = len / 4.0;
             for (t, g) in [(0.0, 1.0), (q * 0.8, 1.0), (q, 0.3), (3.0 * q, 0.3), (3.0 * q + q * 0.2, 1.0)] {

@@ -6,6 +6,7 @@
 //! directly.
 
 use super::{Saved, SaveTo};
+use crate::lang::{t, tf};
 use eframe::{egui_wgpu, wgpu};
 use editor_core::Frame;
 use jni::objects::{JIntArray, JObject, JString, JValue};
@@ -73,6 +74,24 @@ pub fn init_android(app: &AndroidApp) {
     let _ = APP.set(app.clone());
     editor_core::media::set_file_source(Box::new(|path| is_content(path).then(|| open_content(path))));
     editor_core::media::set_image_source(Box::new(decode_photo));
+}
+
+/// The language this phone, or this app in its settings, is set to.
+pub fn languages() -> Vec<String> {
+    APP.get().and_then(|app| app.config().language()).into_iter().collect()
+}
+
+/// Tells the system's side of the app which language was chosen, for its
+/// notifications.
+pub fn tell_language(code: &str) {
+    let result = with_env(|env, activity| {
+        let code = env.new_string(code)?;
+        java!(env, env.call_method(activity, "speak", "(Ljava/lang/String;)V", &[JValue::Object(&code)]));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("speak: {e}");
+    }
 }
 
 /// Lends the model that recognises speech. It is in the package once, not in
@@ -489,9 +508,9 @@ fn folder(to: SaveTo, sound: bool) -> String {
 
 fn place(to: SaveTo, folder: &str, sound: bool) -> String {
     match (sound, to) {
-        (true, _) => format!("Music · {} ({folder})", crate::APP_NAME),
-        (false, SaveTo::CameraRoll) => format!("Gallery · Camera ({folder})"),
-        (false, SaveTo::Album) => format!("Gallery · {} album ({folder})", crate::APP_NAME),
+        (true, _) => format!("{} · {} ({folder})", t("Music"), crate::APP_NAME),
+        (false, SaveTo::CameraRoll) => tf!("Gallery · Camera ({folder})", folder = folder),
+        (false, SaveTo::Album) => tf!("Gallery · {app} album ({folder})", app = crate::APP_NAME, folder = folder),
     }
 }
 
@@ -608,7 +627,7 @@ fn copy_into(env: &mut JNIEnv, resolver: &JObject, item: &JObject, file: &Path) 
         Ok(n)
     })();
     java!(env, env.call_method(&pfd, "close", "()V", &[]));
-    copied.map(|_| ()).map_err(|e| Fail::Msg(format!("Could not save the video: {e}")))
+    copied.map(|_| ()).map_err(|e| Fail::Msg(tf!("Could not save the video: {e}", e = e)))
 }
 
 /// Android 9: copy into the shared folder and ask the media scanner to
@@ -618,7 +637,7 @@ fn copy_and_scan(env: &mut JNIEnv, activity: &JObject, file: &Path, name: &str, 
     let dest = dir.join(name);
     std::fs::create_dir_all(&dir)
         .and_then(|_| std::fs::copy(file, &dest))
-        .map_err(|e| Fail::Msg(format!("Could not save to {}: {e}", dir.display())))?;
+        .map_err(|e| Fail::Msg(tf!("Can't write to {folder}: {e}", folder = dir.display(), e = e)))?;
     let path = env.new_string(dest.to_string_lossy())?;
     let paths = env.new_object_array(1, "java/lang/String", &path)?;
     let mime = env.new_string(mime)?;

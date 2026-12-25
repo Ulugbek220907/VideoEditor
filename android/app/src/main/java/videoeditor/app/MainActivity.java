@@ -346,6 +346,11 @@ public final class MainActivity extends NativeActivity {
         }
     }
 
+    /** The language chosen in the app, which may be another than the phone's. */
+    public void speak(String language) {
+        Words.language = language;
+    }
+
     /** A file descriptor for writing a new file at a place the user chose,
      * for the caller to close; -1 when that cannot be done. */
     public int createFile(String uri) {
@@ -436,6 +441,7 @@ public final class MainActivity extends NativeActivity {
             dialog.setCanceledOnTouchOutside(true);
             EditText field = dialog.findViewById(R.id.field);
             Button done = dialog.findViewById(R.id.done);
+            done.setText(Words.of(this, R.string.done));
             int lines = manyLines ? InputType.TYPE_TEXT_FLAG_MULTI_LINE : 0;
             field.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | lines);
             field.setMaxLines(manyLines ? 4 : 1);

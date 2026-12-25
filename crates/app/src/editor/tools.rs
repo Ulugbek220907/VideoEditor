@@ -3,8 +3,9 @@
 //! actions as small buttons, its settings as tabs.
 
 use super::{Editor, Selection, Sheet};
+use crate::lang::{t, tf};
 use crate::browser::Pick;
-use crate::widgets::{self, icon_button, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, icon_button, seconds, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::ClipKind;
 use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
@@ -144,8 +145,8 @@ impl Editor {
                     t.push(act(Icon::Left, "Earlier", Act::Earlier, index > 0, "Swap with the clip before"));
                     t.push(act(Icon::Right, "Later", Act::Later, index + 1 < p.clips.len(), "Swap with the clip after"));
                 } else {
-                    t.push(act(Icon::Front, "Forward", Act::LayerUp, p.layer_count() > 1, "Move in front of the layer above"));
-                    t.push(act(Icon::Backward, "Back", Act::LayerDown, p.layer_count() > 1, "Move behind the layer below"));
+                    t.push(act(Icon::Front, "Layer up", Act::LayerUp, p.layer_count() > 1, "Move in front of the layer above"));
+                    t.push(act(Icon::Backward, "Layer down", Act::LayerDown, p.layer_count() > 1, "Move behind the layer below"));
                     t.push(act(Icon::Film, "To main track", Act::ToMain, true, "Put it into the main track"));
                 }
                 t.push(act(Icon::Trash, "Delete", Act::Delete, true, "Delete (Del)"));
@@ -294,7 +295,7 @@ impl Editor {
                         widgets::words(ui.painter(), rect, &detail, 12.0, DIM);
                     }
                 });
-                if selected && icon_button(ui, Icon::Close, 30.0).on_hover_text("Deselect (Esc)").clicked() {
+                if selected && icon_button(ui, Icon::Close, 30.0).hint("Deselect (Esc)").clicked() {
                     self.select(Selection::None);
                 }
             });
@@ -307,7 +308,7 @@ impl Editor {
                     for tool in &tools {
                         let active = tool.kind == Kind::Sheet(self.sheet);
                         let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| tool_button(ui, tool.icon, tool.label, active, width));
-                        let resp = if tool.hint.is_empty() { resp } else { resp.on_hover_text(tool.hint) };
+                        let resp = if tool.hint.is_empty() { resp } else { resp.hint(tool.hint) };
                         if resp.clicked() {
                             match tool.kind {
                                 Kind::Sheet(s) => self.sheet = if active { Sheet::None } else { s },
@@ -318,15 +319,15 @@ impl Editor {
                 });
                 ui.separator();
                 if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers | Sheet::Record) {
-                    ui.label(egui::RichText::new(self.sheet.title()).size(15.0));
+                    ui.label(egui::RichText::new(t(self.sheet.title())).size(15.0));
                     self.sheet_ui(ui);
                     ui.separator();
                 }
-                ui.label(egui::RichText::new("Format").size(15.0));
+                ui.label(egui::RichText::new(t("Format")).size(15.0));
                 self.settings_ui(ui);
                 ui.add_space(6.0);
                 let tip = "Drag media from the library onto the timeline, or drop files from your computer onto the window.\n\nClick an item on the timeline or the picture to edit it here. Drag it to move it, drag its edges to trim it.\n\nSpace plays · Ctrl+C / Ctrl+V copy and paste · Ctrl+D duplicates · Ctrl+B splits · Delete removes · Ctrl+Z undoes";
-                ui.label(egui::RichText::new(tip).color(DIM).size(12.5));
+                ui.label(egui::RichText::new(t(tip)).color(DIM).size(12.5));
                 return;
             }
             // Actions as small buttons, sized to fill the rows they need.
@@ -338,7 +339,7 @@ impl Editor {
                     let Kind::Act(a) = tool.kind else { continue };
                     let resp = ui.add_enabled(tool.enabled, |ui: &mut Ui| small_action(ui, tool.icon, size));
                     let hint = if tool.hint.is_empty() { tool.label } else { tool.hint };
-                    if resp.on_hover_text(format!("{}\n{hint}", tool.label)).clicked() {
+                    if resp.hint(format!("{}\n{}", t(tool.label), t(hint))).clicked() {
                         self.run_act(&ctx, shared, a);
                     }
                 }
@@ -364,17 +365,17 @@ impl Editor {
                 let size = widgets::cell(ui, 36.0, gap);
                 for tool in &tabs {
                     let Kind::Sheet(s) = tool.kind else { continue };
-                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, size).on_hover_text(tool.label) };
+                    let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, size).hint(tool.label) };
                     if resp.clicked() {
                         self.sheet = s;
                     }
                 }
             });
-            if let Some(t) = tabs.iter().find(|t| t.kind == Kind::Sheet(self.sheet)) {
+            if let Some(tool) = tabs.iter().find(|x| x.kind == Kind::Sheet(self.sheet)) {
                 ui.add_space(2.0);
-                let label = if named { "" } else { t.label };
+                let label = if named { "" } else { tool.label };
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new(label).size(15.0).color(TEXT));
+                    ui.label(egui::RichText::new(t(label)).size(15.0).color(TEXT));
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.to_all_button(ui));
                 });
             }
@@ -391,26 +392,26 @@ impl Editor {
         let p = &self.project;
         let name = |path: &std::path::Path| crate::timeline::file_name(path);
         match self.selection {
-            Selection::None => ("Project".into(), format!("{} · {}", p.name, crate::widgets::fmt_time(p.duration()))),
+            Selection::None => (t("Project").into(), format!("{} · {}", p.name, crate::widgets::fmt_time(p.duration()))),
             Selection::Clip(id) => {
-                let detail = p.clip(id).map(|c| format!("{} · {:.1} s", c.name(), c.duration())).unwrap_or_default();
-                ("Clip · main track".into(), detail)
+                let detail = p.clip(id).map(|c| format!("{} · {}", c.name(), seconds(c.duration()))).unwrap_or_default();
+                (t("Clip · main track").into(), detail)
             }
             Selection::Overlay(id) => {
                 let layer = p.overlay(id).map_or(1, |o| o.layer + 1);
-                let detail = p.overlay(id).map(|o| format!("{} · {:.1} s", o.clip.name(), o.clip.duration())).unwrap_or_default();
-                (format!("Clip · layer {layer}"), detail)
+                let detail = p.overlay(id).map(|o| format!("{} · {}", o.clip.name(), seconds(o.clip.duration()))).unwrap_or_default();
+                (tf!("Clip · layer {n}", n = layer), detail)
             }
-            Selection::Text(id) => ("Text".into(), p.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default()),
-            Selection::Shape(id) => ("Shape".into(), p.shape(id).map(|s| format!("{} · {:.1} s", s.kind.label(), s.duration)).unwrap_or_default()),
+            Selection::Text(id) => (t("Text").into(), p.texts.iter().find(|x| x.id == id).map(|x| x.text.replace('\n', " ")).unwrap_or_default()),
+            Selection::Shape(id) => (t("Shape").into(), p.shape(id).map(|s| format!("{} · {}", t(s.kind.label()), seconds(s.duration))).unwrap_or_default()),
             Selection::Filter(id) => {
                 let f = p.filter_item(id);
                 let kind = if f.is_some_and(|f| f.effect.is_some()) { "Effect" } else { "Filter" };
-                (kind.into(), f.map(|f| format!("{} · {:.1} s", f.label(), f.duration)).unwrap_or_default())
+                (t(kind).into(), f.map(|f| format!("{} · {}", t(f.label()), seconds(f.duration))).unwrap_or_default())
             }
             Selection::Audio(id) => {
-                let detail = p.audio.iter().find(|a| a.id == id).map(|a| format!("{} · {:.1} s", name(&a.path), a.duration())).unwrap_or_default();
-                ("Sound".into(), detail)
+                let detail = p.audio.iter().find(|a| a.id == id).map(|a| format!("{} · {}", name(&a.path), seconds(a.duration()))).unwrap_or_default();
+                (t("Sound").into(), detail)
             }
         }
     }
@@ -427,7 +428,7 @@ fn small_action(ui: &mut Ui, icon: Icon, size: f32) -> egui::Response {
 
 /// Width of a named tab.
 fn tab_width(ui: &Ui, label: &str) -> f32 {
-    ui.painter().layout_no_wrap(label.to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 40.0
+    ui.painter().layout_no_wrap(t(label).to_owned(), egui::FontId::proportional(12.5), TEXT).size().x + 40.0
 }
 
 /// A compact tab of the inspector: just its icon, lit when open.
@@ -445,7 +446,7 @@ fn icon_tab(ui: &mut Ui, open: bool, icon: Icon, size: f32) -> egui::Response {
 /// A tab of the inspector: icon and name, lit when open.
 fn tab(ui: &mut Ui, open: bool, icon: Icon, label: &str) -> egui::Response {
     let font = egui::FontId::proportional(12.5);
-    let galley = ui.painter().layout_no_wrap(label.to_owned(), font, TEXT);
+    let galley = ui.painter().layout_no_wrap(t(label).to_owned(), font, TEXT);
     let size = Vec2::new(galley.size().x + 40.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     let fill = if open { ACCENT.gamma_multiply(0.2) } else if resp.hovered() { RAISED } else { PANEL.gamma_multiply(1.3) };

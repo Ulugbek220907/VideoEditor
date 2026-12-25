@@ -3,9 +3,10 @@
 
 use super::sheets::{chip_rows, section};
 use super::{Editor, Sheet};
+use crate::lang::{t, tn};
 use crate::platform;
 use crate::prefs::CaptionPrefs;
-use crate::widgets::{self, chip, gap, icon_button, strong, Icon, TEXT};
+use crate::widgets::{Hint, self, chip, gap, icon_button, strong, Icon, TEXT};
 use editor_core::export::CANCELLED;
 use editor_core::hear::{self, Speaker};
 use editor_core::subtitles::lines_from_words;
@@ -36,10 +37,10 @@ impl Editor {
         let page = self.captions_page;
         if page != Sheet::Captions {
             ui.horizontal(|ui| {
-                if icon_button(ui, Icon::Back, 32.0).on_hover_text("Back").clicked() {
+                if icon_button(ui, Icon::Back, 32.0).hint("Back").clicked() {
                     self.captions_page = page.before();
                 }
-                ui.label(egui::RichText::new(page.title()).font(strong(15.0)).color(TEXT));
+                ui.label(egui::RichText::new(t(page.title())).font(strong(15.0)).color(TEXT));
             });
             ui.add_space(gap::XS);
         }
@@ -61,7 +62,7 @@ impl Editor {
         let mine = self.prefs.captions.clone();
         section(ui, "Spoken language");
         chip_rows(ui, wide, "language", |ui| {
-            if chip(ui, mine.language.is_none(), "Find out").on_hover_text("The app hears which language it is").clicked() {
+            if chip(ui, mine.language.is_none(), "Find out").hint("The app hears which language it is").clicked() {
                 self.keep_caption_prefs(|p| p.language = None);
             }
             for l in &mine.recent {
@@ -171,8 +172,13 @@ impl Editor {
                 }
                 editor.take_subtitles(&lines);
                 editor.captions_page = Sheet::Captions;
-                let english = if mine.english && heard != 0 { ", in English" } else { "" };
-                editor.tip = Some(format!("{} lines written. Heard: {}{english}", lines.len(), LANGUAGES[heard].1));
+                let heard = LANGUAGES[heard].1;
+                let english = mine.english && heard != LANGUAGES[0].1;
+                editor.tip = Some(if english {
+                    tn!(lines.len(), "{n} line written in English. Heard: {language}|{n} lines written in English. Heard: {language}", language = heard)
+                } else {
+                    tn!(lines.len(), "{n} line written. Heard: {language}|{n} lines written. Heard: {language}", language = heard)
+                });
             }))
         });
     }

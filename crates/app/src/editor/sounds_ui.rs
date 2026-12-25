@@ -1,7 +1,8 @@
 //! The app's own sound effects: a tap plays one, + puts it on the timeline.
 
 use super::{Editor, LibraryDrag, Selection, Sheet};
-use crate::widgets::{self, gap, hit, strong, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::lang::{t, tf};
+use crate::widgets::{Hint, self, gap, hit, strong, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use editor_core::media::SAMPLE_RATE;
 use editor_core::sounds::{Effect, Group};
 use editor_core::Project;
@@ -92,7 +93,7 @@ fn card(ui: &mut Ui, effect: Effect, made: Option<&Made>, at: Option<f32>, width
         let ink = if made.is_some() { TEXT } else { DIM };
         let left = rect.left() + 12.0;
         let text = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(add.left(), rect.bottom())));
-        text.text(pos2(left, rect.top() + 9.0), Align2::LEFT_TOP, effect.label(), FontId::proportional(13.0), if at.is_some() { ACCENT } else { ink });
+        text.text(pos2(left, rect.top() + 9.0), Align2::LEFT_TOP, t(effect.label()), FontId::proportional(13.0), if at.is_some() { ACCENT } else { ink });
         if let Some(made) = made {
             if width > 165.0 {
                 text.text(pos2(add.left() - 2.0, rect.top() + 10.0), Align2::RIGHT_TOP, widgets::seconds(made.seconds), FontId::proportional(11.0), DIM);
@@ -166,7 +167,7 @@ impl Editor {
                     self.sheet = Sheet::None;
                 }
             }
-            Err(e) => self.say(ctx, format!("The sound could not be made: {e}")),
+            Err(e) => self.say(ctx, tf!("The sound could not be made: {e}", e = e)),
         }
     }
 
@@ -194,7 +195,7 @@ impl Editor {
                             super::library::drag_preview(ui.ctx(), e.label());
                         }
                         let long = made.map_or_else(String::new, |m| format!("{} · ", widgets::seconds(m.seconds)));
-                        resp.on_hover_text(format!("{long}Click to hear it · + adds it at the playhead · or drag it onto the audio rows"));
+                        resp.hint(format!("{long}{}", t("Click to hear it · + adds it at the playhead · or drag it onto the audio rows")));
                     }
                 }
             });
@@ -202,7 +203,7 @@ impl Editor {
         match done {
             Some((e, seconds, Did::Hear)) => match e.file(&folder) {
                 Ok(path) => self.hear(path, seconds),
-                Err(err) => self.say(&ctx, format!("The sound could not be made: {err}")),
+                Err(err) => self.say(&ctx, tf!("The sound could not be made: {e}", e = err)),
             },
             Some((e, seconds, Did::Add)) => self.add_sound(&ctx, e, seconds),
             None => {}
@@ -222,9 +223,9 @@ impl Editor {
     /// All of them, under the project's own sounds (the library).
     pub(super) fn sounds_list(&mut self, ui: &mut Ui) {
         ui.add_space(gap::S);
-        ui.label(egui::RichText::new("Sound effects").font(strong(13.0)).color(TEXT));
+        ui.label(egui::RichText::new(t("Sound effects")).font(strong(13.0)).color(TEXT));
         for group in Group::ALL {
-            ui.label(egui::RichText::new(group.label()).size(12.5).color(DIM));
+            ui.label(egui::RichText::new(t(group.label())).size(12.5).color(DIM));
             self.sound_cards(ui, group, 2);
             ui.add_space(gap::S);
         }

@@ -7,6 +7,7 @@ use super::keys::{paint_button, KeyButton};
 use super::preview::PreviewAsk;
 use super::tools::{Act, Kind, Tool};
 use super::{Editor, Selection, Sheet};
+use crate::lang::t;
 use crate::timeline::Action;
 use crate::widgets::{self, fmt_time, gap, icon_button, strong, tool_button, Icon, ACCENT, BG, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
@@ -80,7 +81,7 @@ impl Editor {
                 ui.add_space(gap::XS);
                 // The format: its shape drawn small, and its name.
                 let o = self.project.settings.orientation;
-                let galley = ui.painter().layout_no_wrap(o.label().to_owned(), strong(13.0), TEXT);
+                let galley = ui.painter().layout_no_wrap(t(o.label()).to_owned(), strong(13.0), TEXT);
                 let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 44.0, FINGER), Sense::click());
                 let open = self.sheet == Sheet::Settings;
                 ui.painter().rect_filled(rect.shrink2(vec2(0.0, 6.0)), 18, if open || resp.is_pointer_button_down_on() { RAISED } else { PANEL });
@@ -283,7 +284,7 @@ impl Editor {
     fn sheet_content(&mut self, ui: &mut Ui, max: f32) {
         ui.spacing_mut().item_spacing.y = 0.0;
         let (header, _) = ui.allocate_exact_size(vec2(ui.available_width(), HEADER_H), Sense::hover());
-        ui.painter().text(header.left_center(), Align2::LEFT_CENTER, self.sheet.title(), strong(16.0), TEXT);
+        ui.painter().text(header.left_center(), Align2::LEFT_CENTER, t(self.sheet.title()), strong(16.0), TEXT);
         let c = header.right_center() - vec2(16.0, 0.0);
         let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(FINGER)), ui.scope_id().with("sheet-done"), Sense::click());
         ui.painter().circle_filled(c, 16.0, if resp.is_pointer_button_down_on() { ACCENT.gamma_multiply(0.8) } else { ACCENT });

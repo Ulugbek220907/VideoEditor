@@ -41,9 +41,9 @@ public final class ExportService extends Service {
         percent = 0;
         NotificationManager notes = context.getSystemService(NotificationManager.class);
         notes.createNotificationChannel(new NotificationChannel(WORKING,
-                context.getString(R.string.channel_working), NotificationManager.IMPORTANCE_LOW));
+                Words.of(context, R.string.channel_working), NotificationManager.IMPORTANCE_LOW));
         notes.createNotificationChannel(new NotificationChannel(READY,
-                context.getString(R.string.channel_ready), NotificationManager.IMPORTANCE_DEFAULT));
+                Words.of(context, R.string.channel_ready), NotificationManager.IMPORTANCE_DEFAULT));
         try {
             context.startForegroundService(new Intent(context, ExportService.class));
         } catch (RuntimeException e) {
@@ -73,7 +73,7 @@ public final class ExportService extends Service {
                         .setSmallIcon(R.drawable.note)
                         .setColor(context.getColor(R.color.accent))
                         .setContentTitle(title)
-                        .setContentText(context.getString(R.string.note_open))
+                        .setContentText(Words.of(context, R.string.note_open))
                         .setContentIntent(open(context))
                         .setAutoCancel(true)
                         .build());
@@ -98,12 +98,12 @@ public final class ExportService extends Service {
         return new Notification.Builder(this, WORKING)
                 .setSmallIcon(R.drawable.note)
                 .setColor(getColor(R.color.accent))
-                .setContentTitle(getString(stopped ? R.string.note_stopping : R.string.note_working))
+                .setContentTitle(Words.of(this, stopped ? R.string.note_stopping : R.string.note_working))
                 .setProgress(100, percent, percent == 0)
                 .setContentIntent(open(this))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null, getString(R.string.note_cancel), stop).build())
+                .addAction(new Notification.Action.Builder(null, Words.of(this, R.string.note_cancel), stop).build())
                 .build();
     }
 

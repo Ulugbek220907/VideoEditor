@@ -5,9 +5,10 @@
 use super::sheets::paint_shape_icon;
 use super::text_ui::{paint_words, TextStyle};
 use super::{Editor, Selection, Sheet};
+use crate::lang::{t, tf, tn};
 use crate::browser::Pick;
 use crate::thumbs;
-use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, fmt_time, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
 use editor_core::ShapeKind;
@@ -26,7 +27,7 @@ pub(crate) enum Tab {
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Captions, Tab::Shapes, Tab::Filters, Tab::Effects];
+    pub(crate) const ALL: [Tab; 7] = [Tab::Media, Tab::Audio, Tab::Text, Tab::Captions, Tab::Shapes, Tab::Filters, Tab::Effects];
 
     fn label(self) -> &'static str {
         match self {
@@ -92,7 +93,7 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             // Each as wide as its name needs, and an equal share of the rest.
-            let names = Tab::ALL.map(|t| ui.painter().layout_no_wrap(t.label().to_owned(), FontId::proportional(10.5), TEXT).size().x);
+            let names = Tab::ALL.map(|tab| ui.painter().layout_no_wrap(t(tab.label()).to_owned(), FontId::proportional(10.5), TEXT).size().x);
             let more = (ui.available_width() - 2.0 * Tab::ALL.len() as f32 - names.iter().sum::<f32>()) / Tab::ALL.len() as f32;
             for (tab, name) in Tab::ALL.into_iter().zip(names) {
                 let (rect, resp) = ui.allocate_exact_size(vec2((name + more).floor(), 46.0), Sense::click());
@@ -102,7 +103,7 @@ impl Editor {
                 }
                 let color = if on { ACCENT } else { TEXT };
                 tab.icon().paint(ui.painter(), rect.center_top() + vec2(0.0, 16.0), color);
-                ui.painter().text(rect.center_bottom() - vec2(0.0, 4.0), Align2::CENTER_BOTTOM, tab.label(), FontId::proportional(10.5), color);
+                widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 4.0), tab.label(), 10.5, color, rect.width());
                 if resp.clicked() {
                     self.library_tab = tab;
                 }
@@ -129,12 +130,12 @@ impl Editor {
             use editor_core::media::{AUDIO_EXT, IMAGE_EXT, VIDEO_EXT};
             let media = [&VIDEO_EXT[..], &IMAGE_EXT].concat();
             let audio = AUDIO_EXT;
-            let dialog = rfd::FileDialog::new().set_title(if sound { "Import sounds" } else { "Import videos, photos and sounds" });
+            let dialog = rfd::FileDialog::new().set_title(t(if sound { "Import sounds" } else { "Import videos, photos and sounds" }));
             let dialog = if sound {
-                dialog.add_filter("Sounds", &audio)
+                dialog.add_filter(t("Sounds"), &audio)
             } else {
                 let all: Vec<&str> = media.iter().chain(audio.iter()).copied().collect();
-                dialog.add_filter("Videos, photos and sounds", &all).add_filter("Videos and photos", &media).add_filter("Sounds", &audio)
+                dialog.add_filter(t("Videos, photos and sounds"), &all).add_filter(t("Videos and photos"), &media).add_filter(t("Sounds"), &audio)
             };
             let Some(files) = dialog.pick_files() else { return };
             let n = files.len();
@@ -142,7 +143,7 @@ impl Editor {
                 self.project.library_add(f);
             }
             self.library_tab = if sound { Tab::Audio } else { Tab::Media };
-            self.say(ctx, format!("Imported {n} file{} · drag onto the timeline, or press +", if n == 1 { "" } else { "s" }));
+            self.say(ctx, tn!(n, "Imported {n} file · drag it onto the timeline, or press +|Imported {n} files · drag them onto the timeline, or press +"));
         }
         #[cfg(target_os = "android")]
         {
@@ -154,17 +155,17 @@ impl Editor {
     fn media_tab(&mut self, ui: &mut Ui, shared: &Shared) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Import…").on_hover_text("Bring videos and photos from your computer (Ctrl+I)").clicked() {
+            if widgets::primary_button(ui, "Import…").hint("Bring videos and photos from your computer (Ctrl+I)").clicked() {
                 self.import(&ctx, shared, false);
             }
-            if widgets::chip(ui, false, "Browse…").on_hover_text("The built-in picker with your recent videos and photos").clicked() {
+            if widgets::chip(ui, false, "Browse…").hint("The built-in picker with your recent videos and photos").clicked() {
                 self.open_browser(Pick::Media, shared);
             }
         });
         let files: Vec<PathBuf> = self.project.library.iter().filter(|p| is_video(p) || is_image(p)).cloned().collect();
         if files.is_empty() {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new("Import videos and photos, or drop them on the window. They wait here until you drag them onto the timeline.").color(DIM).size(12.5));
+            ui.label(egui::RichText::new(t("Import videos and photos, or drop them on the window. They wait here until you drag them onto the timeline.")).color(DIM).size(12.5));
             return;
         }
         ui.add_space(4.0);
@@ -222,22 +223,22 @@ impl Editor {
                 if resp.dragged() {
                     drag_preview(&ctx, &name);
                 }
-                let resp = resp.on_hover_text("Drag onto the timeline · double click or + adds it at the playhead");
+                let resp = resp.hint("Drag onto the timeline · double click or + adds it at the playhead");
                 resp.context_menu(|ui| {
-                    if ui.button("Add to the main track").clicked() {
+                    if ui.button(t("Add to the main track")).clicked() {
                         action = Some((path.clone(), Pick::Media));
                         ui.close();
                     }
-                    if ui.button("Add on a layer").clicked() {
+                    if ui.button(t("Add on a layer")).clicked() {
                         action = Some((path.clone(), Pick::Overlay));
                         ui.close();
                     }
-                    if is_video(path) && ui.button("Add its sound only").clicked() {
+                    if is_video(path) && ui.button(t("Add its sound only")).clicked() {
                         action = Some((path.clone(), Pick::Audio));
                         ui.close();
                     }
                     ui.separator();
-                    if ui.button("Remove from this project").clicked() {
+                    if ui.button(t("Remove from this project")).clicked() {
                         remove = Some(path.clone());
                         ui.close();
                     }
@@ -256,12 +257,11 @@ impl Editor {
     fn remove_media(&mut self, ctx: &egui::Context, path: &std::path::Path) {
         self.playing = false;
         let name = crate::timeline::file_name(path);
-        let what = match self.project.remove_media(path) {
-            0 => String::new(),
-            1 => " and its clip on the timeline".into(),
-            n => format!(" and its {n} clips on the timeline"),
+        let said = match self.project.remove_media(path) {
+            0 => tf!("Removed {name} · Ctrl+Z brings it back", name = name),
+            n => tn!(n, "Removed {name} and its clip on the timeline · Ctrl+Z brings it back|Removed {name} and its {n} clips on the timeline · Ctrl+Z brings it back", name = name),
         };
-        self.say(ctx, format!("Removed {name}{what} · Ctrl+Z brings it back"));
+        self.say(ctx, said);
     }
 
     /// Adds a library file at the playhead.
@@ -276,7 +276,7 @@ impl Editor {
     fn audio_tab(&mut self, ui: &mut Ui, shared: &Shared) {
         let ctx = ui.ctx().clone();
         ui.horizontal(|ui| {
-            if widgets::primary_button(ui, "Import…").on_hover_text("Bring music and sounds from your computer").clicked() {
+            if widgets::primary_button(ui, "Import…").hint("Bring music and sounds from your computer").clicked() {
                 self.import(&ctx, shared, true);
             }
             if widgets::chip(ui, false, "Browse…").clicked() {
@@ -289,7 +289,7 @@ impl Editor {
         let videos: Vec<PathBuf> = self.project.library.iter().filter(|p| is_video(p)).cloned().collect();
         if files.is_empty() && videos.is_empty() {
             ui.add_space(12.0);
-            ui.label(egui::RichText::new("Import music and sounds. Drag them onto the audio rows of the timeline.").color(DIM).size(12.5));
+            ui.label(egui::RichText::new(t("Import music and sounds. Drag them onto the audio rows of the timeline.")).color(DIM).size(12.5));
         }
         let mut add = None;
         let mut remove = None;
@@ -321,13 +321,13 @@ impl Editor {
             if resp.dragged() {
                 drag_preview(ui.ctx(), &name);
             }
-            resp.on_hover_text(if video { "The sound of this video · drag onto the audio rows" } else { "Drag onto the audio rows · + adds it at the playhead" })
+            resp.hint(if video { "The sound of this video · drag onto the audio rows" } else { "Drag onto the audio rows · + adds it at the playhead" })
                 .context_menu(|ui| {
-                    if ui.button("Add at the playhead").clicked() {
+                    if ui.button(t("Add at the playhead")).clicked() {
                         add = Some(path.clone());
                         ui.close();
                     }
-                    if ui.button("Remove from this project").clicked() {
+                    if ui.button(t("Remove from this project")).clicked() {
                         remove = Some(path.clone());
                         ui.close();
                     }
@@ -338,7 +338,7 @@ impl Editor {
         }
         if !videos.is_empty() {
             ui.add_space(6.0);
-            ui.label(egui::RichText::new("Sounds of your videos").size(12.0).color(DIM));
+            ui.label(egui::RichText::new(t("Sounds of your videos")).size(12.0).color(DIM));
             for path in &videos {
                 row(ui, path, true, &mut self.waveforms);
             }
@@ -353,15 +353,15 @@ impl Editor {
     }
 
     fn texts_tab(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Click to add at the playhead, or drag onto the timeline").color(DIM).size(12.0));
+        ui.label(egui::RichText::new(t("Click to add at the playhead, or drag onto the timeline")).color(DIM).size(12.0));
         for style in TextStyle::ALL {
             let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 52.0), Sense::click_and_drag());
             ui.painter().rect_filled(rect, 8, if resp.hovered() { RAISED.gamma_multiply(1.3) } else { RAISED });
             let mut look = editor_core::TextOverlay::default();
             style.dress(&mut look);
             let room = Rect::from_min_max(rect.min + vec2(16.0, 0.0), pos2(rect.right() - 60.0, rect.bottom()));
-            paint_words(&ui.painter().with_clip_rect(rect), room, &look, style.sample(), 18.0, true);
-            ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, style.label(), FontId::proportional(11.0), DIM);
+            paint_words(&ui.painter().with_clip_rect(rect), room, &look, t(style.sample()), 18.0, true);
+            ui.painter().text(rect.right_center() - vec2(10.0, 0.0), Align2::RIGHT_CENTER, t(style.label()), FontId::proportional(11.0), DIM);
             if resp.clicked() {
                 self.add_styled_text(style);
             }
@@ -373,7 +373,7 @@ impl Editor {
     }
 
     fn shapes_tab(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Click to add at the playhead, or drag onto the timeline").color(DIM).size(12.0));
+        ui.label(egui::RichText::new(t("Click to add at the playhead, or drag onto the timeline")).color(DIM).size(12.0));
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
             let w = ((ui.available_width() - 12.0) / 3.0).floor();
@@ -384,7 +384,7 @@ impl Editor {
                 let fill = editor_core::ShapeItem::new(kind, 0.0);
                 let c = if fill.filled { fill.fill } else { fill.stroke_color };
                 paint_shape_icon(ui.painter(), icon, kind, Color32::from_rgb(c[0], c[1], c[2]));
-                ui.painter().text(rect.center_bottom() - vec2(0.0, 5.0), Align2::CENTER_BOTTOM, kind.label(), FontId::proportional(11.0), TEXT);
+                widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 5.0), kind.label(), 11.0, TEXT, rect.width() - 6.0);
                 if resp.clicked() {
                     self.add_shape(kind);
                 }
@@ -401,7 +401,7 @@ impl Editor {
     /// A click gives it to the selected clip or filter, or puts a filter on
     /// the timeline at the playhead.
     fn filters_tab(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Drag onto a clip to colour it, or onto the timeline for a filter over everything under it").color(DIM).size(12.0));
+        ui.label(egui::RichText::new(t("Drag onto a clip to colour it, or onto the timeline for a filter over everything under it")).color(DIM).size(12.0));
         let t = self.time;
         let p = &self.project;
         // Previews from the selected clip, else the main track under the playhead.
@@ -473,7 +473,7 @@ impl Editor {
                     let main = self.project.clip_index(id).is_some();
                     self.select(if main { Selection::Clip(id) } else { Selection::Overlay(id) });
                     self.sheet = Sheet::Filter;
-                    self.say(ctx, format!("{} on this clip", filter.label()));
+                    self.say(ctx, tf!("{filter} on this clip", filter = t(filter.label())));
                 }
             }
             (LibraryDrag::Filter(filter, strength, adjust), drop) => {
@@ -573,7 +573,7 @@ fn drop_time(drop: LibraryDrop, playhead: f64) -> f64 {
 pub(crate) fn drag_preview(ctx: &egui::Context, name: &str) {
     let Some(pos) = ctx.pointer_hover_pos() else { return };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("library-drag")));
-    let galley = painter.layout_no_wrap(name.to_owned(), FontId::proportional(12.0), Color32::BLACK);
+    let galley = painter.layout_no_wrap(t(name).to_owned(), FontId::proportional(12.0), Color32::BLACK);
     let rect = Rect::from_min_size(pos + vec2(12.0, 8.0), galley.size() + vec2(14.0, 8.0));
     painter.rect_filled(rect, 6, ACCENT);
     painter.galley(rect.min + vec2(7.0, 4.0), galley, Color32::BLACK);

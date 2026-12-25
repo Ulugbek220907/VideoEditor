@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="done">Bitti</string>
+    <string name="channel_working">Süren dışa aktarma</string>
+    <string name="channel_ready">Biten dışa aktarmalar</string>
+    <string name="note_working">Dışa aktarılıyor</string>
+    <string name="note_stopping">Durduruluyor…</string>
+    <string name="note_cancel">İptal</string>
+    <string name="note_open">Uygulamayı açmak için dokun</string>
+</resources>

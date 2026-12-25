@@ -6,8 +6,9 @@
 //! "Add" then adds them all at once. "Recent" gathers media from the usual
 //! folders, newest first; the other chips browse folders.
 
+use crate::lang::{t, tf};
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, chip, icon_button, primary_button, rounded_image, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, icon_button, primary_button, rounded_image, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
@@ -232,7 +233,7 @@ impl Browser {
                 self.error = Some(if e.kind() == std::io::ErrorKind::PermissionDenied {
                     "No access to this folder. Allow access to photos, videos and music for this app in the phone's settings.".into()
                 } else {
-                    format!("Can't open this folder: {e}")
+                    tf!("Can't open this folder: {e}", e = e)
                 });
                 return;
             }
@@ -306,16 +307,16 @@ impl Browser {
                 Pick::Overlay if touch => "Add an overlay",
                 _ => "Add videos and photos",
             };
-            ui.heading(title);
+            ui.heading(t(title));
             // Phones have a button of its own for each.
             if pictures && !self.single && !touch {
                 // Where the pictures go: into the main track, or on a layer
                 // above it (picture in picture, logos, stickers).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if chip(ui, self.pick == Pick::Overlay, "New layer").on_hover_text("On a layer above the main track, at the playhead").clicked() {
+                    if chip(ui, self.pick == Pick::Overlay, "New layer").hint("On a layer above the main track, at the playhead").clicked() {
                         self.pick = Pick::Overlay;
                     }
-                    if chip(ui, self.pick == Pick::Media, "Main track").on_hover_text("Into the main track, after the clip at the playhead").clicked() {
+                    if chip(ui, self.pick == Pick::Media, "Main track").hint("Into the main track, after the clip at the playhead").clicked() {
                         self.pick = Pick::Media;
                     }
                 });
@@ -362,7 +363,7 @@ impl Browser {
                 let is_root = shared.dirs.roots.iter().any(|(_, r)| r == dir);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(parent) = dir.parent().filter(|_| !is_root) {
-                        if ui.button("Up").clicked() {
+                        if ui.button(t("Up")).clicked() {
                             go = Some(Source::Folder(parent.to_owned()));
                         }
                     }
@@ -383,24 +384,24 @@ impl Browser {
         let visible = self.visible().into_iter().cloned().collect::<Vec<_>>();
         if let Some(e) = &self.error {
             ui.add_space(16.0);
-            ui.colored_label(widgets::DANGER, e);
+            ui.colored_label(widgets::DANGER, t(e));
         } else if visible.is_empty() {
             ui.add_space(32.0);
             ui.vertical_centered(|ui| {
                 if self.scan.is_some() {
                     ui.spinner();
-                    ui.colored_label(DIM, if self.audio() { "Looking for music…" } else { "Looking for videos and photos…" });
+                    ui.colored_label(DIM, t(if self.audio() { "Looking for music…" } else { "Looking for videos and photos…" }));
                 } else if self.source == Source::Recent {
-                    ui.colored_label(DIM, if self.audio() { "No music found." } else { "No videos or photos found." });
+                    ui.colored_label(DIM, t(if self.audio() { "No music found." } else { "No videos or photos found." }));
                     ui.add_space(4.0);
                     let hint = if cfg!(target_os = "android") {
                         "If you have some, allow this app to access them in your phone's settings, or open a folder above."
                     } else {
                         "Recent looks in your Videos, Pictures, Downloads and Desktop folders. Open another folder above, or drop files onto the window."
                     };
-                    ui.label(egui::RichText::new(hint).color(DIM).small());
+                    ui.label(egui::RichText::new(t(hint)).color(DIM).small());
                 } else {
-                    ui.colored_label(DIM, "Nothing to add here. Try another folder above.");
+                    ui.colored_label(DIM, t("Nothing to add here. Try another folder above."));
                 }
             });
         }
@@ -482,7 +483,7 @@ impl Browser {
                 if let Some(tex) = thumbs.get(ctx, &e.path, 0.0, thumbs::LARGE) {
                     rounded_image(&painter, tex, rect, 6);
                 } else if thumbs.failed(&e.path, 0.0, thumbs::LARGE) {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "Can't read", FontId::proportional(11.0), DIM);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, t("Can't read"), FontId::proportional(11.0), DIM);
                 }
             }
         }
@@ -571,7 +572,7 @@ impl Browser {
         ui.painter().rect_filled(rect, 14, PANEL);
         let n = self.picked.len();
         let add = Rect::from_center_size(pos2(rect.right() - 60.0, rect.center().y), vec2(96.0, widgets::hit(ui)));
-        let label = if n > 0 { format!("Add ({n})") } else { "Add".to_owned() };
+        let label = if n > 0 { tf!("Add ({n})", n = n) } else { "Add".to_owned() };
         let resp = ui
             .scope_builder(egui::UiBuilder::new().max_rect(add).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
                 ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner
@@ -587,7 +588,7 @@ impl Browser {
                 _ => "Tap to select · they're added in the order you pick",
             };
             let p = ui.painter().with_clip_rect(strip);
-            let galley = p.layout(hint.to_owned(), FontId::proportional(13.0), DIM, strip.width());
+            let galley = p.layout(t(hint).to_owned(), FontId::proportional(13.0), DIM, strip.width());
             p.galley(pos2(strip.left(), strip.center().y - galley.size().y / 2.0), galley, DIM);
             return None;
         }

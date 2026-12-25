@@ -3,6 +3,7 @@
 
 use super::animate::square;
 use super::{Editor, LibraryDrag, Selection, Sheet};
+use crate::lang::t;
 use crate::widgets::{self, gap, Slide, ACCENT, PANEL, RAISED, TEXT};
 use editor_core::effects::EffectGroup;
 use editor_core::{Effect, Frame, MediaBackend, Moment, EFFECT_SPEED, MIN_CLIP};
@@ -118,7 +119,7 @@ fn effect_tile(ui: &mut Ui, tiles: &mut EffectTiles, on: bool, effect: Effect, s
     if let Some(tex) = tiles.tile(&ctx, effect) {
         widgets::rounded_image(&p, tex, pic, 12);
     }
-    p.text(pos2(rect.center().x, rect.bottom()), egui::Align2::CENTER_BOTTOM, effect.label(), egui::FontId::proportional(11.5), if on { ACCENT } else { TEXT });
+    widgets::caption(&p, pos2(rect.center().x, rect.bottom()), effect.label(), 11.5, if on { ACCENT } else { TEXT }, rect.width());
     if on || resp.hovered() {
         let stroke = if on { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.5, Color32::from_white_alpha(120)) };
         p.rect_stroke(pic, 12, stroke, StrokeKind::Inside);
@@ -196,7 +197,7 @@ impl Editor {
 
     /// Every effect, to click or to drag onto the timeline (the library).
     pub(super) fn effects_tab(&mut self, ui: &mut Ui) {
-        ui.label(egui::RichText::new("Click to add at the playhead, or drag onto the timeline").color(widgets::DIM).size(12.0));
+        ui.label(egui::RichText::new(t("Click to add at the playhead, or drag onto the timeline")).color(widgets::DIM).size(12.0));
         let ctx = ui.ctx().clone();
         self.want_effect_tiles(&ctx);
         let current = match self.selection {
@@ -207,7 +208,7 @@ impl Editor {
         let mut choice = None;
         let tiles = &mut self.effect_tiles;
         for group in EffectGroup::ALL {
-            ui.label(egui::RichText::new(group.label()).size(12.5).color(widgets::DIM));
+            ui.label(egui::RichText::new(t(group.label())).size(12.5).color(widgets::DIM));
             ui.horizontal_wrapped(|ui| {
                 ui.spacing_mut().item_spacing = vec2(gap::S, gap::S);
                 for e in Effect::ALL.into_iter().filter(|e| e.group() == group) {

@@ -12,9 +12,10 @@
 //! * The wheel scrolls through time (over the row names: through the rows);
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
+use crate::lang::{t, tf};
 use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection, Sheet};
 use crate::timeline::{clip_peaks, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
-use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
+use crate::widgets::{Hint, self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
 use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
@@ -605,10 +606,10 @@ impl Editor {
 
         // Zoom to fit, in the corner above the row names.
         let corner = Rect::from_min_size(rect.min + vec2(8.0, 3.0), vec2(HEADER_W - 16.0, RULER_H - 6.0));
-        let fit = ui.interact(corner, ui.scope_id().with("fit-view"), Sense::click()).on_hover_text("Show the whole project");
+        let fit = ui.interact(corner, ui.scope_id().with("fit-view"), Sense::click()).hint("Show the whole project");
         let p = ui.painter();
         p.rect_filled(corner, 10, if fit.hovered() { widgets::RAISED } else { Color32::from_white_alpha(14) });
-        p.text(corner.center(), Align2::CENTER_CENTER, "Fit to view", FontId::proportional(11.5), if fit.hovered() { TEXT } else { DIM });
+        p.text(corner.center(), Align2::CENTER_CENTER, t("Fit to view"), FontId::proportional(11.5), if fit.hovered() { TEXT } else { DIM });
         if fit.clicked() {
             let extent = v.extent.max(duration).max(0.5);
             self.zoom = (width / extent as f32).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -666,7 +667,7 @@ impl Editor {
                 if let Some(r) = r {
                     p.rect_filled(r, 6, FILTER_COLOR.gamma_multiply(0.25));
                     p.rect_stroke(r, 6, Stroke::new(2.5, FILTER_COLOR), StrokeKind::Inside);
-                    p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, "On this clip", FontId::proportional(12.0), Color32::BLACK);
+                    p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, t("On this clip"), FontId::proportional(12.0), Color32::BLACK);
                 }
                 return;
             }
@@ -685,7 +686,7 @@ impl Editor {
             LibraryDrop::FilterRow(_) => "Over everything under it",
             LibraryDrop::OnClip(_) => "",
         };
-        p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), ACCENT);
+        p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, t(label), FontId::proportional(12.0), ACCENT);
     }
 
     /// Keeps the view inside the project (only from the left while
@@ -846,7 +847,7 @@ impl Editor {
     fn desk_menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let selected = self.selection != Selection::None;
-        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(keys)).clicked();
+        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(t(text)).shortcut_text(crate::lang::shortcut(keys))).clicked();
         if item(ui, true, "Split at playhead", "Ctrl+B") {
             self.split(&ctx);
             ui.close();
@@ -927,13 +928,13 @@ impl Editor {
         let filter_head = first_visible(|r| matches!(r, Row::Filter(_)));
         let audio_head = first_visible(|r| matches!(r, Row::Audio(_)));
         for (row, r) in &v.rows {
-            let named = |head: Option<Row>, name: &str| if head == Some(*row) { name.to_owned() } else { String::new() };
+            let named = |head: Option<Row>, name: &str| if head == Some(*row) { t(name).to_owned() } else { String::new() };
             let (tint, name, icon) = match *row {
                 Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & more"), Some(Icon::Text)),
                 Row::Filter(_) => (EFFECT_COLOR, named(filter_head, "Effects"), Some(Icon::Effects)),
                 Row::NewLayer => (ACCENT, String::new(), None),
-                Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
-                Row::Main => (Color32::WHITE, "Main track".to_owned(), Some(Icon::Film)),
+                Row::Layer(l) => (OVERLAY_COLOR, tf!("Layer {n}", n = l + 1), Some(Icon::Layers)),
+                Row::Main => (Color32::WHITE, t("Main track").to_owned(), Some(Icon::Film)),
                 Row::Audio(_) => (AUDIO_COLOR, named(audio_head, "Audio"), Some(Icon::Music)),
                 Row::NewSound => (AUDIO_COLOR, String::new(), None),
             };
@@ -945,7 +946,7 @@ impl Editor {
                     rows.rect_filled(band, 4, AUDIO_COLOR.gamma_multiply(if lit { 0.22 } else { 0.07 }));
                     rows.rect_stroke(band, 4, Stroke::new(1.0, AUDIO_COLOR.gamma_multiply(0.6)), StrokeKind::Inside);
                     let at = pos2(v.rows_rect.left() + 16.0, r.center().y);
-                    rows.text(at, Align2::LEFT_CENTER, "Drop here for a new sound row", FontId::proportional(12.0), AUDIO_COLOR);
+                    rows.text(at, Align2::LEFT_CENTER, t("Drop here for a new sound row"), FontId::proportional(12.0), AUDIO_COLOR);
                 }
                 continue;
             }
@@ -957,7 +958,7 @@ impl Editor {
                     rows.rect_filled(band, 4, ACCENT.gamma_multiply(if lit { 0.22 } else { 0.07 }));
                     rows.rect_stroke(band, 4, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
                     let at = pos2(v.rows_rect.left() + 16.0, r.center().y);
-                    rows.text(at, Align2::LEFT_CENTER, "Drop here for a new layer", FontId::proportional(12.0), ACCENT);
+                    rows.text(at, Align2::LEFT_CENTER, t("Drop here for a new layer"), FontId::proportional(12.0), ACCENT);
                 }
                 continue;
             }
@@ -1019,7 +1020,7 @@ impl Editor {
         }
         if self.project.clips.is_empty() {
             if let Some(main) = v.row_rect(Row::Main) {
-                rows.text(pos2(v.left + 8.0, main.center().y), Align2::LEFT_CENTER, "Add videos and photos with Media, or drop them on the window", FontId::proportional(13.0), DIM);
+                rows.text(pos2(v.left + 8.0, main.center().y), Align2::LEFT_CENTER, t("Add videos and photos with Media, or drop them on the window"), FontId::proportional(13.0), DIM);
             }
         }
 
@@ -1124,7 +1125,7 @@ impl Editor {
                 if let Some(s) = self.project.shape(id) {
                     let c = if s.filled { s.fill } else { s.stroke_color };
                     let color = Color32::from_rgb(c[0], c[1], c[2]);
-                    paint_box(p, r, bounds, TEXT_COLOR, None, &format!("      {}", s.kind.label()));
+                    paint_box(p, r, bounds, TEXT_COLOR, None, &format!("      {}", t(s.kind.label())));
                     let x = (r.left() + 4.0).max(bounds.left() + 4.0).min((r.right() - 30.0).max(r.left() + 4.0));
                     let pic = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(r.height() - 6.0, r.height() - 6.0));
                     crate::editor::paint_shape_icon(&p.with_clip_rect(r.intersect(bounds)), pic, s.kind, color);
@@ -1132,7 +1133,7 @@ impl Editor {
             }
             Item::Filter(id) => {
                 if let Some(f) = self.project.filter_item(id) {
-                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", f.label(), f.strength * 100.0) } else { f.label().to_owned() };
+                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", t(f.label()), f.strength * 100.0) } else { t(f.label()).to_owned() };
                     let (color, icon) = if f.effect.is_some() { (EFFECT_COLOR, Icon::Effects) } else { (FILTER_COLOR, Icon::Filter) };
                     paint_box(p, r, bounds, color, Some(icon), &label);
                 }
@@ -1190,14 +1191,14 @@ impl Editor {
             let except = if let Item::Overlay(id) = item { Some(id) } else { None };
             if !self.project.layer_free(l, start, start + length, except) {
                 p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.top() - 3.0), pos2(v.rows_rect.right(), r.top() - 1.0)), 1, ACCENT);
-                p.text(pos2(ghost.left(), r.top() - 4.0), Align2::LEFT_BOTTOM, "New layer above", FontId::proportional(11.0), ACCENT);
+                p.text(pos2(ghost.left(), r.top() - 4.0), Align2::LEFT_BOTTOM, t("New layer above"), FontId::proportional(11.0), ACCENT);
             }
         }
         // No room on that sound row: it goes on a new row just below it.
         if let (DropAt::Sound(l), Item::Audio(id)) = (at, item) {
             if !self.project.audio_lane_free(l, start, start + length, Some(id)) {
                 p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.bottom() + 1.0), pos2(v.rows_rect.right(), r.bottom() + 3.0)), 1, AUDIO_COLOR);
-                p.text(pos2(ghost.left(), r.bottom() + 4.0), Align2::LEFT_TOP, "New row below", FontId::proportional(11.0), AUDIO_COLOR);
+                p.text(pos2(ghost.left(), r.bottom() + 4.0), Align2::LEFT_TOP, t("New row below"), FontId::proportional(11.0), AUDIO_COLOR);
             }
         }
         p.rect_filled(ghost.translate(vec2(0.0, 3.0)).expand(2.0), 8, Color32::from_black_alpha(110));

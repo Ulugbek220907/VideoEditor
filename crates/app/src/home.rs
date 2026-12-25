@@ -4,9 +4,11 @@
 //! with the shape and quality on the left and a grid of projects on the
 //! right.
 
+use crate::lang::{t, tf, tn};
+use crate::prefs::Prefs;
 use crate::thumbs::{self, Thumbs};
 use crate::transfer::{Outcome, Transfer};
-use crate::widgets::{self, gap, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, gap, icon_button, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
 use editor_core::media::is_image;
 use editor_core::{Orientation, Project, Resolution, Settings};
@@ -32,7 +34,7 @@ enum Pending {
 }
 
 /// Written by tools/licences.py.
-const LICENCES: &str = include_str!("../assets/licences.txt");
+pub(crate) const LICENCES: &str = include_str!("../assets/licences.txt");
 
 pub struct Home {
     orientation: Orientation,
@@ -54,24 +56,25 @@ pub struct Home {
     /// The window for a new name just opened.
     pending_fresh: bool,
     transfer: Option<Transfer>,
+    prefs_path: PathBuf,
     /// Something to tell, and until when.
     toast: Option<(String, f64)>,
 }
 
 /// "just now", "5 minutes ago", ... or a date.
-fn ago(t: SystemTime) -> String {
-    let secs = SystemTime::now().duration_since(t).map_or(0, |d| d.as_secs());
+fn ago(when: SystemTime) -> String {
+    let secs = SystemTime::now().duration_since(when).map_or(0, |d| d.as_secs());
     match secs {
-        0..=59 => "just now".into(),
-        60..=3599 => format!("{} min ago", secs / 60),
-        3600..=86_399 => format!("{} h ago", secs / 3600),
-        86_400..=172_799 => "yesterday".into(),
-        _ if secs < 7 * 86_400 => format!("{} days ago", secs / 86_400),
+        0..=59 => t("just now").into(),
+        60..=3599 => tf!("{n} min ago", n = secs / 60),
+        3600..=86_399 => tf!("{n} h ago", n = secs / 3600),
+        86_400..=172_799 => t("yesterday").into(),
+        _ if secs < 7 * 86_400 => tn!((secs / 86_400) as usize, "{n} day ago|{n} days ago"),
         _ => {
-            let days = t.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
+            let days = when.duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400) as i64;
             let (y, m, d) = civil(days);
             const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-            format!("{d} {} {y}", MONTHS[(m - 1) as usize])
+            format!("{d} {} {y}", t(MONTHS[(m - 1) as usize]))
         }
     }
 }
@@ -107,6 +110,7 @@ impl Home {
             about: false,
             pending_fresh: false,
             transfer: None,
+            prefs_path: shared.dirs.data.join("prefs.json"),
             toast: None,
         };
         home.reload(shared);
@@ -152,7 +156,7 @@ impl Home {
     /// returns its file.
     pub fn create(&mut self, shared: &Shared) -> Option<PathBuf> {
         let taken = |n: &str| self.saved.iter().any(|s| s.name == n);
-        let name = (1..).map(|n| format!("Video {n}")).find(|n| !taken(n)).unwrap_or_default();
+        let name = (1..).map(|n| tf!("Video {n}", n = n)).find(|n| !taken(n)).unwrap_or_default();
         let project = Project::new(name, Settings::new(self.resolution, self.orientation));
         let path = new_file(&shared.dirs.projects);
         match std::fs::write(&path, project.to_json()) {
@@ -161,7 +165,7 @@ impl Home {
                 Some(path)
             }
             Err(e) => {
-                self.error = Some(format!("Could not save the project: {e}"));
+                self.error = Some(tf!("Could not save the project: {e}", e = e));
                 None
             }
         }
@@ -177,7 +181,7 @@ impl Home {
             std::fs::write(path, p.to_json()).map_err(|e| e.to_string())
         });
         if let Err(e) = result {
-            self.error = Some(format!("Could not rename it: {e}"));
+            self.error = Some(tf!("Could not rename it: {e}", e = e));
         }
         self.reload(shared);
     }
@@ -232,6 +236,11 @@ impl Home {
         open
     }
 
+    #[cfg(test)]
+    pub fn show_about(&mut self) {
+        self.about = true;
+    }
+
     /// Opens a project somebody saved as a file.
     pub fn open_file(&mut self, ctx: &egui::Context, shared: &Shared, file: PathBuf) {
         if self.transfer.is_none() {
@@ -242,7 +251,7 @@ impl Home {
 
     /// The button that asks for such a file.
     fn open_button(&mut self, ui: &mut Ui) {
-        if widgets::chip(ui, false, "Open a file").on_hover_text("Open a project that was saved as a file, with all its videos").clicked() && self.transfer.is_none() {
+        if widgets::chip(ui, false, "Open a file").hint("Open a project that was saved as a file, with all its videos").clicked() && self.transfer.is_none() {
             self.error = None;
             self.transfer = Some(Transfer::open());
         }
@@ -266,8 +275,26 @@ impl Home {
             let size = widgets::hit(ui);
             let at = pos2(ui.max_rect().right() - 11.0, ui.min_rect().center().y);
             let about = ui.place(Rect::from_center_size(at, Vec2::splat(size)), |ui: &mut Ui| icon_button(ui, Icon::Info, size));
-            if about.on_hover_text("About this app").clicked() {
+            if about.hint("Language, and about this app").clicked() {
                 self.about = true;
+            }
+        });
+    }
+
+    /// The languages the app speaks, each by its own name, so that they can
+    /// be found from any of the others.
+    fn language_ui(&mut self, ui: &mut Ui) {
+        let mut prefs = Prefs::load(&self.prefs_path);
+        ui.label(egui::RichText::new(t("Language")).font(strong(15.0)));
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = vec2(gap::S, if widgets::touch(ui.ctx()) { 0.0 } else { gap::S });
+            let own = [(None, t("As on this device"))].into_iter().chain(crate::lang::LANGUAGES.iter().map(|l| (Some(l.code), l.name)));
+            for (code, name) in own {
+                if widgets::chip(ui, prefs.language.as_deref() == code, name).clicked() {
+                    prefs.language = code.map(str::to_owned);
+                    prefs.save(&self.prefs_path);
+                    crate::lang::choose(code, crate::platform::languages());
+                }
             }
         });
     }
@@ -282,15 +309,17 @@ impl Home {
         let shown = widgets::dialog(ctx, "about", 420.0, |ui| {
             let screen = ctx.content_rect().size();
             ui.heading(crate::APP_NAME);
-            ui.colored_label(DIM, format!("Version {}", env!("CARGO_PKG_VERSION")));
+            ui.colored_label(DIM, tf!("Version {number}", number = env!("CARGO_PKG_VERSION")));
             ui.add_space(8.0);
             widgets::scroll_down(ui).max_height(screen.y * 0.55).show(ui, |ui| {
-                ui.label(egui::RichText::new("Your videos stay with you").font(strong(15.0)));
-                ui.label("Everything happens on this device. No account, no ads, no watermark, and nothing is uploaded or collected.");
+                self.language_ui(ui);
+                ui.add_space(gap::L);
+                ui.label(egui::RichText::new(t("Your videos stay with you")).font(strong(15.0)));
+                ui.label(t("Everything happens on this device. No account, no ads, no watermark, and nothing is uploaded or collected."));
                 ui.add_space(10.0);
-                ui.label(egui::RichText::new("Made with open source").font(strong(15.0)));
+                ui.label(egui::RichText::new(t("Made with open source")).font(strong(15.0)));
                 let small = |ui: &mut Ui, text: &str| ui.label(egui::RichText::new(text).size(11.0).color(DIM));
-                egui::CollapsingHeader::new("Fonts and stickers").show(ui, |ui| {
+                egui::CollapsingHeader::new(t("Fonts and stickers")).show(ui, |ui| {
                     small(ui, editor_core::text::FONT_LICENCE);
                     small(ui, editor_core::text::DEJAVU_LICENCE);
                 });
@@ -311,12 +340,12 @@ impl Home {
     /// the new project's file when created.
     fn new_project(&mut self, ui: &mut Ui, shared: &Shared) -> Option<PathBuf> {
         let mut open = None;
-        ui.heading("New video");
+        ui.heading(t("New video"));
         if let Some(e) = &self.error {
-            ui.colored_label(widgets::DANGER, e);
+            ui.colored_label(widgets::DANGER, t(e));
         }
         ui.add_space(4.0);
-        ui.colored_label(DIM, "Shape");
+        ui.colored_label(DIM, t("Shape"));
         let third = ((ui.available_width() - 16.0) / 3.0).min(168.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = Vec2::splat(gap::S);
@@ -329,7 +358,7 @@ impl Home {
             }
         });
         ui.add_space(4.0);
-        ui.colored_label(DIM, "Quality");
+        ui.colored_label(DIM, t("Quality"));
         ui.horizontal(|ui| {
             for r in Resolution::ALL {
                 let (w, h) = Settings::new(r, self.orientation).size();
@@ -362,20 +391,20 @@ impl Home {
                 open = self.new_project(ui, shared);
                 ui.add_space(6.0);
                 #[cfg(not(target_os = "android"))]
-                if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_icon_button(ui, None, "Start with media…", false)).inner.on_hover_text("Pick videos and photos to begin a new video with").clicked() {
+                if ui.add_enabled_ui(shared.backend.is_ok(), |ui| widgets::wide_icon_button(ui, None, "Start with media…", false)).inner.hint("Pick videos and photos to begin a new video with").clicked() {
                     use editor_core::media::{AUDIO_EXT, IMAGE_EXT, VIDEO_EXT};
                     let media = [&VIDEO_EXT[..], &IMAGE_EXT, &AUDIO_EXT].concat();
-                    if let Some(files) = rfd::FileDialog::new().set_title("Start a video with").add_filter("Videos, photos and sounds", &media).pick_files() {
+                    if let Some(files) = rfd::FileDialog::new().set_title(t("Start a video with")).add_filter(t("Videos, photos and sounds"), &media).pick_files() {
                         self.files = files;
                     }
                 }
                 ui.add_space(6.0);
-                ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new("or drop videos and photos anywhere on this window").small()));
+                ui.vertical_centered(|ui| ui.colored_label(DIM, egui::RichText::new(t("or drop videos and photos anywhere on this window")).small()));
                 ui.add_space(gap::L);
                 let total: f64 = self.saved.iter().map(|s| s.duration).sum();
                 if !self.saved.is_empty() {
                     let n = self.saved.len();
-                    ui.colored_label(DIM, format!("{n} project{} · {} of video", if n == 1 { "" } else { "s" }, widgets::fmt_time(total)));
+                    ui.colored_label(DIM, tn!(n, "{n} project · {time} of video|{n} projects · {time} of video", time = widgets::fmt_time(total)));
                 }
             });
         });
@@ -383,7 +412,7 @@ impl Home {
         // The projects on the right.
         ui.scope_builder(egui::UiBuilder::new().max_rect(main.shrink2(vec2(gap::XL, 20.0))), |ui| {
             ui.horizontal(|ui| {
-                ui.heading("Your projects");
+                ui.heading(t("Your projects"));
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.allocate_ui(vec2(240.0, 40.0), |ui| widgets::text_input(ui, "search", &mut self.search, "Search", false, false));
                     ui.add_space(gap::S);
@@ -400,13 +429,13 @@ impl Home {
                     ui.painter().rect_stroke(r, 10, Stroke::new(2.0, DIM), StrokeKind::Middle);
                     Icon::Film.paint(ui.painter(), r.center(), DIM);
                     ui.add_space(10.0);
-                    ui.label(egui::RichText::new("No projects yet").size(18.0));
-                    ui.colored_label(DIM, "Choose a shape and quality on the left and press Create, or drop videos onto this window.");
+                    ui.label(egui::RichText::new(t("No projects yet")).size(18.0));
+                    ui.colored_label(DIM, t("Choose a shape and quality on the left and press Create, or drop videos onto this window."));
                 });
                 return;
             }
             if shown.is_empty() {
-                ui.colored_label(DIM, "No project matches your search.");
+                ui.colored_label(DIM, t("No project matches your search."));
                 return;
             }
             egui::ScrollArea::vertical().id_salt("home-grid").auto_shrink(false).show(ui, |ui| {
@@ -460,7 +489,7 @@ impl Home {
             ui.painter().galley(pos2(rect.left() + gap::M, pic.bottom() + y - galley.size().y / 2.0), galley, color);
         };
         line(s.name.clone(), 23.0, strong(15.0), TEXT);
-        let detail = format!("{} · {} clip{} · {}", s.settings.orientation.label(), s.clips, if s.clips == 1 { "" } else { "s" }, ago(s.modified));
+        let detail = format!("{} · {} · {}", s.settings.orientation.label(), tn!(s.clips, "{n} clip|{n} clips"), ago(s.modified));
         line(detail, 43.0, FontId::proportional(12.5), DIM);
         if hovered {
             ui.painter().rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
@@ -469,27 +498,27 @@ impl Home {
         let more = Rect::from_center_size(pos2(rect.right() - more_size / 2.0 - gap::XS, pic.bottom() + 32.0), Vec2::splat(more_size));
         let path = s.path.clone();
         let name = s.name.clone();
-        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).on_hover_text("Rename, duplicate, save or delete");
+        let more_resp = ui.place(more, |ui: &mut Ui| icon_button(ui, Icon::More, more_size)).hint("Rename, duplicate, save or delete");
         let mut action = widgets::menu(&more_resp, &["Open", "Rename…", "Duplicate", "Save as a file…", "Delete…"]);
         resp.context_menu(|ui| {
-            if ui.button("Open").clicked() {
+            if ui.button(t("Open")).clicked() {
                 action = Some(0);
                 ui.close();
             }
-            if ui.button("Rename…").clicked() {
+            if ui.button(t("Rename…")).clicked() {
                 action = Some(1);
                 ui.close();
             }
-            if ui.button("Duplicate").clicked() {
+            if ui.button(t("Duplicate")).clicked() {
                 action = Some(2);
                 ui.close();
             }
-            if ui.button("Save as a file…").clicked() {
+            if ui.button(t("Save as a file…")).clicked() {
                 action = Some(3);
                 ui.close();
             }
             ui.separator();
-            if ui.button("Delete…").clicked() {
+            if ui.button(t("Delete…")).clicked() {
                 action = Some(4);
                 ui.close();
             }
@@ -513,11 +542,11 @@ impl Home {
         let Some(dir) = path.parent() else { return };
         let stamp = SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let result = std::fs::read_to_string(path).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s)).and_then(|mut p| {
-            p.name = format!("{} copy", p.name);
+            p.name = tf!("{name} copy", name = p.name);
             std::fs::write(dir.join(format!("{stamp}.json")), p.to_json()).map_err(|e| e.to_string())
         });
         if let Err(e) = result {
-            self.error = Some(format!("Could not duplicate it: {e}"));
+            self.error = Some(tf!("Could not duplicate it: {e}", e = e));
         }
         self.needs_reload = true;
     }
@@ -533,7 +562,7 @@ impl Home {
                 self.header(ui);
                 ui.add_space(gap::S);
                 if let Some(e) = &self.error {
-                    ui.colored_label(widgets::DANGER, e);
+                    ui.colored_label(widgets::DANGER, t(e));
                     ui.add_space(gap::S);
                 }
                 let begin = ui.add_enabled_ui(shared.backend.is_ok(), |ui| {
@@ -551,15 +580,15 @@ impl Home {
                         ui.painter().circle_filled(r.center(), 36.0, PANEL);
                         Icon::Film.paint_sized(ui.painter(), r.center(), DIM, 1.4);
                         ui.add_space(gap::S);
-                        ui.label(egui::RichText::new("Your videos will be here").font(strong(16.0)));
-                        ui.colored_label(DIM, "They are saved by themselves while you edit.");
+                        ui.label(egui::RichText::new(t("Your videos will be here")).font(strong(16.0)));
+                        ui.colored_label(DIM, t("They are saved by themselves while you edit."));
                         ui.add_space(gap::S);
                         self.open_button(ui);
                     });
                     return;
                 }
                 ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Your videos").font(strong(17.0)));
+                    ui.label(egui::RichText::new(t("Your videos")).font(strong(17.0)));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| self.open_button(ui));
                 });
                 if grid {
@@ -647,15 +676,15 @@ impl Home {
         widgets::dialog(ctx, "home-pending", 340.0, |ui| {
             match pending {
                 Pending::Rename(_, name) => {
-                    ui.heading("Rename");
+                    ui.heading(t("Rename"));
                     let edit = widgets::text_input(ui, "home-name", name, "Name", false, std::mem::take(&mut self.pending_fresh));
                     if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
                         done = Some(true);
                     }
                 }
                 Pending::Delete(_, name) => {
-                    ui.heading("Delete this project?");
-                    ui.label(format!("“{name}” will be gone. Your video files stay where they are."));
+                    ui.heading(t("Delete this project?"));
+                    ui.label(tf!("“{name}” will be gone. Your video files stay where they are.", name = name));
                 }
             }
             let danger = matches!(pending, Pending::Delete(..));
@@ -704,8 +733,8 @@ fn begin_button(ui: &mut Ui) -> egui::Response {
     let c = rect.left_center() + vec2(48.0, 0.0);
     p.circle_filled(c, 24.0, Color32::from_black_alpha(36));
     Icon::Plus.paint_sized(p, c, ON_ACCENT, 1.3);
-    p.text(pos2(c.x + 40.0, rect.center().y - 11.0), Align2::LEFT_CENTER, "New video", strong(20.0), ON_ACCENT);
-    p.text(pos2(c.x + 40.0, rect.center().y + 14.0), Align2::LEFT_CENTER, "Pick videos or photos to start", FontId::proportional(13.5), ON_ACCENT);
+    p.text(pos2(c.x + 40.0, rect.center().y - 11.0), Align2::LEFT_CENTER, t("New video"), strong(20.0), ON_ACCENT);
+    p.text(pos2(c.x + 40.0, rect.center().y + 14.0), Align2::LEFT_CENTER, t("Pick videos or photos to start"), FontId::proportional(13.5), ON_ACCENT);
     resp
 }
 

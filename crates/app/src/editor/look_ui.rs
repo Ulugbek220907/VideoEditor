@@ -2,9 +2,10 @@
 //! there to all others of the kind, and "Paste look" gives a copied item's
 //! settings to the selected one.
 
+use crate::lang::{t, tn};
 use super::sheets::chip_rows;
 use super::{stickers, Clipboard, Editor, Selection, Sheet};
-use crate::widgets::{self, chip};
+use crate::widgets::{Hint, self, chip};
 use editor_core::alike::{Part, Sample};
 use egui::Ui;
 
@@ -53,23 +54,21 @@ impl Editor {
         if others.is_empty() {
             return;
         }
-        let (kind, one) = match self.selection {
-            Selection::Clip(_) => ("clips", "clip"),
-            Selection::Overlay(_) => ("layers", "layer"),
-            Selection::Shape(_) => ("shapes", "shape"),
-            Selection::Audio(_) => ("sounds", "sound"),
-            _ if caption => ("captions", "caption"),
-            _ if sticker(id) => ("stickers", "sticker"),
-            _ => ("texts", "text"),
+        let label = match self.selection {
+            Selection::Clip(_) => "To all clips",
+            Selection::Overlay(_) => "To all layers",
+            Selection::Shape(_) => "To all shapes",
+            Selection::Audio(_) => "To all sounds",
+            _ if caption => "To all captions",
+            _ if sticker(id) => "To all stickers",
+            _ => "To all texts",
         };
         let without = self.project.without(id, part, &others);
-        let label = format!("To all {kind}");
-        let hint = format!("Give this {} to every {one}", part.label().to_lowercase());
-        if ui.add_enabled(!without.is_empty(), |ui: &mut Ui| chip(ui, false, &label)).on_hover_text(hint).on_disabled_hover_text(format!("Every {one} has it already")).clicked() {
+        if ui.add_enabled(!without.is_empty(), |ui: &mut Ui| chip(ui, false, label)).hint("Give the others the same").hint_off("All of them have it already").clicked() {
             self.project.give(id, part, &without);
             let n = without.len();
             let ctx = ui.ctx().clone();
-            self.say(&ctx, format!("{} given to {n} other {}", part.label(), if n == 1 { one } else { kind }));
+            self.say(&ctx, tn!(n, "{what}: given to {n} more|{what}: given to {n} more", what = t(part.label())));
         }
     }
 

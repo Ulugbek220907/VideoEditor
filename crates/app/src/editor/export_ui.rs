@@ -3,6 +3,7 @@
 //! and the finished file.
 
 use super::Editor;
+use crate::lang::{decimal, t, tf};
 use crate::platform::{self, Saved};
 use crate::prefs::{ExportKind, SaveTo};
 use crate::widgets::{self, chip, fmt_clock, fmt_time, icon_button, primary_button, segments, strong, wide_button, Icon, ACCENT, BG, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
@@ -64,11 +65,11 @@ pub(crate) fn free_path(dir: &Path, stem: &str, ext: &str) -> PathBuf {
 fn megabytes(bytes: u64) -> String {
     let mb = bytes as f64 / 1e6;
     if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1000.0)
+        tf!("{n} GB", n = decimal(mb / 1000.0, 1))
     } else if mb >= 10.0 {
-        format!("{mb:.0} MB")
+        tf!("{n} MB", n = decimal(mb, 0))
     } else {
-        format!("{mb:.1} MB")
+        tf!("{n} MB", n = decimal(mb, 1))
     }
 }
 
@@ -115,7 +116,7 @@ impl Editor {
         let output = if platform::CAN_SHARE { shared.dirs.tmp.join(format!("{stem}.{ext}")) } else { free_path(&form.folder, &stem, ext) };
         if let Some(dir) = output.parent() {
             if let Err(e) = std::fs::create_dir_all(dir) {
-                self.export = ExportState::Finished(Err(format!("Can't write to {}: {e}", dir.display())));
+                self.export = ExportState::Finished(Err(tf!("Can't write to {folder}: {e}", folder = dir.display(), e = e)));
                 return;
             }
         }
@@ -215,7 +216,7 @@ impl Editor {
                 ExportState::Finished(Err(_)) => "It didn't work",
                 _ => "Export",
             };
-            ui.painter().text(header.center(), Align2::CENTER_CENTER, title, strong(17.0), TEXT);
+            ui.painter().text(header.center(), Align2::CENTER_CENTER, t(title), strong(17.0), TEXT);
 
             match &mut self.export {
                 ExportState::Idle => {}
@@ -229,7 +230,7 @@ impl Editor {
                         bytes = page_form(ui, form, &self.project, duration, &mut save_to);
                     });
                     ui.add_space(8.0);
-                    start = wide_button(ui, &format!("Export · about {}", megabytes(bytes))).clicked();
+                    start = wide_button(ui, &tf!("Export · about {size}", size = megabytes(bytes))).clicked();
                 }
                 ExportState::Running { progress, cancel, since, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed)).clamp(0.0, 1.0);
@@ -243,16 +244,16 @@ impl Editor {
                         "Saving…".to_owned()
                     } else if p > 0.02 && passed > 1.5 {
                         let left = passed * (1.0 - p as f64) / p as f64;
-                        if left < 60.0 { "Less than a minute left".to_owned() } else { format!("About {} min left", (left / 60.0).round().max(1.0)) }
+                        if left < 60.0 { "Less than a minute left".to_owned() } else { tf!("About {n} min left", n = (left / 60.0).round().max(1.0)) }
                     } else {
                         "Starting…".to_owned()
                     };
                     ui.vertical_centered(|ui| {
                         ui.label(egui::RichText::new(left).font(strong(16.0)));
-                        ui.colored_label(DIM, MEANWHILE);
+                        ui.colored_label(DIM, t(MEANWHILE));
                         ui.add_space(14.0);
                         let stopping = cancel.load(Ordering::Relaxed);
-                        if ui.add_enabled(!stopping, egui::Button::new(if stopping { "Stopping…" } else { "Cancel" }).min_size(vec2(120.0, 48.0)).corner_radius(24)).clicked() {
+                        if ui.add_enabled(!stopping, egui::Button::new(t(if stopping { "Stopping…" } else { "Cancel" })).min_size(vec2(120.0, 48.0)).corner_radius(24)).clicked() {
                             cancel.store(true, Ordering::Relaxed);
                         }
                     });
@@ -266,8 +267,8 @@ impl Editor {
                     ui.painter().add(egui::Shape::line(vec![c + vec2(-8.5, 0.5), c + vec2(-2.5, 7.0), c + vec2(9.0, -6.5)], Stroke::new(3.2, ON_ACCENT)));
                     ui.add_space(34.0);
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new(if platform::CAN_SHARE { "Saved to your phone" } else { "Saved" }).font(strong(18.0)));
-                        ui.add(egui::Label::new(egui::RichText::new(&saved.place).color(DIM)).wrap());
+                        ui.label(egui::RichText::new(t(if platform::CAN_SHARE { "Saved to your phone" } else { "Saved" })).font(strong(18.0)));
+                        ui.add(egui::Label::new(egui::RichText::new(t(&saved.place)).color(DIM)).wrap());
                     });
                     ui.add_space(16.0);
                     if saved.shareable {
@@ -279,7 +280,7 @@ impl Editor {
                     let half = vec2((ui.available_width() - 8.0) / 2.0, 52.0);
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 8.0;
-                        let quiet = |text: &str| egui::Button::new(egui::RichText::new(text).font(strong(15.0))).min_size(half).corner_radius(14);
+                        let quiet = |text: &str| egui::Button::new(egui::RichText::new(t(text)).font(strong(15.0))).min_size(half).corner_radius(14);
                         if ui.add(quiet(if sound_only { "Listen" } else { "Watch it" })).clicked() {
                             failed = platform::open(&saved.target).err();
                         }
@@ -291,10 +292,10 @@ impl Editor {
                 ExportState::Finished(Err(e)) => {
                     ui.add_space(ui.available_height() * 0.2);
                     ui.vertical_centered(|ui| {
-                        ui.label(egui::RichText::new("The video could not be made").font(strong(18.0)));
+                        ui.label(egui::RichText::new(t("The video could not be made")).font(strong(18.0)));
                         ui.add_space(6.0);
-                        ui.add(egui::Label::new(egui::RichText::new(e.as_str()).color(widgets::DANGER)).wrap());
-                        ui.colored_label(DIM, "Your project is safe. A lower resolution needs less memory and space.");
+                        ui.add(egui::Label::new(egui::RichText::new(t(e)).color(widgets::DANGER)).wrap());
+                        ui.colored_label(DIM, t("Your project is safe. A lower resolution needs less memory and space."));
                     });
                     ui.add_space(20.0);
                     if wide_button(ui, "Back to the project").clicked() {
@@ -351,12 +352,12 @@ impl Editor {
                 }
                 ExportState::Running { progress, cancel, sound, .. } => {
                     let p = f32::from_bits(progress.load(Ordering::Relaxed));
-                    let what = if *sound { "sound" } else { "video" };
-                    ui.heading(if p >= 1.0 && platform::CAN_SHARE { "Saving…".to_owned() } else { format!("Exporting the {what}…") });
+                    let what = t(if *sound { "Exporting the sound…" } else { "Exporting the video…" });
+                    ui.heading(if p >= 1.0 && platform::CAN_SHARE { t("Saving…") } else { what });
                     ui.add(egui::ProgressBar::new(p).show_percentage());
-                    ui.colored_label(DIM, MEANWHILE);
+                    ui.colored_label(DIM, t(MEANWHILE));
                     ui.add_space(8.0);
-                    if ui.add_enabled(!cancel.load(Ordering::Relaxed), egui::Button::new("Cancel")).clicked() {
+                    if ui.add_enabled(!cancel.load(Ordering::Relaxed), egui::Button::new(t("Cancel"))).clicked() {
                         cancel.store(true, Ordering::Relaxed);
                     }
                 }
@@ -367,26 +368,26 @@ impl Editor {
                                 let (r, _) = ui.allocate_exact_size(Vec2::splat(28.0), Sense::hover());
                                 ui.painter().circle_filled(r.center(), 13.0, ACCENT);
                                 Icon::Check.paint(ui.painter(), r.center(), Color32::BLACK);
-                                ui.heading(if platform::CAN_SHARE { "Saved to your phone" } else { "Saved" });
+                                ui.heading(t(if platform::CAN_SHARE { "Saved to your phone" } else { "Saved" }));
                             });
                             ui.add(egui::Label::new(egui::RichText::new(&saved.name).color(TEXT).size(15.0)).wrap());
-                            ui.colored_label(DIM, &saved.place);
+                            ui.colored_label(DIM, t(&saved.place));
                             ui.add_space(8.0);
                             ui.horizontal_wrapped(|ui| {
-                                if (saved.shareable || !platform::CAN_SHARE) && ui.button("Open").clicked() {
+                                if (saved.shareable || !platform::CAN_SHARE) && ui.button(t("Open")).clicked() {
                                     failed = platform::open(&saved.target).err();
                                 }
-                                if saved.shareable && ui.button("Share").clicked() {
+                                if saved.shareable && ui.button(t("Share")).clicked() {
                                     failed = platform::share(&saved.target).err();
                                 }
-                                if !platform::CAN_SHARE && ui.button("Show folder").clicked() {
+                                if !platform::CAN_SHARE && ui.button(t("Show folder")).clicked() {
                                     failed = platform::reveal(&saved.target).err();
                                 }
                             });
                         }
                         Err(e) => {
-                            ui.heading("Export failed");
-                            ui.colored_label(widgets::DANGER, e.as_str());
+                            ui.heading(t("Export failed"));
+                            ui.colored_label(widgets::DANGER, t(e));
                         }
                     }
                     ui.add_space(8.0);
@@ -446,8 +447,8 @@ fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, durat
     let caption = |ui: &mut Ui, name: &str, what: String| {
         ui.add_space(4.0);
         let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 18.0), Sense::hover());
-        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, name, strong(14.0), TEXT);
-        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, what, FontId::proportional(13.0), DIM);
+        ui.painter().text(r.left_center(), Align2::LEFT_CENTER, t(name), strong(14.0), TEXT);
+        ui.painter().text(r.right_center(), Align2::RIGHT_CENTER, t(&what), FontId::proportional(13.0), DIM);
     };
     let bytes = match form.kind {
         ExportKind::Video => {
@@ -467,14 +468,14 @@ fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, durat
             VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio }.estimated_bytes(duration)
         }
         ExportKind::Sound(format) => {
-            ui.vertical_centered(|ui| ui.colored_label(DIM, "Only the sound will be saved"));
+            ui.vertical_centered(|ui| ui.colored_label(DIM, t("Only the sound will be saved")));
             format.estimated_bytes(duration)
         }
     };
     ui.add_space(6.0);
     let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 48.0), Sense::click());
     ui.painter().rect_filled(r, 12, if resp.is_pointer_button_down_on() { RAISED } else { PANEL });
-    ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, "More options", FontId::proportional(14.5), TEXT);
+    ui.painter().text(r.left_center() + vec2(14.0, 0.0), Align2::LEFT_CENTER, t("More options"), FontId::proportional(14.5), TEXT);
     ui.painter().text(r.right_center() - vec2(40.0, 0.0), Align2::RIGHT_CENTER, fmt_clock(duration), FontId::proportional(13.0), DIM);
     let c = r.right_center() - vec2(20.0, 0.0);
     let d = if form.more { -1.0 } else { 1.0 };
@@ -499,9 +500,9 @@ fn page_form(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, durat
 }
 
 fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duration: f64, save_to: &mut SaveTo) {
-    ui.heading("Export");
+    ui.heading(t("Export"));
     ui.add_space(4.0);
-    ui.colored_label(DIM, "Name");
+    ui.colored_label(DIM, t("Name"));
     ui.horizontal(|ui| {
         let ext = match form.kind {
             ExportKind::Video => ".mp4",
@@ -521,7 +522,7 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
         ui.colored_label(DIM, ext);
     });
     ui.add_space(4.0);
-    ui.colored_label(DIM, "Format");
+    ui.colored_label(DIM, t("Format"));
     ui.horizontal_wrapped(|ui| {
         for (kind, label) in [
             (ExportKind::Video, "Video (MP4)"),
@@ -536,17 +537,17 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
     let estimate = match form.kind {
         ExportKind::Video => {
             ui.add_space(4.0);
-            ui.colored_label(DIM, "Resolution");
+            ui.colored_label(DIM, t("Resolution"));
             ui.horizontal_wrapped(|ui| {
                 for (short, label) in SIZES {
                     let (w, h) = VideoSettings::sized(project, short);
-                    let text = format!("{label}  {w}×{h}");
+                    let text = format!("{}  {w}×{h}", t(label));
                     if chip(ui, form.short == short, &text).clicked() {
                         form.short = short;
                     }
                 }
             });
-            ui.colored_label(DIM, "Frame rate");
+            ui.colored_label(DIM, t("Frame rate"));
             ui.horizontal_wrapped(|ui| {
                 for fps in RATES {
                     if chip(ui, form.fps == fps, &format!("{fps} fps")).clicked() {
@@ -554,7 +555,7 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
                     }
                 }
             });
-            ui.colored_label(DIM, "Quality");
+            ui.colored_label(DIM, t("Quality"));
             ui.horizontal_wrapped(|ui| {
                 for q in Quality::ALL {
                     if chip(ui, form.quality == q, q.label()).clicked() {
@@ -568,24 +569,24 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
             let (width, height) = VideoSettings::sized(project, form.short);
             let s = VideoSettings { width, height, fps: form.fps, quality: form.quality, audio: form.audio };
             if form.short >= 2160 || form.fps >= 50 {
-                ui.colored_label(DIM, "Big and smooth videos take a while to make and need free space.");
+                ui.colored_label(DIM, t("Big and smooth videos take a while to make and need free space."));
             }
             s.estimated_bytes(duration)
         }
         ExportKind::Sound(format) => {
-            ui.colored_label(DIM, if format == AudioFormat::M4a { "Small file that plays everywhere" } else { "Uncompressed, for editing in other apps" });
+            ui.colored_label(DIM, t(if format == AudioFormat::M4a { "Small file that plays everywhere" } else { "Uncompressed, for editing in other apps" }));
             format.estimated_bytes(duration)
         }
     };
     ui.add_space(4.0);
-    ui.colored_label(DIM, "Save to");
+    ui.colored_label(DIM, t("Save to"));
     if platform::CAN_SHARE {
         let sound = matches!(form.kind, ExportKind::Sound(_));
         if sound {
-            ui.label(format!("Music / {}", crate::APP_NAME));
+            ui.label(format!("{} / {}", t("Music"), crate::APP_NAME));
         } else {
             ui.horizontal_wrapped(|ui| {
-                for (to, label) in [(SaveTo::CameraRoll, "Camera roll".to_owned()), (SaveTo::Album, format!("{} album", crate::APP_NAME))] {
+                for (to, label) in [(SaveTo::CameraRoll, "Camera roll".to_owned()), (SaveTo::Album, tf!("{app} album", app = crate::APP_NAME))] {
                     if chip(ui, *save_to == to, &label).clicked() {
                         *save_to = to;
                     }
@@ -597,14 +598,14 @@ fn form_ui(ui: &mut Ui, form: &mut Form, project: &editor_core::Project, duratio
             ui.add(egui::Label::new(egui::RichText::new(form.folder.display().to_string()).color(TEXT)).truncate());
         });
         #[cfg(not(target_os = "android"))]
-        if ui.button("Change folder…").clicked() {
+        if ui.button(t("Change folder…")).clicked() {
             if let Some(dir) = rfd::FileDialog::new().set_directory(&form.folder).pick_folder() {
                 form.folder = dir;
             }
         }
     }
     ui.add_space(6.0);
-    ui.colored_label(DIM, format!("Length {} · about {}", fmt_time(duration), megabytes(estimate)));
+    ui.colored_label(DIM, tf!("Length {time} · about {size}", time = fmt_time(duration), size = megabytes(estimate)));
 }
 
 #[cfg(test)]

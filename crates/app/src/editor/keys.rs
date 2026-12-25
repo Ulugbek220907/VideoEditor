@@ -5,10 +5,11 @@
 //! the playhead. So all the ways to move, size, turn or fade something work
 //! as always; what they changed becomes a keyframe afterwards.
 
+use crate::lang::t;
 use super::{Editor, Sheet};
 use crate::platform::haptic;
 use crate::timeline::Item;
-use crate::widgets::{self, gap, Icon, ACCENT, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, gap, Icon, ACCENT, DIM, FINGER, ON_ACCENT, PANEL, RAISED, TEXT};
 use editor_core::{Glide, Key, Keyed};
 use egui::{pos2, vec2, Color32, Pos2, Rect, Sense, Shape, Stroke, Ui, Vec2};
 
@@ -242,7 +243,7 @@ impl Editor {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = gap::S;
             let middle = ui.available_width() - 2.0 * (height + gap::S);
-            if step(ui, Icon::Left, before.is_some(), height).on_hover_text("The keyframe before").clicked() {
+            if step(ui, Icon::Left, before.is_some(), height).hint("The keyframe before").clicked() {
                 go = before;
             }
             let (rect, resp) = ui.allocate_exact_size(vec2(middle, height), if button == KeyButton::Off { Sense::hover() } else { Sense::click() });
@@ -252,14 +253,14 @@ impl Editor {
                 KeyButton::Remove => (RAISED, TEXT, "Remove keyframe"),
             };
             ui.painter().rect_filled(rect, height / 2.0, if resp.is_pointer_button_down_on() { fill.gamma_multiply(0.8) } else { fill });
-            let galley = ui.painter().layout_no_wrap(label.to_owned(), widgets::strong(14.0), ink);
+            let galley = ui.painter().layout_no_wrap(t(label).to_owned(), widgets::strong(14.0), ink);
             let left = rect.center().x - (galley.size().x + 24.0) / 2.0;
             paint_button(ui.painter(), pos2(left + 8.0, rect.center().y), button, ink, fill, 0.8);
             ui.painter().galley(pos2(left + 24.0, rect.center().y - galley.size().y / 2.0), galley, ink);
             if resp.clicked() {
                 self.toggle_key(&ctx);
             }
-            if step(ui, Icon::Right, after.is_some(), height).on_hover_text("The next keyframe").clicked() {
+            if step(ui, Icon::Right, after.is_some(), height).hint("The next keyframe").clicked() {
                 go = after;
             }
         });

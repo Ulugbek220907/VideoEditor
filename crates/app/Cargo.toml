@@ -31,6 +31,8 @@ cpal = "0.18"
 [target.'cfg(not(target_os = "android"))'.dependencies]
 env_logger = "0.11"
 dirs = "6"
+# Which languages the system is set to.
+sys-locale = "0.3"
 # The system's own file and folder dialogs.
 rfd = "0.18"
 

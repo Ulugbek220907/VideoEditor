@@ -12,6 +12,7 @@
 //! * Overlapping overlays, texts and sounds get lanes of their own.
 //! * The square on the cut between two clips opens their transition.
 
+use crate::lang::t;
 use crate::editor::{Editor, Selection};
 use crate::thumbs::{self, Thumbs};
 use crate::waveform::{Peaks, Waveforms};
@@ -1041,7 +1042,7 @@ impl Editor {
             lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));
             let x = r.left().max(rect.left()) + 12.0;
             widgets::Icon::Music.paint_sized(&lanes, pos2(x + 6.0, r.center().y), track.color(), 0.75);
-            lanes.text(pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, "Add music or sounds", FontId::proportional(13.0), track.color());
+            lanes.text(pos2(x + 20.0, r.center().y), Align2::LEFT_CENTER, t("Add music or sounds"), FontId::proportional(13.0), track.color());
         }
         if g.lanes_total > MAX_LANES && self.sheet == crate::editor::Sheet::None {
             // Scroll bar.
@@ -1056,13 +1057,13 @@ impl Editor {
         if self.project.clips.is_empty() {
             let r = g.video.shrink2(vec2(12.0, 0.0));
             painter.rect_filled(r, 10, widgets::RAISED);
-            painter.text(r.center(), Align2::CENTER_CENTER, "+  Add videos or photos", widgets::strong(14.0), TEXT);
+            painter.text(r.center(), Align2::CENTER_CENTER, t("+  Add videos or photos"), widgets::strong(14.0), TEXT);
         }
         if reordering {
             // Everything but the clips steps back while they are reordered.
             painter.rect_filled(Rect::from_min_max(rect.min, pos2(rect.right(), g.video.top() - 2.0)), 0, PANEL.gamma_multiply(0.8));
             painter.rect_filled(g.lanes, 0, PANEL.gamma_multiply(0.8));
-            painter.text(pos2(rect.left() + 10.0, rect.top() + 2.0), Align2::LEFT_TOP, "Drag to reorder", FontId::proportional(11.0), TEXT);
+            painter.text(pos2(rect.left() + 10.0, rect.top() + 2.0), Align2::LEFT_TOP, t("Drag to reorder"), FontId::proportional(11.0), TEXT);
             self.paint_reorder(&painter, ctx, &g);
         } else {
             let selected = Item::of(self.selection);
@@ -1116,7 +1117,7 @@ impl Editor {
         if let Drag::Trim { item, edge, .. } = self.tl.drag {
             // How long it is now, over the edge being dragged.
             if let (Some(r), Some((start, end))) = (g.rect_of(item), self.span_of(item)) {
-                let galley = painter.layout_no_wrap(format!("{:.1} s", end - start), widgets::strong(13.0), widgets::ON_ACCENT);
+                let galley = painter.layout_no_wrap(widgets::seconds(end - start), widgets::strong(13.0), widgets::ON_ACCENT);
                 let x = if edge == Edge::Start { r.left() } else { r.right() };
                 let half = galley.size().x / 2.0 + 9.0;
                 let c = pos2(within(x, rect.left() + half + 4.0, rect.right() - half - 4.0), rect.top() + 11.0);
@@ -1192,13 +1193,13 @@ impl Editor {
                 let c = if s.filled { s.fill } else { s.stroke_color };
                 crate::editor::paint_shape_icon(&inner, pic, s.kind, Color32::from_rgb(c[0], c[1], c[2]));
                 text_x = pic.right() + 5.0;
-                s.kind.label().to_owned()
+                t(s.kind.label()).to_owned()
             }),
             Item::Filter(id) => self.project.filter_item(id).map(|f| {
                 let icon = if f.effect.is_some() { widgets::Icon::Effects } else { widgets::Icon::Filter };
                 icon.paint_sized(&inner, pos2(r.left() + 15.0, r.center().y), Color32::WHITE, 0.7);
                 text_x = r.left() + 29.0;
-                f.label().to_owned()
+                t(f.label()).to_owned()
             }),
             Item::Clip(_) => None,
         };
@@ -1317,15 +1318,15 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
     }
     painter.rect_stroke(inner, 6, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
     let label = format!(
-        "{:.1}s{}{}{}",
-        clip.duration(),
-        if clip.forward.is_some() { "  backwards" } else { "" },
+        "{}{}{}{}",
+        widgets::seconds(clip.duration()),
+        if clip.forward.is_some() { format!("  {}", t("backwards")) } else { String::new() },
         match (clip.curve.is_empty(), clip.speed == 1.0) {
-            (false, _) => "  curve".to_owned(),
+            (false, _) => format!("  {}", t("curve")),
             (true, false) => format!("  {}", widgets::times(clip.speed)),
             _ => String::new(),
         },
-        if clip.detached { "  · sound moved" } else if clip.has_audio && clip.volume == 0.0 { "  · muted" } else { "" }
+        if clip.detached { format!("  · {}", t("sound moved")) } else if clip.has_audio && clip.volume == 0.0 { format!("  · {}", t("muted")) } else { String::new() }
     );
     let labels = painter.with_clip_rect(inner.intersect(bounds));
     let lift = if peaks.is_some() && inner.height() >= 40.0 { 16.0 } else { 0.0 };
@@ -1340,7 +1341,7 @@ fn paint_tile(painter: &egui::Painter, ctx: &egui::Context, thumbs: &mut Thumbs,
     if let Some(tex) = thumbs.get(ctx, &clip.path, if clip.kind == ClipKind::Image { 0.0 } else { clip.start }, thumbs::SMALL) {
         widgets::rounded_image(painter, tex, tile, 8);
     }
-    let label = format!("{:.1}s", clip.duration());
+    let label = widgets::seconds(clip.duration());
     let pos = tile.left_bottom() + vec2(4.0, -3.0);
     painter.text(pos + Vec2::splat(1.0), Align2::LEFT_BOTTOM, &label, FontId::proportional(10.0), Color32::BLACK);
     painter.text(pos, Align2::LEFT_BOTTOM, &label, FontId::proportional(10.0), Color32::WHITE);

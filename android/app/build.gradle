@@ -78,7 +78,8 @@ android {
     }
 
     bundle {
-        // One language, so nothing to split.
+        // Every phone gets all languages, as another one than the phone's can
+        // be chosen in the app.
         language.enableSplit = false
     }
 

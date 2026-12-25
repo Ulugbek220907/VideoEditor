@@ -4,6 +4,7 @@
 //! the counted samples also tell exactly how long the recording runs, which
 //! keeps the picture in step with it.
 
+use crate::lang::tf;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -113,7 +114,7 @@ impl Drop for Recorder {
 
 fn open(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
     let device = cpal::default_host().default_input_device().ok_or("No microphone found")?;
-    let config = device.default_input_config().map_err(|e| format!("The microphone can't be used: {e}"))?;
+    let config = device.default_input_config().map_err(|e| tf!("The microphone can't be used: {e}", e = e))?;
     let channels = config.channels() as usize;
     shared.rate.store(config.sample_rate() as u64, Ordering::Relaxed);
     fn build<T: cpal::SizedSample>(device: &cpal::Device, config: cpal::StreamConfig, shared: &Arc<Shared>, channels: usize) -> Result<cpal::Stream, String>
@@ -129,12 +130,12 @@ fn open(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
                     log::warn!("microphone: {e}");
                     use cpal::ErrorKind::{DeviceChanged, RealtimeDenied, Xrun};
                     if !matches!(e.kind(), DeviceChanged | RealtimeDenied | Xrun) {
-                        *broken.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(format!("The microphone stopped: {e}"));
+                        *broken.error.lock().unwrap_or_else(|e| e.into_inner()) = Some(tf!("The microphone stopped: {e}", e = e));
                     }
                 },
                 None,
             )
-            .map_err(|e| format!("The microphone can't be used: {e}"))
+            .map_err(|e| tf!("The microphone can't be used: {e}", e = e))
     }
     let format = config.sample_format();
     let config = config.config();
@@ -145,7 +146,7 @@ fn open(shared: &Arc<Shared>) -> Result<cpal::Stream, String> {
         cpal::SampleFormat::I32 => build::<i32>(&device, config, shared, channels),
         other => Err(format!("The microphone's format {other:?} is not supported")),
     }?;
-    stream.play().map_err(|e| format!("The microphone can't be used: {e}"))?;
+    stream.play().map_err(|e| tf!("The microphone can't be used: {e}", e = e))?;
     Ok(stream)
 }
 

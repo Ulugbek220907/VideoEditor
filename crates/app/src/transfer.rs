@@ -1,6 +1,7 @@
 //! Projects as files: a project with all its media in one file, to keep it
 //! somewhere safe or to go on with it on another device.
 
+use crate::lang::{tf, tn};
 use crate::jobs::{Job, CANCELLED};
 use crate::platform::{self, Dirs, Files};
 use editor_core::bundle::{self, ENDING};
@@ -97,10 +98,10 @@ impl Transfer {
             dirs.data.join("imported").join(stamp)
         } else {
             let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(stamp);
-            (1..).map(|n| dirs.exports.join(if n == 1 { format!("{name} files") } else { format!("{name} files {n}") })).find(|f| !f.exists()).unwrap_or_default()
+            (1..).map(|n| dirs.exports.join(if n == 1 { tf!("{name} files", name = name) } else { tf!("{name} files {n}", name = name, n = n) })).find(|f| !f.exists()).unwrap_or_default()
         };
         Transfer::Opening(Job::start(ctx, "Opening the project", move |tell, stop| {
-            let input = editor_core::media::open_file(&file).map_err(|e| format!("The file cannot be opened: {e}"))?;
+            let input = editor_core::media::open_file(&file).map_err(|e| tf!("The file cannot be opened: {e}", e = e))?;
             let size = input.metadata().map_err(|e| e.to_string())?.len();
             let mut input = std::io::BufReader::with_capacity(1 << 20, input);
             let result = bundle::unpack(&mut input, size, &folder, &mut |p| {
@@ -126,7 +127,7 @@ fn save(ctx: &egui::Context, project_file: PathBuf, place: PathBuf) -> Job<Strin
     Job::start(ctx, "Saving the project", move |tell, stop| {
         let write = || -> Result<String, String> {
             let project = std::fs::read_to_string(&project_file).map_err(|e| e.to_string()).and_then(|s| Project::from_json(&s))?;
-            let out = platform::create_file(&place).map_err(|e| format!("It cannot be saved there: {e}"))?;
+            let out = platform::create_file(&place).map_err(|e| tf!("It cannot be saved there: {e}", e = e))?;
             let mut out = std::io::BufWriter::with_capacity(1 << 20, out);
             let done = bundle::pack(&project, &mut out, &mut |p| {
                 tell(p);
@@ -136,9 +137,8 @@ fn save(ctx: &egui::Context, project_file: PathBuf, place: PathBuf) -> Job<Strin
             log::info!("project saved: {} files, {} missing", done.files, done.missing);
             let name = &project.name;
             Ok(match done.missing {
-                0 => format!("Saved “{name}” with everything in it"),
-                1 => format!("Saved “{name}”, but one of its files was not found and is missing in it"),
-                n => format!("Saved “{name}”, but {n} of its files were not found and are missing in it"),
+                0 => tf!("Saved “{name}” with everything in it", name = name),
+                n => tn!(n, "Saved “{name}”, but {n} of its files was not found and is missing in it|Saved “{name}”, but {n} of its files were not found and are missing in it", name = name),
             })
         };
         let result = write();

@@ -5,6 +5,7 @@ mod browser;
 mod editor;
 mod home;
 mod jobs;
+mod lang;
 mod looks;
 mod platform;
 mod player;
@@ -45,6 +46,9 @@ enum Screen {
 pub struct EditorApp {
     shared: Shared,
     screen: Screen,
+    /// The phone's languages, which can change while the app is open.
+    #[cfg(target_os = "android")]
+    languages: Vec<String>,
 }
 
 impl EditorApp {
@@ -57,6 +61,8 @@ impl EditorApp {
         editor_core::text::set_emoji_source(Box::new(editor::emoji_picture));
         let shared = Shared { backend: editor_media::default_backend(), dirs: platform::Dirs::detect() };
         editor_core::fonts::set_font_folder(shared.dirs.data.join("fonts"));
+        let chosen = prefs::Prefs::load(&shared.dirs.data.join("prefs.json")).language;
+        lang::choose(chosen.as_deref(), platform::languages());
         let mut screen = Screen::Home(home::Home::new(&shared));
         // `EDITOR_OPEN=<project.json>` jumps straight into a project.
         if let (Some(path), Ok(backend)) = (std::env::var_os("EDITOR_OPEN"), &shared.backend) {
@@ -65,7 +71,12 @@ impl EditorApp {
                 Err(e) => log::error!("EDITOR_OPEN: {e}"),
             }
         }
-        EditorApp { shared, screen }
+        EditorApp {
+            shared,
+            screen,
+            #[cfg(target_os = "android")]
+            languages: platform::languages(),
+        }
     }
 }
 
@@ -74,6 +85,12 @@ impl eframe::App for EditorApp {
         let began = std::time::Instant::now();
         // The whole of the last frame, without waiting for the screen.
         let last = frame.info().cpu_usage.unwrap_or(0.0);
+        #[cfg(target_os = "android")]
+        if self.languages != platform::languages() {
+            self.languages = platform::languages();
+            let chosen = prefs::Prefs::load(&self.shared.dirs.data.join("prefs.json")).language;
+            lang::choose(chosen.as_deref(), self.languages.iter().cloned());
+        }
         // Keep clear of the status bar, the navigation bar and the camera.
         let full = ui.max_rect();
         ui.painter().rect_filled(full, 0, widgets::BG);

@@ -1,5 +1,6 @@
 //! Theme and small shared widgets.
 
+use crate::lang::{decimal, t, tf};
 use egui::{pos2, vec2, Color32, CornerRadius, FontFamily, FontId, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, Vec2};
 use editor_core::TextFont;
 use std::ops::RangeInclusive;
@@ -200,7 +201,7 @@ pub fn dropped_files(ctx: &egui::Context, hint: &str) -> Option<Vec<std::path::P
         painter.rect_filled(screen, 0, Color32::from_black_alpha(185));
         painter.rect_stroke(screen.shrink(18.0), 18, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
         Icon::Plus.paint(&painter, screen.center() - Vec2::new(0.0, 34.0), ACCENT);
-        let galley = painter.layout(hint.to_owned(), FontId::proportional(17.0), TEXT, screen.width() - 80.0);
+        let galley = painter.layout(t(hint).to_owned(), FontId::proportional(17.0), TEXT, screen.width() - 80.0);
         painter.galley(screen.center() - Vec2::new(galley.size().x / 2.0, 6.0), galley, TEXT);
         ctx.request_repaint();
     }
@@ -209,6 +210,7 @@ pub fn dropped_files(ctx: &egui::Context, hint: &str) -> Option<Vec<std::path::P
 
 /// A pill that is highlighted when selected.
 pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let text = t(text);
     let (fill, ink) = if selected { (ACCENT, ON_ACCENT) } else { (RAISED, TEXT) };
     let font = if selected { strong(14.0) } else { FontId::proportional(14.0) };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
@@ -222,6 +224,44 @@ pub fn chip(ui: &mut Ui, selected: bool, text: &str) -> Response {
     resp
 }
 
+/// Words on one line that has to fit `width`: smaller letters when it is too
+/// long (other languages need more room than English), and cut short when
+/// even that does not help.
+pub fn fitting(p: &egui::Painter, text: &str, font: FontId, ink: Color32, width: f32) -> std::sync::Arc<egui::Galley> {
+    let galley = p.layout_no_wrap(text.to_owned(), font.clone(), ink);
+    if galley.size().x <= width || width <= 0.0 {
+        return galley;
+    }
+    let size = (font.size * width / galley.size().x * 0.99).max(font.size * 0.76).max(9.0).min(font.size);
+    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), FontId::new(size, font.family), ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(width);
+    p.layout_job(job)
+}
+
+/// The name under a tile, centred on `bottom`, translated, and never wider
+/// than `width`.
+pub fn caption(p: &egui::Painter, bottom: egui::Pos2, text: &str, size: f32, ink: Color32, width: f32) {
+    let galley = fitting(p, t(text), FontId::proportional(size), ink, width);
+    p.galley(bottom - vec2(galley.size().x / 2.0, galley.size().y), galley, ink);
+}
+
+/// The explanation shown while the mouse rests on something, translated.
+pub trait Hint {
+    fn hint(self, text: impl AsRef<str>) -> Self;
+    /// Shown while it cannot be used.
+    fn hint_off(self, text: impl AsRef<str>) -> Self;
+}
+
+impl Hint for Response {
+    fn hint(self, text: impl AsRef<str>) -> Self {
+        self.on_hover_text(t(text.as_ref()))
+    }
+
+    fn hint_off(self, text: impl AsRef<str>) -> Self {
+        self.on_disabled_hover_text(t(text.as_ref()))
+    }
+}
+
 /// How wide equal tiles are that fill a row, each at least `least` wide with
 /// `gap` between them.
 pub fn cell(ui: &Ui, least: f32, gap: f32) -> f32 {
@@ -233,7 +273,7 @@ pub fn cell(ui: &Ui, least: f32, gap: f32) -> f32 {
 /// A sentence that explains what is above it.
 pub fn note(ui: &mut Ui, text: impl Into<String>) {
     ui.add_space(gap::XS);
-    ui.label(RichText::new(text).size(13.0).color(DIM));
+    ui.label(RichText::new(t(&text.into())).size(13.0).color(DIM));
 }
 
 /// A full-width filled button with centred text.
@@ -243,6 +283,7 @@ pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
 
 /// A full-width button; `filled` ones are what the screen is about.
 pub fn wide_icon_button(ui: &mut Ui, icon: Option<Icon>, text: &str, filled: bool) -> Response {
+    let text = t(text);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 52.0), Sense::click());
     let base = if filled && ui.is_enabled() { ACCENT } else { RAISED };
     let fill = if resp.is_pointer_button_down_on() || resp.hovered() { base.gamma_multiply(0.86) } else { base };
@@ -252,7 +293,7 @@ pub fn wide_icon_button(ui: &mut Ui, icon: Option<Icon>, text: &str, filled: boo
         (true, false) => TEXT,
     };
     ui.painter().rect_filled(rect, 14, fill);
-    let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(16.0), ink);
+    let galley = fitting(ui.painter(), text, strong(16.0), ink, rect.width() - 2.0 * gap::L - if icon.is_some() { 28.0 } else { 0.0 });
     let icon_w = if icon.is_some() { 28.0 } else { 0.0 };
     let left = rect.center().x - (galley.size().x + icon_w) / 2.0;
     if let Some(icon) = icon {
@@ -269,6 +310,7 @@ pub fn primary_button(ui: &mut Ui, text: &str) -> Response {
 }
 
 fn filled_button(ui: &mut Ui, text: &str, fill: Color32, ink: Color32) -> Response {
+    let text = t(text);
     let (fill, ink) = if ui.is_enabled() { (fill, ink) } else { (RAISED, DIM) };
     let galley = ui.painter().layout_no_wrap(text.to_owned(), strong(14.5), ink);
     let tall = if touch(ui.ctx()) { 40.0 } else { CLICK };
@@ -310,14 +352,18 @@ pub fn dialog_buttons(ui: &mut Ui, does: &str, danger: bool) -> Option<bool> {
 pub fn menu(button: &Response, entries: &[&str]) -> Option<usize> {
     let frame = egui::Frame::popup(&button.ctx.global_style()).inner_margin(egui::Margin::symmetric(0, gap::S as i8)).corner_radius(14);
     let mut chosen = None;
-    egui::Popup::menu(button).align(egui::RectAlign::BOTTOM_END).frame(frame).width(176.0).show(|ui| {
+    // As wide as its longest entry.
+    let long = |name: &&str| button.ctx.fonts_mut(|f| f.layout_no_wrap(t(name).to_owned(), FontId::proportional(15.0), TEXT).size().x);
+    let width = entries.iter().map(long).fold(176.0 - 2.0 * gap::L, f32::max).ceil() + 2.0 * gap::L;
+    egui::Popup::menu(button).align(egui::RectAlign::BOTTOM_END).frame(frame).width(width).show(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         for (i, name) in entries.iter().enumerate() {
-            let (rect, resp) = ui.allocate_exact_size(vec2(176.0, hit(ui)), Sense::click());
+            let name = t(name);
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, hit(ui)), Sense::click());
             if resp.hovered() || resp.is_pointer_button_down_on() {
                 ui.painter().rect_filled(rect, 0, RAISED);
             }
-            ui.painter().text(rect.left_center() + vec2(gap::L, 0.0), egui::Align2::LEFT_CENTER, *name, FontId::proportional(15.0), TEXT);
+            ui.painter().text(rect.left_center() + vec2(gap::L, 0.0), egui::Align2::LEFT_CENTER, name, FontId::proportional(15.0), TEXT);
             named(&resp, ui, false, name);
             if resp.clicked() {
                 chosen = Some(i);
@@ -333,7 +379,7 @@ pub fn toast(ctx: &egui::Context, anchor: egui::Align2, offset: f32, message: &s
     egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Tooltip).anchor(anchor, [0.0, offset]).interactable(false).show(ctx, |ui| {
         egui::Frame::new().fill(Color32::from_rgb(55, 58, 68)).corner_radius(14).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
             ui.set_max_width(ctx.content_rect().width() - 64.0);
-            ui.label(message);
+            ui.label(t(message));
         });
     });
     ctx.request_repaint_after(std::time::Duration::from_millis(250));
@@ -342,6 +388,7 @@ pub fn toast(ctx: &egui::Context, anchor: egui::Align2, offset: f32, message: &s
 /// Toolbar button: a drawn icon above a caption, as wide as asked (wider when
 /// its caption needs it).
 pub fn tool_button(ui: &mut Ui, icon: Icon, label: &str, active: bool, width: f32) -> Response {
+    let label = t(label);
     let color = if !ui.is_enabled() {
         DIM.gamma_multiply(0.5)
     } else if active {
@@ -367,6 +414,7 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, choices: &[(String, T)], value
     let width = rect.width() / choices.len().max(1) as f32;
     let mut changed = false;
     for (i, (label, choice)) in choices.iter().enumerate() {
+        let label = t(label);
         let r = Rect::from_min_size(rect.min + vec2(i as f32 * width, 0.0), vec2(width, rect.height()));
         let resp = ui.interact(r, ui.scope_id().with(("segment", label, i)), Sense::click());
         let on = *value == *choice;
@@ -376,7 +424,8 @@ pub fn segments<T: PartialEq + Copy>(ui: &mut Ui, choices: &[(String, T)], value
             ui.painter().rect_filled(r.shrink(3.0), 10, RAISED);
         }
         let (font, ink) = if on { (strong(14.0), ON_ACCENT) } else { (FontId::proportional(14.0), TEXT) };
-        ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, label, font, ink);
+        let galley = fitting(ui.painter(), label, font, ink, r.width() - gap::M);
+        ui.painter().galley(r.center() - galley.size() / 2.0, galley, ink);
         named(&resp, ui, on, label);
         if resp.clicked() && !on {
             *value = *choice;
@@ -449,9 +498,10 @@ pub fn tabs(ui: &mut Ui, id: &str, back: Color32, names: &[&str], open: usize) -
     let mut row = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         for (i, name) in names.iter().enumerate() {
+            let name = t(name);
             let on = i == open;
             let font = if on { strong(14.0) } else { FontId::proportional(14.0) };
-            let galley = ui.painter().layout_no_wrap((*name).to_owned(), font, if on { TEXT } else { DIM });
+            let galley = ui.painter().layout_no_wrap(name.to_owned(), font, if on { TEXT } else { DIM });
             let width = (galley.size().x + gap::XL).max(FINGER);
             if i == 0 {
                 // The first name starts where everything else does.
@@ -477,18 +527,25 @@ pub fn tabs(ui: &mut Ui, id: &str, back: Color32, names: &[&str], open: usize) -
 
 /// A setting that is on or off, with a switch at the end of the row.
 pub fn switch(ui: &mut Ui, label: &str, detail: &str, on: &mut bool) -> Response {
-    let height = if detail.is_empty() { hit(ui).max(40.0) } else { 56.0 };
+    let (label, detail) = (t(label), t(detail));
+    let below = (!detail.is_empty()).then(|| {
+        let mut job = egui::text::LayoutJob::simple(detail.to_owned(), FontId::proportional(12.0), DIM, ui.available_width() - 62.0);
+        job.wrap.max_rows = 2;
+        ui.painter().layout_job(job)
+    });
+    let extra = below.as_ref().map_or(0.0, |g| (g.size().y - 16.0).max(0.0));
+    let height = if below.is_none() { hit(ui).max(40.0) } else { 56.0 + extra };
     let (rect, mut resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::click());
     if resp.clicked() {
         *on = !*on;
         resp.mark_changed();
     }
     let p = ui.painter();
-    let text = p.with_clip_rect(Rect::from_min_max(rect.min, pos2(rect.right() - 58.0, rect.bottom())));
-    let y = if detail.is_empty() { rect.center().y } else { rect.center().y - 9.0 };
-    text.text(pos2(rect.left(), y), egui::Align2::LEFT_CENTER, label, FontId::proportional(14.5), TEXT);
-    if !detail.is_empty() {
-        text.text(pos2(rect.left(), y + 19.0), egui::Align2::LEFT_CENTER, detail, FontId::proportional(12.0), DIM);
+    let y = if below.is_none() { rect.center().y } else { rect.center().y - 9.0 - extra / 2.0 };
+    let name = fitting(p, label, FontId::proportional(14.5), TEXT, rect.width() - 62.0);
+    p.galley(pos2(rect.left(), y - name.size().y / 2.0), name, TEXT);
+    if let Some(words) = below {
+        p.galley(pos2(rect.left(), y + 11.0), words, DIM);
     }
     let how = ui.ctx().animate_bool_with_time(resp.id, *on, 0.12);
     let track = Rect::from_center_size(pos2(rect.right() - 24.0, rect.center().y), vec2(46.0, 28.0));
@@ -537,17 +594,28 @@ pub fn degrees(v: f64) -> String {
 }
 
 pub fn seconds(v: f64) -> String {
-    format!("{v:.1} s")
+    tf!("{n} s", n = decimal(v, 1))
 }
 
 pub fn times(v: f64) -> String {
-    let s = format!("{v:.2}");
-    format!("{}x", s.trim_end_matches('0').trim_end_matches('.'))
+    format!("{}x", decimal(v, 2).trim_end_matches('0').trim_end_matches(['.', ',']))
+}
+
+/// What was typed into a slider's box, which shows its values in a way of its
+/// own: "70" means 0.7 where that is shown as "70%".
+fn typed(text: &str, (lo, hi): (f64, f64), show: &dyn Fn(f64) -> String) -> Option<f64> {
+    let number = |s: &str| {
+        let s: String = s.trim().replace('−', "-").replace(',', ".").chars().take_while(|c| c.is_ascii_digit() || "+-.".contains(*c)).collect();
+        s.parse::<f64>().ok()
+    };
+    let (a, b) = (number(&show(lo))?, number(&show(hi))?);
+    let at = (number(text)? - a) / (b - a);
+    at.is_finite().then_some(lo + at * (hi - lo))
 }
 
 impl<'a> Slide<'a> {
     pub fn new(label: &'a str, range: RangeInclusive<f64>, show: &'a dyn Fn(f64) -> String) -> Self {
-        Slide { label, range: (*range.start(), *range.end()), log: false, neutral: None, show }
+        Slide { label: t(label), range: (*range.start(), *range.end()), log: false, neutral: None, show }
     }
 
     /// Even steps in how many times bigger, not in how much bigger.
@@ -581,13 +649,15 @@ impl<'a> Slide<'a> {
     fn mouse<N: egui::emath::Numeric>(self, ui: &mut Ui, value: &mut N) -> Response {
         ui.horizontal(|ui| {
             if !self.label.is_empty() {
-                ui.add_sized([78.0, 20.0], egui::Label::new(RichText::new(self.label).color(DIM)));
+                let (rect, _) = ui.allocate_exact_size(vec2(LABEL_W - 4.0, 20.0), Sense::hover());
+                let galley = fitting(ui.painter(), self.label, FontId::proportional(14.0), DIM, rect.width());
+                ui.painter().galley(rect.center() - galley.size() / 2.0, galley, DIM);
             }
             ui.spacing_mut().slider_width = (ui.available_width() - ui.spacing().item_spacing.x - 76.0).clamp(40.0, 420.0);
             let (lo, hi) = self.range;
             let show = self.show;
             let mut v = value.to_f64();
-            let mut resp = ui.add(egui::Slider::new(&mut v, lo..=hi).logarithmic(self.log).custom_formatter(move |v, _| show(v)));
+            let mut resp = ui.add(egui::Slider::new(&mut v, lo..=hi).logarithmic(self.log).custom_formatter(move |v, _| show(v)).custom_parser(move |s| typed(s, (lo, hi), show)));
             if resp.changed() {
                 *value = N::from_f64(v);
             }
@@ -642,7 +712,9 @@ impl<'a> Slide<'a> {
         let ink = if ui.is_enabled() { TEXT } else { DIM.gamma_multiply(0.6) };
         let p = ui.painter();
         if !self.label.is_empty() {
-            p.text(row.left_center(), egui::Align2::LEFT_CENTER, self.label, FontId::proportional(13.5), if held { TEXT } else { DIM });
+            let ink = if held { TEXT } else { DIM };
+            let galley = fitting(p, self.label, FontId::proportional(13.5), ink, LABEL_W - gap::M);
+            p.galley(pos2(row.left(), row.center().y - galley.size().y / 2.0), galley, ink);
         }
         let x = |at: f32| line.left() + line.width() * at.clamp(0.0, 1.0);
         let (from, to) = (x(self.to_line(self.neutral.unwrap_or(self.range.0))), x(self.to_line(now)));
@@ -665,6 +737,7 @@ impl<'a> Slide<'a> {
 /// way every keyboard works there: suggestions, swiping, any language).
 /// With `focus` it is ready to be typed over at once.
 pub fn text_input(ui: &mut Ui, key: &str, text: &mut String, hint: &str, many_lines: bool, focus: bool) -> Response {
+    let hint = t(hint);
     if crate::platform::OWN_KEYBOARD {
         let shown = if text.trim().is_empty() { hint } else { text.trim_end() };
         let color = if text.trim().is_empty() { DIM } else { TEXT };
@@ -749,6 +822,7 @@ pub fn words(p: &egui::Painter, rect: Rect, text: &str, size: f32, color: Color3
 
 /// A square button with a drawn picture and a caption under it.
 pub fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnce(&egui::Painter, Rect, Color32)) -> Response {
+    let label = t(label);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(66.0, 66.0), Sense::click());
     let hot = resp.hovered() || resp.is_pointer_button_down_on();
     let fill = if selected { ACCENT.gamma_multiply(0.2) } else if hot { RAISED.gamma_multiply(1.3) } else { RAISED };
@@ -759,7 +833,7 @@ pub fn picture_button(ui: &mut Ui, selected: bool, label: &str, draw: impl FnOnc
     let icon = Rect::from_min_size(rect.min + Vec2::new(13.0, 8.0), Vec2::new(40.0, 34.0));
     draw(ui.painter(), icon, if selected { ACCENT } else { TEXT });
     let color = if selected { ACCENT } else { TEXT };
-    ui.painter().text(rect.center_bottom() - Vec2::new(0.0, 6.0), egui::Align2::CENTER_BOTTOM, label, FontId::proportional(11.5), color);
+    caption(ui.painter(), rect.center_bottom() - Vec2::new(0.0, 6.0), label, 11.5, color, rect.width() - 6.0);
     named(&resp, ui, selected, label);
     resp
 }
@@ -1305,4 +1379,21 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, size: f32) -> Response {
     }
     icon.paint(ui.painter(), rect.center(), color);
     resp
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A number typed into a slider's box means what the box shows.
+    #[test]
+    fn typed_numbers_mean_what_is_shown() {
+        assert_eq!(typed("70", (0.0, 1.0), &pct), Some(0.7));
+        assert_eq!(typed(" 70 %", (0.0, 1.0), &pct), Some(0.7));
+        assert_eq!(typed("-50", (-1.0, 1.0), &signed), Some(-0.5));
+        assert_eq!(typed("90°", (-180.0, 180.0), &degrees), Some(90.0));
+        assert!((typed("2.5", (0.1, 60.0), &seconds).unwrap() - 2.5).abs() < 1e-9);
+        assert!((typed("1,5x", (0.1, 10.0), &times).unwrap() - 1.5).abs() < 1e-9);
+        assert_eq!(typed("abc", (0.0, 1.0), &pct), None);
+    }
 }

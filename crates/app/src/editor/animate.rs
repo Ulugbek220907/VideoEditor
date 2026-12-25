@@ -2,6 +2,7 @@
 //! and the pictures of the transitions. Every tile shows what it does.
 
 use super::{Editor, Selection};
+use crate::lang::{decimal, tf};
 use crate::widgets::{self, chip, seconds, Slide, ACCENT, RAISED, TEXT};
 use editor_core::compose::transition_frame;
 use editor_core::motion::Pose;
@@ -31,7 +32,7 @@ fn moving_tile(ui: &mut Ui, on: bool, label: &str, none: bool, pose: Pose) -> eg
         let quad = vec![corner(-1.0, -1.0), corner(shown, -1.0), corner(shown, 1.0), corner(-1.0, 1.0)];
         p.with_clip_rect(stage.intersect(ui.clip_rect())).add(egui::Shape::convex_polygon(quad, ink.gamma_multiply(pose.alpha), Stroke::NONE));
     }
-    p.text(pos2(rect.center().x, rect.bottom() - 7.0), egui::Align2::CENTER_BOTTOM, label, egui::FontId::proportional(11.5), ink);
+    widgets::caption(&p, pos2(rect.center().x, rect.bottom() - 7.0), label, 11.5, ink, rect.width() - 6.0);
     if on {
         p.rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
     }
@@ -194,7 +195,7 @@ impl Editor {
         });
         // Both clips must stay at least twice as long as the overlap.
         if on && overlap + 0.05 < c.transition.duration {
-            widgets::note(ui, format!("Shortened to {overlap:.1} s to fit these clips"));
+            widgets::note(ui, tf!("Shortened to {n} s to fit these clips", n = decimal(overlap as f64, 1)));
         }
         ui.horizontal_wrapped(|ui| {
             if chip(ui, false, "Use between all clips").clicked() {
@@ -229,7 +230,7 @@ fn transition_tile(ui: &mut Ui, picture: Option<&egui::TextureHandle>, on: bool,
         }
         None => {}
     }
-    p.text(pos2(rect.center().x, rect.bottom()), egui::Align2::CENTER_BOTTOM, kind.label(), egui::FontId::proportional(11.5), ink);
+    widgets::caption(&p, pos2(rect.center().x, rect.bottom()), kind.label(), 11.5, ink, rect.width());
     if on || resp.hovered() {
         let stroke = if on { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.5, Color32::from_white_alpha(120)) };
         p.rect_stroke(pic, 12, stroke, StrokeKind::Inside);

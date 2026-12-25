@@ -109,19 +109,35 @@ fn sheets(editor: &mut Editor) -> Vec<Sheet> {
     all
 }
 
-fn draw(ctx: &egui::Context, size: (f32, f32), mut add: impl FnMut(&mut egui::Ui)) {
+/// What was written on the screen.
+fn written(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => {
+            if t.galley.elided { eprintln!("CUT {} {}", crate::lang::now().code, t.galley.job.text.replace('\n', " ")); }
+            out.push(t.galley.job.text.clone())
+        }
+        egui::Shape::Vec(all) => all.iter().for_each(|s| written(s, out)),
+        _ => {}
+    }
+}
+
+fn draw(ctx: &egui::Context, size: (f32, f32), add: impl FnMut(&mut egui::Ui)) -> Vec<String> {
     let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(size.0, size.1))), ..Default::default() };
+    let mut add = add;
     let mut shown = ctx.run_ui(input, |ui| {
         egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, &mut add);
     });
     // Nothing draws here, and egui insists on that being meant.
     shown.textures_delta.clear();
+    let mut texts = Vec::new();
+    shown.shapes.iter().for_each(|s| written(&s.shape, &mut texts));
+    texts
 }
 
-fn frame(ctx: &egui::Context, editor: &mut Editor, shared: &Shared, size: (f32, f32)) {
+fn frame(ctx: &egui::Context, editor: &mut Editor, shared: &Shared, size: (f32, f32)) -> Vec<String> {
     draw(ctx, size, |ui| {
         editor.ui(ui, shared);
-    });
+    })
 }
 
 #[test]
@@ -134,10 +150,15 @@ fn every_panel_fits_its_space() {
     let sizes = [(1024.0, 640.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0), (360.0, 740.0), (412.0, 915.0), (800.0, 1280.0), (780.0, 360.0), (320.0, 300.0)];
     let mut problems = Vec::new();
     let mut checked = 0;
-    for orientation in [Orientation::Portrait, Orientation::Landscape] {
+    let plans = [Orientation::Portrait, Orientation::Landscape].map(|o| (o, "en", &sizes[..]));
+    // Other languages have longer words: the tightest layouts in all of them.
+    let tight = [(1024.0, 640.0), (360.0, 740.0), (780.0, 360.0)];
+    let others = crate::lang::LANGUAGES[1..].iter().map(|l| (Orientation::Portrait, l.code, &tight[..]));
+    for (orientation, language, sizes) in plans.into_iter().chain(others) {
+        crate::lang::choose(Some(language), []);
         let path = shared.dirs.projects.join("layout.json");
         std::fs::write(&path, project(orientation).to_json()).unwrap();
-        for size in sizes {
+        for &size in sizes {
             let ctx = egui::Context::default();
             widgets::apply_theme(&ctx);
             let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
@@ -154,12 +175,13 @@ fn every_panel_fits_its_space() {
                     checked += 1;
                     if editor.overflow > 0.5 {
                         let what = editor.selection_title().0;
-                        problems.push(format!("{}x{} ({orientation:?} video): {what} / {sheet:?} sticks out {:.0} pt", size.0, size.1, editor.overflow));
+                        problems.push(format!("{language} {}x{} ({orientation:?} video): {what} / {sheet:?} {tab} sticks out {:.0} pt", size.0, size.1, editor.overflow));
                     }
                 }
             }
         }
     }
+    crate::lang::choose(None, []);
     let _ = std::fs::remove_dir_all(&tmp);
     assert!(checked > 100, "only {checked} panels were checked");
     assert!(problems.is_empty(), "{} of {checked} panels are wider than their space:\n{}", problems.len(), problems.join("\n"));
@@ -417,4 +439,97 @@ fn a_look_is_pasted() {
     editor.project.give(a, Part::Opacity, &others);
     assert_eq!(look(&editor, c), (0.0, 0.7, 1.0));
     let _ = std::fs::remove_dir_all(tmp);
+}
+
+/// Everything the app writes on the screen can be translated, and is.
+#[test]
+fn every_word_can_be_translated() {
+    use crate::lang::tests::{known, mark, MARK};
+    let (nothing, _, empty) = shared("no-words");
+    let (shared, backend, tmp) = shared("words");
+    let path = shared.dirs.projects.join("words.json");
+    std::fs::write(&path, project(Orientation::Portrait).to_json()).unwrap();
+    mark(true);
+    let mut plain: BTreeMap<String, String> = BTreeMap::new();
+    let mut look = |texts: Vec<String>, place: &str| {
+        for t in texts {
+            if !t.contains(MARK) && t.split(|c: char| !c.is_alphabetic()).any(|w| w.len() > 2) {
+                plain.entry(t).or_insert_with(|| place.to_owned());
+            }
+        }
+    };
+    for size in [(412.0, 860.0), (1280.0, 800.0)] {
+        let ctx = egui::Context::default();
+        widgets::apply_theme(&ctx);
+        // Without any project, and with one.
+        for _ in 0..3 {
+            let mut home = crate::home::Home::new(&nothing);
+            look(draw(&ctx, size, |ui| { home.ui(ui, &nothing); }), "home");
+        }
+        let mut home = crate::home::Home::new(&shared);
+        for _ in 0..3 {
+            look(draw(&ctx, size, |ui| { home.ui(ui, &shared); }), "home");
+        }
+        home.show_about();
+        for _ in 0..3 {
+            look(draw(&ctx, size, |ui| { home.ui(ui, &shared); }), "about");
+        }
+        for pick in [Pick::Media, Pick::Overlay, Pick::Audio] {
+            let mut thumbs = crate::thumbs::Thumbs::new(backend.clone(), ctx.clone());
+            let mut browser = Browser::new(pick, &shared);
+            for _ in 0..3 {
+                look(draw(&ctx, size, |ui| { browser.ui(ui, &shared, &mut thumbs); }), "picker");
+            }
+        }
+        let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+        frame(&ctx, &mut editor, &shared, size);
+        for tab in super::library::Tab::ALL {
+            editor.library_tab = tab;
+            look(frame(&ctx, &mut editor, &shared, size), "library");
+            look(frame(&ctx, &mut editor, &shared, size), "library");
+        }
+        for selection in selections(&editor.project) {
+            editor.select(selection);
+            let mut all = sheets(&mut editor);
+            all.insert(0, Sheet::None);
+            for (sheet, tab) in all.into_iter().flat_map(|s| (0..if s == Sheet::Text { super::text_ui::PARTS } else { 1 }).map(move |t| (s, t))) {
+                (editor.sheet, editor.text_tab) = (sheet, tab);
+                for _ in 0..3 {
+                    look(frame(&ctx, &mut editor, &shared, size), &format!("{sheet:?}"));
+                }
+            }
+        }
+        editor.show_keys = true;
+        draw(&ctx, size, |_| editor.keys_ui(&ctx));
+        look(draw(&ctx, size, |_| editor.keys_ui(&ctx)), "keys");
+        editor.open_export(&shared);
+        for _ in 0..3 {
+            look(frame(&ctx, &mut editor, &shared, size), "export");
+        }
+    }
+    let asked = mark(false);
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::remove_dir_all(&empty);
+    if let Ok(list) = std::env::var("WORDS_LIST") {
+        std::fs::write(list, asked.iter().copied().collect::<Vec<_>>().join("\u{1e}")).unwrap();
+    }
+    // Names of files and people's own words stay as they are.
+    let own = |t: &str| {
+        let p = project(Orientation::Portrait);
+        t.contains(&p.name[..20])
+            || editor_speech::LANGUAGES.iter().any(|l| l.1 == t)
+            || crate::lang::LANGUAGES.iter().any(|l| l.name == t)
+            || crate::home::LICENCES.contains(t)
+            // Sizes, speeds, times, and what is put together from more words.
+            || (t.starts_with(|c: char| c.is_ascii_digit()) && t.chars().filter(|c| c.is_alphabetic()).count() < 5)
+            || t.contains(MARK)
+            // What is on the keys is put in its place by `shortcut`.
+            || (t != "Ctrl + wheel" && ["Ctrl", "Del", "Esc"].iter().any(|k| t.starts_with(k)))
+            || t.starts_with("Background music with")
+            || t.contains("Abc") || t.contains(crate::APP_NAME) || t.contains(&*tmp.to_string_lossy()) || [".mp4", ".jpg", ".png", ".mp3", ".json"].iter().any(|e| t.contains(e)) || p.texts.iter().any(|x| x.text.contains(t.trim_end_matches('…').trim()))
+    };
+    plain.retain(|t, _| !own(t));
+    let missing: Vec<_> = asked.iter().filter(|a| !own(a) && !known(a)).collect();
+    assert!(plain.is_empty(), "{} texts are never translated:\n{plain:#?}", plain.len());
+    assert!(missing.is_empty(), "{} texts have no translations:\n{missing:#?}", missing.len());
 }

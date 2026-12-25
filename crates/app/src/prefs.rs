@@ -62,6 +62,8 @@ impl Default for CaptionPrefs {
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Prefs {
+    /// The language of the app; `None`: the device's.
+    pub language: Option<String>,
     /// Snap moved and trimmed timeline items to nearby edges.
     pub snap: bool,
     pub save_to: SaveTo,
@@ -77,7 +79,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true, captions: CaptionPrefs::default() }
+        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true, captions: CaptionPrefs::default() }
     }
 }
 

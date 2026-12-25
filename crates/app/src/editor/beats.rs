@@ -1,9 +1,10 @@
 //! Marks on the beat of music: found by listening to it, or tapped in by
 //! hand while it plays. Clips snap to them, or are cut to them all at once.
 
+use crate::lang::{t, tf, tn};
 use super::Editor;
 use crate::platform::haptic;
-use crate::widgets::{self, chip, gap, strong, ACCENT, CLICK, FINGER, ON_ACCENT, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, gap, strong, ACCENT, CLICK, FINGER, ON_ACCENT, RAISED, TEXT};
 use editor_core::beats::{every, find, Beat};
 use editor_core::AudioClip;
 use egui::{pos2, vec2, Color32, Rect, Sense, Ui};
@@ -107,7 +108,7 @@ impl Editor {
             (None, _) => "Listening to the music…".to_owned(),
             (Some(b), 0) if b.is_empty() => "No steady beat here. Tap along while it plays to add your own.".to_owned(),
             (_, 0) => "Marks on the music that clips snap to".to_owned(),
-            _ => format!("{} · clips snap to them", pace(a)),
+            _ => tf!("{beats} · clips snap to them", beats = pace(a)),
         };
         widgets::note(ui, text);
         ui.add_space(gap::XS);
@@ -132,7 +133,7 @@ impl Editor {
                 }
                 haptic();
             }
-            pill(ui, vec2(half, height), many && count > 0, false, "Cut clips to beats").on_hover_text("Ends each clip of the main track on the nearest beat").clicked()
+            pill(ui, vec2(half, height), many && count > 0, false, "Cut clips to beats").hint("Ends each clip of the main track on the nearest beat").clicked()
         });
         if cut.inner {
             let beats: Vec<f64> = a.beat_times().collect();
@@ -147,9 +148,8 @@ fn pace(a: &AudioClip) -> String {
     let mut gaps: Vec<f64> = a.beats.windows(2).map(|w| w[1] - w[0]).collect();
     gaps.sort_by(f64::total_cmp);
     match gaps.get(gaps.len() / 2) {
-        Some(gap) if gaps.len() > 3 => format!("{} beats, {:.0} a minute", a.beats.len(), 60.0 / gap * a.speed),
-        _ if a.beats.len() == 1 => "1 beat".to_owned(),
-        _ => format!("{} beats", a.beats.len()),
+        Some(gap) if gaps.len() > 3 => tn!(a.beats.len(), "{n} beat, {speed} a minute|{n} beats, {speed} a minute", speed = format!("{:.0}", 60.0 / gap * a.speed)),
+        _ => tn!(a.beats.len(), "{n} beat|{n} beats"),
     }
 }
 
@@ -161,7 +161,8 @@ fn pill(ui: &mut Ui, size: egui::Vec2, on: bool, filled: bool, label: &str) -> e
         _ => (RAISED.gamma_multiply(0.6), widgets::DIM),
     };
     ui.painter().rect_filled(rect, size.y / 2.0, if resp.is_pointer_button_down_on() { fill.gamma_multiply(0.8) } else { fill });
-    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, label, strong(14.0), ink);
+    let galley = widgets::fitting(ui.painter(), t(label), strong(14.0), ink, rect.width() - gap::M);
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
     resp
 }
 

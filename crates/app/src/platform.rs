@@ -1,6 +1,8 @@
 //! Where things live on each platform, and handing finished videos to the
 //! rest of the system (the phone's gallery, other apps).
 
+#[cfg(not(target_os = "android"))]
+use crate::lang::{t, tf};
 use crate::prefs::SaveTo;
 #[cfg(not(target_os = "android"))]
 use std::path::Path;
@@ -149,7 +151,7 @@ pub enum Files {
 #[cfg(not(target_os = "android"))]
 pub fn pick(files: Files, _many: bool) {
     if files == Files::Projects {
-        let file = rfd::FileDialog::new().set_title("Open a saved project").add_filter("Projects with their files", &[editor_core::bundle::ENDING]).pick_file();
+        let file = rfd::FileDialog::new().set_title(t("Open a saved project")).add_filter(t("Projects with their files"), &[editor_core::bundle::ENDING]).pick_file();
         *PICKED.lock().unwrap() = Some(file.into_iter().collect());
     }
 }
@@ -175,18 +177,30 @@ pub fn with_speech_model<T>(work: impl FnOnce(&[u8]) -> T) -> Result<T, String> 
 pub fn save_file(from: &Path, name: &str, _mime: &str) {
     let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
     let answer = match rfd::FileDialog::new().set_file_name(name).add_filter(ending.to_uppercase(), &[&ending]).save_file() {
-        Some(to) => Some(std::fs::copy(from, &to).map(|_| Some(format!("Saved as {}", to.display()))).map_err(|e| e.to_string())),
+        Some(to) => Some(std::fs::copy(from, &to).map(|_| Some(tf!("Saved as {file}", file = to.display()))).map_err(|e| e.to_string())),
         None => Some(Ok(None)),
     };
     *SAVED.lock().unwrap() = answer;
 }
+
+/// The languages this computer is set to, the first choice first.
+#[cfg(not(target_os = "android"))]
+pub fn languages() -> Vec<String> {
+    // Set by hand, for this program only, on Linux.
+    let told = ["LC_ALL", "LC_MESSAGES", "LANGUAGE"].iter().filter_map(|v| std::env::var(v).ok()).filter(|v| v.len() >= 2);
+    told.chain(sys_locale::get_locales()).collect()
+}
+
+/// Tells the system's side of the app which language was chosen.
+#[cfg(not(target_os = "android"))]
+pub fn tell_language(_: &str) {}
 
 /// Asks where a new file should go. The answer comes from
 /// [`chosen_place`], for [`create_file`].
 #[cfg(not(target_os = "android"))]
 pub fn choose_place(name: &str, _mime: &str) {
     let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
-    let place = rfd::FileDialog::new().set_file_name(name).add_filter("Project with its files", &[&ending]).save_file();
+    let place = rfd::FileDialog::new().set_file_name(name).add_filter(t("Projects with their files"), &[&ending]).save_file();
     *PLACE.lock().unwrap() = Some(place);
 }
 
@@ -304,7 +318,7 @@ pub fn open(target: &str) -> Result<(), String> {
     } else {
         "xdg-open"
     };
-    let mut child = std::process::Command::new(program).arg(target).spawn().map_err(|e| format!("Could not open it: {e}"))?;
+    let mut child = std::process::Command::new(program).arg(target).spawn().map_err(|e| tf!("Could not open it: {e}", e = e))?;
     std::thread::spawn(move || child.wait());
     Ok(())
 }
@@ -319,7 +333,7 @@ pub fn reveal(target: &str) -> Result<(), String> {
         let mut child = std::process::Command::new("explorer")
             .raw_arg(format!("/select,\"{target}\""))
             .spawn()
-            .map_err(|e| format!("Could not open the folder: {e}"))?;
+            .map_err(|e| tf!("Could not open the folder: {e}", e = e))?;
         std::thread::spawn(move || child.wait());
         Ok(())
     }
