@@ -184,11 +184,11 @@ impl Keyed for Clip {
     }
 
     fn key_time(&self, local: f64) -> f64 {
-        self.start + local * self.speed
+        self.source_at(local)
     }
 
     fn local_time(&self, key_time: f64) -> f64 {
-        (key_time - self.start) / self.speed
+        self.local_at(key_time)
     }
 
     fn key_now(&self, local: f64) -> Key {

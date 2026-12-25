@@ -2,6 +2,7 @@
 
 use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
+use crate::pace::{Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
@@ -817,6 +818,24 @@ pub struct Clip {
     /// Moments at which the place, size, turn or opacity were set by hand.
     #[serde(default)]
     pub keys: Keys,
+    /// How the speed changes along the clip. Empty: `speed` all the way.
+    #[serde(default)]
+    pub curve: Vec<SpeedPoint>,
+    /// Faster and slower sound keeps its pitch.
+    #[serde(default)]
+    pub keep_pitch: bool,
+    /// Set when `path` is a part of another video played backwards.
+    #[serde(default)]
+    pub forward: Option<Forward>,
+}
+
+/// The video a reversed clip was made from, and the part it covers.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Forward {
+    pub path: PathBuf,
+    pub src_duration: f64,
+    pub from: f64,
+    pub to: f64,
 }
 
 /// The part of a picture that is kept: its top left corner and its size, as
@@ -881,7 +900,65 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 impl Clip {
     /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
-        (self.end - self.start) / self.speed
+        self.pace().lapse(self.start, self.end)
+    }
+
+    pub fn pace(&self) -> Pace<'_> {
+        Pace { speed: self.speed, curve: &self.curve }
+    }
+
+    /// The name of the file it came from.
+    pub fn name(&self) -> String {
+        crate::media::display_name(self.forward.as_ref().map_or(&self.path, |f| &f.path))
+    }
+
+    /// Source time shown `local` seconds after the clip starts.
+    pub fn source_at(&self, local: f64) -> f64 {
+        self.pace().travel(self.start, local)
+    }
+
+    /// The same, never outside of what the clip shows.
+    pub fn picture_at(&self, local: f64) -> f64 {
+        if self.kind == ClipKind::Image {
+            return 0.0;
+        }
+        self.source_at(local).min(self.end - 0.05).max(self.start)
+    }
+
+    /// Seconds after the clip starts at which source time `t` is shown.
+    pub fn local_at(&self, t: f64) -> f64 {
+        self.pace().lapse(self.start, t)
+    }
+
+    /// Source seconds between two pictures when `fps` are shown a second.
+    /// With a speed curve, small enough for all of its speeds.
+    pub fn frame_step(&self, fps: f64) -> f64 {
+        if self.curve.is_empty() {
+            self.speed / fps
+        } else {
+            1.0 / 60.0
+        }
+    }
+
+    /// Moves everything that is set at moments of the source.
+    fn shift_source(&mut self, by: f64) {
+        self.start += by;
+        self.end += by;
+        self.keys.shift(by);
+        self.curve.iter_mut().for_each(|p| p.t += by);
+        self.sound.envelope.iter_mut().for_each(|p| p.t += by);
+    }
+
+    /// Turns everything that is set at moments of the source around, for a
+    /// source that shows moment `end - t` at `t`.
+    fn mirror(&mut self, end: f64) {
+        (self.start, self.end) = ((end - self.end).max(0.0), end - self.start);
+        self.keys.list.iter_mut().for_each(|k| k.t = end - k.t);
+        self.keys.list.reverse();
+        self.curve.iter_mut().for_each(|p| p.t = end - p.t);
+        self.curve.reverse();
+        self.sound.envelope.iter_mut().for_each(|p| p.t = end - p.t);
+        self.sound.envelope.reverse();
     }
 
     /// Width and height of the part of the picture that is kept, in source
@@ -1028,9 +1105,18 @@ pub struct AudioClip {
     pub volume: f32,
     pub fade_in: f64,
     pub fade_out: f64,
-    /// Playback speed (changes the pitch too, like a tape).
+    /// Playback speed.
     #[serde(default = "one_f64")]
     pub speed: f64,
+    /// How the speed changes along the way. Empty: `speed` all the way.
+    #[serde(default)]
+    pub curve: Vec<SpeedPoint>,
+    /// Without it the pitch follows the speed, like on a tape.
+    #[serde(default)]
+    pub keep_pitch: bool,
+    /// The beat of the music, in source seconds.
+    #[serde(default)]
+    pub beats: Vec<f64>,
     #[serde(default)]
     pub sound: SoundFx,
     /// The sound row it sits on (0 is the top one). Sounds on one row never
@@ -1042,12 +1128,22 @@ pub struct AudioClip {
 impl AudioClip {
     /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
-        (self.src_out - self.src_in) / self.speed.max(0.01)
+        self.pace().lapse(self.src_in, self.src_out)
+    }
+
+    pub fn pace(&self) -> Pace<'_> {
+        Pace { speed: self.speed, curve: &self.curve }
+    }
+
+    /// Timeline times of the beats that are heard.
+    pub fn beat_times(&self) -> impl Iterator<Item = f64> + '_ {
+        let inside = |b: &&f64| **b >= self.src_in && **b <= self.src_out;
+        self.beats.iter().filter(inside).map(|b| self.start + self.pace().lapse(self.src_in, *b))
     }
 
     /// Source time playing at timeline time `t`.
     pub fn source_time(&self, t: f64) -> f64 {
-        self.src_in + (t - self.start) * self.speed
+        self.pace().travel(self.src_in, t - self.start)
     }
 }
 
@@ -1299,6 +1395,9 @@ impl Project {
             anim: Anims::default(),
             crop: None,
             keys: Keys::default(),
+            curve: Vec::new(),
+            keep_pitch: true,
+            forward: None,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.library_add(clip.path.clone());
@@ -1344,7 +1443,7 @@ impl Project {
         if t - span.start < MIN_CLIP || span.end - t < MIN_CLIP {
             return None;
         }
-        let cut = clip.start + (t - span.start) * clip.speed;
+        let cut = clip.source_at(t - span.start);
         let mut second = clip.clone();
         second.start = cut;
         second.transition = Transition::default();
@@ -1364,7 +1463,7 @@ impl Project {
             return None;
         }
         let clip = &mut self.clips[index];
-        let cut = clip.start + (t - span.start) * clip.speed;
+        let cut = clip.source_at(t - span.start);
         if left {
             clip.start = cut;
         } else {
@@ -1407,6 +1506,8 @@ impl Project {
                 motion: Motion::None,
                 anim: Anims::default(),
                 keys: Keys::default(),
+                curve: Vec::new(),
+                forward: None,
                 ..source
             },
         );
@@ -1427,6 +1528,12 @@ impl Project {
         c.detached = false;
         c.crop = None;
         c.sound.envelope.clear();
+        c.forward = None;
+        if !c.curve.is_empty() {
+            // As fast as before on the whole.
+            c.speed = ((c.end - c.start) / length.max(0.01)).clamp(MIN_SPEED, MAX_SPEED);
+            c.curve.clear();
+        }
         c.keys.shift(-c.start);
         c.start = 0.0;
         c.end = (length * c.speed).min(c.max_end()).max(MIN_CLIP * c.speed);
@@ -1437,14 +1544,39 @@ impl Project {
     /// Sets a clip's in / out points (source seconds), clamped to the media.
     pub fn trim_clip(&mut self, id: u64, start: f64, end: f64) {
         if let Some(c) = self.any_clip_mut(id) {
-            let min_len = MIN_CLIP * c.speed;
-            let max_end = c.max_end().max(min_len);
-            let start = start.clamp(0.0, max_end - min_len);
+            let pace = c.pace();
+            let max_end = c.max_end().max(pace.travel(0.0, MIN_CLIP));
+            let start = start.min(pace.travel(max_end, -MIN_CLIP)).max(0.0);
             // Not `clamp`: rounding can put these two the wrong way round.
-            let end = end.min(max_end).max(start + min_len);
+            let end = end.min(max_end).max(pace.travel(start, MIN_CLIP));
             c.start = start;
             c.end = end;
         }
+    }
+
+    /// Ends every clip of the main track on the nearest of `beats` (timeline
+    /// seconds, in order) that its video is long enough for. Returns how many
+    /// cuts moved.
+    pub fn cut_to_beats(&mut self, beats: &[f64]) -> usize {
+        /// The least that is seen of a clip, and how far a cut may move.
+        const SEEN: f64 = 0.3;
+        const FAR: f64 = 4.0;
+        let mut moved = 0;
+        for i in 0..self.clips.len() {
+            let spans = self.layout();
+            let (span, c) = (spans[i], &self.clips[i]);
+            // A transition has its middle on the beat.
+            let after = spans.get(i + 1).map_or(0.0, |s| s.overlap / 2.0);
+            let cut = span.end - after;
+            let first = span.start + span.overlap / 2.0 + SEEN;
+            let last = (span.start + c.local_at(c.max_end()) - after).min(cut + FAR);
+            let near = beats.iter().copied().filter(|b| *b >= first.max(cut - FAR) && *b <= last + 1e-6).min_by(|a, b| (a - cut).abs().total_cmp(&(b - cut).abs()));
+            let Some(beat) = near.filter(|b| (b - cut).abs() > 1e-3) else { continue };
+            let (id, start, end) = (c.id, c.start, c.source_at(beat + after - span.start));
+            self.trim_clip(id, start, end);
+            moved += 1;
+        }
+        moved
     }
 
     /// Lets a text or shape start at `start`, still ending when it did. Its
@@ -1621,7 +1753,7 @@ impl Project {
         if t - o.start < MIN_CLIP || o.end() - t < MIN_CLIP {
             return None;
         }
-        let cut = o.clip.start + (t - o.start) * o.clip.speed;
+        let cut = o.clip.source_at(t - o.start);
         let mut second = o.clone();
         second.start = t;
         second.clip.start = cut;
@@ -1789,12 +1921,45 @@ impl Project {
     pub fn set_speed(&mut self, id: u64, speed: f64) {
         if let Some(c) = self.any_clip_mut(id) {
             if c.kind == ClipKind::Video {
-                c.speed = speed.clamp(0.25, 4.0);
+                c.curve.clear();
+                c.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
                 if c.duration() < MIN_CLIP {
                     c.speed = (c.end - c.start) / MIN_CLIP;
                 }
             }
         }
+    }
+
+    /// Lets the speed of a video follow a curve; without points it plays at
+    /// its own speed again.
+    pub fn set_curve(&mut self, id: u64, mut points: Vec<SpeedPoint>) {
+        if let Some(c) = self.any_clip_mut(id).filter(|c| c.kind == ClipKind::Video) {
+            crate::pace::tidy(&mut points);
+            c.curve = points;
+        }
+    }
+
+    /// Shows a clip backwards, or forwards again. `file` holds the source
+    /// from `from` to `to` played backwards; it is not needed to go back.
+    /// The timeline and everything set on the clip stay as they are, turned
+    /// around with it.
+    pub fn turn_around(&mut self, id: u64, file: Option<(PathBuf, f64, f64)>) -> bool {
+        let Some(c) = self.any_clip_mut(id) else { return false };
+        if let Some(f) = c.forward.take() {
+            c.mirror(f.to - f.from);
+            // Moments of the part it was made from are now moments of the
+            // whole video.
+            c.shift_source(f.from);
+            (c.path, c.src_duration) = (f.path, f.src_duration);
+            return true;
+        }
+        let Some((path, from, to)) = file else { return false };
+        c.shift_source(-from);
+        c.mirror(to - from);
+        c.forward = Some(Forward { path: std::mem::replace(&mut c.path, path), src_duration: c.src_duration, from, to });
+        c.src_duration = to - from;
+        c.end = c.end.min(c.src_duration);
+        true
     }
 
     pub fn add_text(&mut self, text: impl Into<String>, start: f64) -> u64 {
@@ -1828,6 +1993,9 @@ impl Project {
             fade_in: 0.0,
             fade_out: 0.0,
             speed: 1.0,
+            curve: Vec::new(),
+            keep_pitch: true,
+            beats: Vec::new(),
             sound: SoundFx::default(),
             lane,
         });
@@ -1857,6 +2025,9 @@ impl Project {
             fade_in: 0.0,
             fade_out: 0.0,
             speed: c.speed,
+            curve: c.curve.clone(),
+            keep_pitch: c.keep_pitch,
+            beats: Vec::new(),
             sound: c.sound.clone(),
             lane: 0,
         };
@@ -1983,7 +2154,7 @@ impl Project {
         if local < MIN_CLIP || a.duration() - local < MIN_CLIP {
             return None;
         }
-        let cut = a.src_in + local * a.speed;
+        let cut = a.source_time(t);
         let mut second = a.clone();
         second.start = t;
         second.src_in = cut;
@@ -2000,7 +2171,8 @@ impl Project {
     /// Sets a sound's playback speed, keeping it at least [`MIN_CLIP`] long.
     pub fn set_audio_speed(&mut self, id: u64, speed: f64) {
         if let Some(a) = self.audio_mut(id) {
-            a.speed = speed.clamp(0.25, 4.0);
+            a.curve.clear();
+            a.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
             if a.duration() < MIN_CLIP {
                 a.speed = (a.src_out - a.src_in) / MIN_CLIP;
             }
@@ -2029,6 +2201,44 @@ mod tests {
         assert_eq!(Settings::new(Resolution::K1, Orientation::Feed).size(), (1080, 1350));
         assert_eq!(Orientation::nearest(1080, 2400), Orientation::Portrait);
         assert_eq!(Orientation::nearest(4032, 3024), Orientation::Classic);
+    }
+
+    #[test]
+    fn cuts_land_on_the_beat() {
+        let video = MediaInfo { duration: 5.0, width: 160, height: 90, has_video: true, has_audio: true };
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        for (name, length) in [("a", 1.9), ("b", 2.3), ("c", 5.0)] {
+            let id = p.add_clip(name.into(), ClipKind::Video, &video, None);
+            p.trim_clip(id, 0.0, length);
+        }
+        let b = p.clips[1].id;
+        p.set_curve(b, crate::pace::Curve::Hero.points(0.0, 2.3));
+        p.clips[2].transition = Transition { kind: TransitionKind::CrossFade, duration: 0.4 };
+        let beats: Vec<f64> = (0..40).map(|i| 0.25 + i as f64 * 0.5).collect();
+        assert_eq!(p.cut_to_beats(&beats), 3);
+        let spans = p.layout();
+        let cuts = [spans[1].start, spans[1].end - spans[2].overlap / 2.0, spans[2].end];
+        for cut in cuts {
+            let near = beats.iter().map(|b| (b - cut).abs()).fold(f64::MAX, f64::min);
+            assert!(near < 1e-6, "{cuts:?}");
+        }
+        assert!(p.clips.iter().all(|c| c.end <= 5.0 + 1e-9));
+        assert_eq!(p.cut_to_beats(&beats), 0, "a second time changes nothing");
+        assert_eq!(p.cut_to_beats(&[]), 0);
+    }
+
+    #[test]
+    fn beats_belong_to_the_music() {
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let id = p.add_audio("a".into(), 10.0, 2.0);
+        let a = p.audio_mut(id).unwrap();
+        a.beats = vec![1.0, 2.0, 3.0, 4.0];
+        (a.src_in, a.src_out) = (1.5, 3.5);
+        p.set_audio_speed(id, 2.0);
+        assert_eq!(p.audio[0].beat_times().collect::<Vec<_>>(), vec![2.25, 2.75]);
+        // The parts of a cut sound keep them in place.
+        p.split_audio(id, 2.5).unwrap();
+        assert_eq!(p.audio.iter().flat_map(|a| a.beat_times()).collect::<Vec<_>>(), vec![2.25, 2.75]);
     }
 
     /// The left edge can be dragged all the way to the right, whatever the

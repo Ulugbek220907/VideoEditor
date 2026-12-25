@@ -774,6 +774,8 @@ pub enum Icon {
     /// A snowflake: hold one picture.
     Freeze,
     Key,
+    Reverse,
+    Beats,
     /// Two arrows in a circle: put another file in its place.
     Replace,
     /// A square leaving a trail: animations.
@@ -1051,6 +1053,16 @@ impl Icon {
                     line((x, y + r), (x - r, y));
                 }
                 line((-2.6, 1.7), (2.6, -1.7));
+            }
+            Icon::Reverse => {
+                for x in [-1.0, 8.5] {
+                    p.add(egui::Shape::closed_line(vec![v(x - 8.0, 0.0), v(x, -6.0), v(x, 6.0)], s));
+                }
+            }
+            Icon::Beats => {
+                for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
+                    line((x, -h), (x, h));
+                }
             }
             Icon::Freeze => {
                 for turn in 0..3 {

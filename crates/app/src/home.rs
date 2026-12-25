@@ -646,7 +646,7 @@ fn resolution_tile(ui: &mut Ui, width: f32, label: &str, pixels: &str, selected:
     resp
 }
 
-/// Deletes stills and recordings made in the editor that no project uses any
+/// Deletes stills, recordings and reversed videos made in the editor that no project uses any
 /// more. Files younger than `age` stay: they may be on the clipboard.
 fn tidy_files(data: &std::path::Path, projects: &std::path::Path, age: std::time::Duration) {
     let Ok(entries) = std::fs::read_dir(projects) else { return };
@@ -658,7 +658,7 @@ fn tidy_files(data: &std::path::Path, projects: &std::path::Path, age: std::time
             Err(_) => return,
         }
     }
-    for folder in ["stills", "recordings"] {
+    for folder in ["stills", "recordings", "reversed"] {
         for e in std::fs::read_dir(data.join(folder)).into_iter().flatten().flatten() {
             let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|a| a >= age));
             if old && !used.contains(&*e.file_name().to_string_lossy()) {
@@ -685,18 +685,18 @@ mod tests {
     #[test]
     fn only_unused_files_are_tidied_away() {
         let data = std::env::temp_dir().join(format!("tidy-{}", std::process::id()));
-        for d in ["projects", "recordings", "stills"] {
+        for d in ["projects", "recordings", "stills", "reversed"] {
             std::fs::create_dir_all(data.join(d)).unwrap();
         }
         std::fs::write(data.join("projects/1.json"), r#"{"path":"/x/recordings/Voice 11.wav"}"#).unwrap();
-        let (kept, gone, still) = (data.join("recordings/Voice 11.wav"), data.join("recordings/Voice 1.wav"), data.join("stills/5.png"));
-        for f in [&kept, &gone, &still] {
+        let (kept, gone, still, turned) = (data.join("recordings/Voice 11.wav"), data.join("recordings/Voice 1.wav"), data.join("stills/5.png"), data.join("reversed/7.mp4"));
+        for f in [&kept, &gone, &still, &turned] {
             std::fs::write(f, "x").unwrap();
         }
         tidy_files(&data, &data.join("projects"), std::time::Duration::from_secs(3600));
         assert!(kept.exists() && gone.exists() && still.exists(), "young files stay");
         tidy_files(&data, &data.join("projects"), std::time::Duration::ZERO);
-        assert!(kept.exists() && !gone.exists() && !still.exists());
+        assert!(kept.exists() && !gone.exists() && !still.exists() && !turned.exists());
         std::fs::remove_dir_all(data).unwrap();
     }
 }

@@ -5,6 +5,9 @@
 //! * [`look`] - filters and colour adjustments
 //! * [`motion`] - in / out animations and slow camera moves
 //! * [`keys`] - keyframes: places set by hand at moments in time
+//! * [`pace`] - speeds and speed curves
+//! * [`reverse`] - plays part of a video backwards, as a file of its own
+//! * [`beats`] - finds the beat of music
 //! * [`sdf`] - the shapes of shape layers and masks
 //! * [`text`] - lettering of text layers
 //! * [`audio`] - mixes the project's sound
@@ -13,6 +16,7 @@
 //! * [`media`] - the decoder / encoder interface a platform implements
 
 pub mod audio;
+pub mod beats;
 pub mod compose;
 pub mod export;
 pub mod frames;
@@ -22,10 +26,14 @@ pub mod look;
 pub mod media;
 pub mod model;
 pub mod motion;
+pub mod pace;
+pub mod reverse;
 pub mod sdf;
+mod stretch;
 pub mod text;
 
 pub use keys::{Glide, Key, Keyed, Keys};
 pub use media::{Frame, MediaBackend};
 pub use model::*;
 pub use motion::{Anim, Anims, Motion};
+pub use pace::{Curve, Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};

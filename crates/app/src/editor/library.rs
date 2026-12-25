@@ -385,12 +385,12 @@ impl Editor {
                     Some(i) => p.layout()[i].start,
                     None => p.overlay(id).map_or(0.0, |o| o.start),
                 };
-                Some((c.path.clone(), if c.kind == editor_core::ClipKind::Image { 0.0 } else { (c.start + (t - start) * c.speed).clamp(c.start, (c.end - 0.05).max(c.start)) }))
+                Some((c.path.clone(), c.picture_at(t - start)))
             }
             None => p.clip_at(t).map(|i| {
                 let c = &p.clips[i];
                 let start = p.layout()[i].start;
-                (c.path.clone(), if c.kind == editor_core::ClipKind::Image { 0.0 } else { (c.start + (t - start) * c.speed).clamp(c.start, (c.end - 0.05).max(c.start)) })
+                (c.path.clone(), c.picture_at(t - start))
             }),
         };
         let current = match self.selection {

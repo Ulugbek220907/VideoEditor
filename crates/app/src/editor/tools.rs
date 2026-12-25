@@ -34,6 +34,7 @@ pub(crate) enum Act {
     TrimLeft,
     TrimRight,
     Freeze,
+    Reverse,
     Replace,
 }
 
@@ -123,6 +124,8 @@ impl Editor {
                 if main {
                     t.push(act(Icon::Freeze, "Freeze", Act::Freeze, video, "Hold the picture under the playhead for 2 seconds"));
                 }
+                let back = c.is_some_and(|c| c.forward.is_some());
+                t.push(act(Icon::Reverse, "Reverse", Act::Reverse, video, if back { "Play it forwards again" } else { "Play it backwards" }));
                 t.push(act(Icon::Replace, "Replace", Act::Replace, true, "Put another video or photo in its place"));
                 t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, sound && !detached));
                 t.push(act(Icon::Extract, "Extract audio", Act::ExtractAudio, sound && !detached, "Move the clip's sound to the audio track"));
@@ -165,6 +168,7 @@ impl Editor {
             Selection::Audio(_) => {
                 t.push(sheet(Icon::Volume, "Volume", Sheet::Volume, true));
                 t.push(sheet(Icon::Fade, "Fade", Sheet::Fade, true));
+                t.push(sheet(Icon::Beats, "Beats", Sheet::Beats, true));
                 t.push(sheet(Icon::Speed, "Speed", Sheet::Speed, true));
                 t.push(sheet(Icon::Equaliser, "Sound FX", Sheet::Sound, true));
                 self.common_tools(&mut t);
@@ -203,6 +207,7 @@ impl Editor {
             Act::TrimLeft => self.trim_at_playhead(ctx, true),
             Act::TrimRight => self.trim_at_playhead(ctx, false),
             Act::Freeze => self.freeze(ctx),
+            Act::Reverse => self.reverse_selection(ctx, shared),
             Act::Replace => {
                 if let Selection::Clip(id) | Selection::Overlay(id) = self.selection {
                     self.replacing = Some(id);
@@ -363,12 +368,12 @@ impl Editor {
         match self.selection {
             Selection::None => ("Project".into(), format!("{} · {}", p.name, crate::widgets::fmt_time(p.duration()))),
             Selection::Clip(id) => {
-                let detail = p.clip(id).map(|c| format!("{} · {:.1} s", name(&c.path), c.duration())).unwrap_or_default();
+                let detail = p.clip(id).map(|c| format!("{} · {:.1} s", c.name(), c.duration())).unwrap_or_default();
                 ("Clip · main track".into(), detail)
             }
             Selection::Overlay(id) => {
                 let layer = p.overlay(id).map_or(1, |o| o.layer + 1);
-                let detail = p.overlay(id).map(|o| format!("{} · {:.1} s", name(&o.clip.path), o.clip.duration())).unwrap_or_default();
+                let detail = p.overlay(id).map(|o| format!("{} · {:.1} s", o.clip.name(), o.clip.duration())).unwrap_or_default();
                 (format!("Clip · layer {layer}"), detail)
             }
             Selection::Text(id) => ("Text".into(), p.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default()),

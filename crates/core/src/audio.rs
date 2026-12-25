@@ -1,59 +1,21 @@
 //! Audio mixer: clip audio and music clips to one stereo stream.
 
 use crate::fx::Chain;
-use crate::media::{AudioReader, MediaBackend, CHANNELS, SAMPLE_RATE};
+use crate::media::{MediaBackend, CHANNELS, SAMPLE_RATE};
 use crate::model::{ClipKind, Project, SoundFx};
-use std::path::PathBuf;
+use crate::pace::{Pace, SpeedPoint};
+use crate::stretch::Player;
+use std::path::{Path, PathBuf};
 
 const SR: f64 = SAMPLE_RATE as f64;
-
-/// Streams source audio at a playback speed using linear interpolation
-/// (speed changes shift pitch, like a tape).
-struct Resampler {
-    reader: Box<dyn AudioReader>,
-    speed: f64,
-    /// Interleaved source frames starting at frame index `first`.
-    buf: Vec<f32>,
-    first: u64,
-    pos: f64,
-    eof: bool,
-}
-
-impl Resampler {
-    fn next(&mut self) -> [f32; 2] {
-        let i = self.pos.floor() as u64;
-        let frac = (self.pos - i as f64) as f32;
-        while !self.eof && self.first + (self.buf.len() / CHANNELS) as u64 <= i + 1 {
-            let drop = ((i.saturating_sub(self.first)) as usize * CHANNELS).min(self.buf.len());
-            self.buf.drain(..drop);
-            self.first += (drop / CHANNELS) as u64;
-            let old = self.buf.len();
-            self.buf.resize(old + 8192, 0.0);
-            let n = self.reader.read(&mut self.buf[old..]);
-            self.buf.truncate(old + n - n % CHANNELS);
-            self.eof = n == 0;
-        }
-        let get = |frame: u64, ch: usize| -> f32 {
-            frame
-                .checked_sub(self.first)
-                .and_then(|k| self.buf.get(k as usize * CHANNELS + ch))
-                .copied()
-                .unwrap_or(0.0)
-        };
-        let out = [
-            get(i, 0) + (get(i + 1, 0) - get(i, 0)) * frac,
-            get(i, 1) + (get(i + 1, 1) - get(i, 1)) * frac,
-        ];
-        self.pos += self.speed;
-        out
-    }
-}
 
 struct Voice {
     path: PathBuf,
     /// Source time that plays at timeline frame `begin`.
     src_start: f64,
     speed: f64,
+    curve: Vec<SpeedPoint>,
+    keep_pitch: bool,
     /// Timeline range in audio frames.
     begin: u64,
     end: u64,
@@ -63,28 +25,36 @@ struct Voice {
     /// Volume curve (in source seconds) and effects.
     sound: SoundFx,
     chain: Option<Chain>,
-    reader: Option<Resampler>,
+    /// The open source, and the source time it was opened at.
+    reader: Option<(Player, f64)>,
     failed: bool,
 }
 
 impl Voice {
-    #[allow(clippy::too_many_arguments)]
-    fn new(path: PathBuf, src_start: f64, speed: f64, begin: u64, end: u64, gain: f32, fades: (u64, u64), sound: &SoundFx) -> Self {
+    fn new(path: &Path, src_start: f64, pace: Pace, keep_pitch: bool, range: (u64, u64), gain: f32, sound: &SoundFx) -> Self {
         let chain = Chain::new(sound);
+        // At its own speed there is nothing to keep, and a tape is exact.
+        let own_speed = pace.curve.is_empty() && (pace.speed - 1.0).abs() < 1e-6;
         Voice {
-            path,
+            path: path.to_owned(),
             src_start,
-            speed,
-            begin,
-            end,
+            speed: pace.speed,
+            curve: pace.curve.to_vec(),
+            keep_pitch: keep_pitch && !own_speed,
+            begin: range.0,
+            end: range.1,
             gain,
-            fade_in: fades.0,
-            fade_out: fades.1,
+            fade_in: 0,
+            fade_out: 0,
             sound: sound.clone(),
             chain: (!chain.is_empty()).then_some(chain),
             reader: None,
             failed: false,
         }
+    }
+
+    fn fades(self, fade_in: u64, fade_out: u64) -> Self {
+        Voice { fade_in, fade_out, ..self }
     }
 }
 
@@ -109,22 +79,23 @@ impl Mixer {
                 continue;
             }
             let fades = (frames(spans[i].overlap), frames(spans.get(i + 1).map_or(0.0, |s| s.overlap)));
-            voices.push(Voice::new(clip.path.clone(), clip.start, clip.speed, frames(spans[i].start), frames(spans[i].end), clip.volume, fades, &clip.sound));
+            let range = (frames(spans[i].start), frames(spans[i].end));
+            voices.push(Voice::new(&clip.path, clip.start, clip.pace(), clip.keep_pitch, range, clip.volume, &clip.sound).fades(fades.0, fades.1));
         }
         for o in &project.overlays {
             let c = &o.clip;
             if c.kind != ClipKind::Video || !c.has_audio || c.volume <= 0.0 {
                 continue;
             }
-            let (begin, end) = (frames(o.start), frames(o.start + c.duration()).min(total));
-            voices.push(Voice::new(c.path.clone(), c.start, c.speed, begin, end, c.volume, (0, 0), &c.sound));
+            let range = (frames(o.start), frames(o.start + c.duration()).min(total));
+            voices.push(Voice::new(&c.path, c.start, c.pace(), c.keep_pitch, range, c.volume, &c.sound));
         }
         for a in &project.audio {
             if a.volume <= 0.0 || a.duration() <= 0.0 {
                 continue;
             }
-            let (begin, end) = (frames(a.start), frames(a.start + a.duration()).min(total));
-            voices.push(Voice::new(a.path.clone(), a.src_in, a.speed, begin, end, a.volume, (frames(a.fade_in), frames(a.fade_out)), &a.sound));
+            let range = (frames(a.start), frames(a.start + a.duration()).min(total));
+            voices.push(Voice::new(&a.path, a.src_in, a.pace(), a.keep_pitch, range, a.volume, &a.sound).fades(frames(a.fade_in), frames(a.fade_out)));
         }
         voices.retain(|v| v.begin < v.end);
         Mixer { voices, pos: frames(start), total, error: None }
@@ -152,12 +123,9 @@ impl Mixer {
             }
             let (a, b) = (from.max(v.begin), to.min(v.end));
             if v.reader.is_none() {
-                let offset = (a - v.begin) as f64 / SR * v.speed;
-                match backend.open_audio(&v.path, v.src_start + offset) {
-                    Ok(reader) => {
-                        v.reader =
-                            Some(Resampler { reader, speed: v.speed, buf: Vec::new(), first: 0, pos: 0.0, eof: false })
-                    }
+                let from = Pace { speed: v.speed, curve: &v.curve }.travel(v.src_start, (a - v.begin) as f64 / SR);
+                match backend.open_audio(&v.path, from) {
+                    Ok(reader) => v.reader = Some((Player::new(reader, v.keep_pitch), from)),
                     Err(e) => {
                         self.error.get_or_insert(e);
                         v.failed = true;
@@ -165,7 +133,12 @@ impl Mixer {
                     }
                 }
             }
-            let reader = v.reader.as_mut().unwrap();
+            let pace = Pace { speed: v.speed, curve: &v.curve };
+            let (reader, opened) = v.reader.as_mut().unwrap();
+            let opened = *opened;
+            // Which frame of the source, from where it was opened, belongs
+            // to a frame since then.
+            let place = |f: u64| (pace.travel(opened, f as f64 / SR) - opened) * SR;
             let len = v.end - v.begin;
             let curve = !v.sound.envelope.is_empty();
             for f in a..b {
@@ -178,9 +151,9 @@ impl Mixer {
                     g *= (len - rel) as f32 / v.fade_out as f32;
                 }
                 if curve {
-                    g *= v.sound.gain_at(v.src_start + rel as f64 / SR * v.speed);
+                    g *= v.sound.gain_at(pace.travel(v.src_start, rel as f64 / SR));
                 }
-                let raw = reader.next();
+                let raw = reader.next(&place);
                 let mut s = [raw[0] * g, raw[1] * g];
                 if let Some(chain) = v.chain.as_mut() {
                     s = chain.run(s);
@@ -199,9 +172,8 @@ impl Mixer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::media::{EncodeParams, Frame, Result, VideoEncoder, VideoReader};
+    use crate::media::{AudioReader, EncodeParams, Frame, Result, VideoEncoder, VideoReader};
     use crate::model::{MediaInfo, Orientation, Resolution, Settings, VolumePoint};
-    use std::path::Path;
 
     /// Sound files of constant level 0.5; their name is their length.
     struct Flat;

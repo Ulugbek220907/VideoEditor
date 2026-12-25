@@ -287,3 +287,60 @@ fn sound_only_exports_and_extracted_audio() {
     }
     std::fs::remove_dir_all(&m.dir).unwrap();
 }
+
+/// A part played backwards shows the same pictures the other way round, with
+/// its sound, and turning the clip again brings the first video back.
+#[test]
+fn reversing_a_part() {
+    use editor_core::reverse::{reverse, Part};
+    let m = media("reverse");
+    let b = FfmpegBackend::new().unwrap();
+    let out = m.dir.join("back.mp4");
+    let part = Part { path: &m.landscape, from: 0.6, to: 2.6, fps: 25, max_side: 400, audio: true };
+    let seen = std::cell::RefCell::new(Vec::new());
+    let length = reverse(&part, &b, &out, &m.dir, &|p| seen.borrow_mut().push(p), &AtomicBool::new(false)).unwrap();
+    assert!((length - 2.0).abs() < 1e-6);
+    assert!(seen.borrow().is_sorted() && *seen.borrow().last().unwrap() == 1.0);
+    let info = b.probe(&out).unwrap();
+    assert_eq!((info.width, info.height, info.has_audio), (400, 224, true));
+    assert!((info.duration - 2.0).abs() < 0.1, "{}", info.duration);
+
+    let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Landscape));
+    let own = b.probe(&m.landscape).unwrap();
+    let id = p.add_clip(m.landscape.clone(), ClipKind::Video, &own, None);
+    p.trim_clip(id, 0.8, 2.4);
+    p.set_curve(id, Curve::Hero.points(0.8, 2.4));
+    let before = p.clone();
+    assert!(p.turn_around(id, Some((out.clone(), 0.6, 2.6))));
+    assert!((p.duration() - before.duration()).abs() < 1e-9);
+    let far = |a: &Frame, b: &Frame| a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.data.len() as f64;
+    let shot = |path: &Path, t: f64| b.open_video(path, t, 0.04, 400, 400).unwrap().next_frame().unwrap();
+    for i in 1..10 {
+        let local = p.duration() * i as f64 / 10.0;
+        let (old, new) = (before.clips[0].source_at(before.duration() - local), p.clips[0].source_at(local));
+        assert!((old + new - 2.6).abs() < 1e-9);
+        // The middle of a picture's time, not the edge between two.
+        let new = ((new * 25.0).floor() + 0.5) / 25.0;
+        let old = 2.6 - new;
+        let (a, c) = (shot(&m.landscape, old), shot(&out, new));
+        let other = shot(&m.landscape, if old > 1.6 { old - 0.7 } else { old + 0.7 });
+        assert!(far(&a, &c) * 2.0 < far(&a, &other), "at {local}: {} {}", far(&a, &c), far(&a, &other));
+    }
+    assert!(p.turn_around(id, None));
+    assert_eq!(p.clips[0].path, before.clips[0].path);
+    assert!((p.clips[0].start - 0.8).abs() < 1e-9 && (p.clips[0].end - 2.4).abs() < 1e-9 && p.clips[0].forward.is_none());
+    assert!(p.clips[0].curve.iter().zip(&before.clips[0].curve).all(|(a, b)| (a.t - b.t).abs() < 1e-9 && a.speed == b.speed));
+
+    // Giving up leaves nothing behind.
+    let cancelled = m.dir.join("cancelled.mp4");
+    assert_eq!(reverse(&part, &b, &cancelled, &m.dir, &|_| {}, &AtomicBool::new(true)), Err(CANCELLED.to_string()));
+    assert!(!cancelled.exists());
+
+    // A clip with a speed curve is as long in the finished video.
+    let film = m.dir.join("curve.mp4");
+    let backend: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let settings = VideoSettings { width: 320, height: 180, fps: 30, quality: Quality::Low, audio: true };
+    export_video(&p, &backend, &film, &m.dir, &settings, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!((b.probe(&film).unwrap().duration - p.duration()).abs() < 0.1);
+    std::fs::remove_dir_all(&m.dir).unwrap();
+}

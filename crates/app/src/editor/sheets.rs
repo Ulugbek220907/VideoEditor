@@ -32,6 +32,7 @@ pub(crate) enum Sheet {
     AddShape,
     Animate,
     Keys,
+    Beats,
     Crop,
     Stickers,
     /// Speaking over the video.
@@ -60,6 +61,7 @@ impl Sheet {
             Sheet::AddShape => "Add a shape",
             Sheet::Animate => "Animate",
             Sheet::Keys => "Keyframes",
+            Sheet::Beats => "Beats",
             Sheet::Crop => "Crop",
             Sheet::Stickers => "Stickers",
             Sheet::Record => "Voice-over",
@@ -396,11 +398,6 @@ fn mask_icon(p: &egui::Painter, rect: egui::Rect, shape: Option<MaskShape>, colo
     }
 }
 
-/// Source time of `clip` at timeline time `t`, given where it starts.
-fn source_at(clip: &Clip, start: f64, t: f64) -> f64 {
-    (clip.start + (t - start) * clip.speed).clamp(clip.start, (clip.end - 0.05).max(clip.start))
-}
-
 impl Editor {
     /// Timeline start of the selected clip (main track or layer).
     pub(super) fn clip_start(&self, id: u64) -> f64 {
@@ -451,27 +448,9 @@ impl Editor {
             }
             (Sheet::Filter, Selection::Clip(id) | Selection::Overlay(id)) => self.filter_ui(ui, id),
             (Sheet::Filter, Selection::Filter(id)) => self.filter_item_ui(ui, id),
-            (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => {
-                let Some(c) = self.project.any_clip(id) else { return };
-                let (mut speed, source) = (c.speed, c.end - c.start);
-                if speed_ui(ui, &mut speed, source) {
-                    // The playhead stays on the same picture.
-                    let (start, before) = (self.clip_start(id), c.speed);
-                    self.project.set_speed(id, speed);
-                    let after = self.project.any_clip(id).map_or(before, |c| c.speed);
-                    if self.time > start && self.time < start + source / before {
-                        self.time = self.clip_start(id) + (self.time - start) * before / after;
-                    }
-                }
-            }
-            (Sheet::Speed, Selection::Audio(id)) => {
-                let Some(a) = self.project.audio.iter().find(|a| a.id == id) else { return };
-                let (mut speed, source) = (a.speed, a.src_out - a.src_in);
-                if speed_ui(ui, &mut speed, source) {
-                    self.project.set_audio_speed(id, speed);
-                }
-                widgets::note(ui, "Faster sounds higher, slower sounds deeper");
-            }
+            (Sheet::Speed, Selection::Clip(id) | Selection::Overlay(id)) => self.clip_speed_ui(ui, id),
+            (Sheet::Speed, Selection::Audio(id)) => self.sound_speed_ui(ui, id),
+            (Sheet::Beats, Selection::Audio(id)) => self.beats_ui(ui, id),
             (Sheet::Volume, Selection::Clip(id) | Selection::Overlay(id)) => self.clip_volume_ui(ui, id),
             (Sheet::Volume, Selection::Audio(id)) => self.audio_volume_ui(ui, id),
             (Sheet::Sound, Selection::Clip(id) | Selection::Overlay(id)) => {
@@ -692,7 +671,7 @@ impl Editor {
             widgets::note(ui, "This clip's sound was moved to the audio track: select it there to change it.");
             return;
         }
-        let (path, range, playhead) = (c.path.clone(), (c.start, c.end), source_at(c, start, t));
+        let (path, range, playhead) = (c.path.clone(), (c.start, c.end), c.picture_at(t - start));
         let peaks = self.waveforms.get(&path);
         let mut extract = false;
         let mut all = None;
@@ -750,7 +729,7 @@ impl Editor {
         let start = self.clip_start(id);
         let t = self.time;
         let Some(c) = self.project.any_clip(id) else { return };
-        let source = (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, start, t) });
+        let source = (c.path.clone(), c.picture_at(t - start));
         let (current, strength, adjust) = (c.filter, c.filter_strength, c.adjust);
         let choice = self.filter_grid(ui, Some(source), current, strength, adjust);
         let Some(c) = self.project.any_clip_mut(id) else { return };
@@ -774,7 +753,7 @@ impl Editor {
         let p = &self.project;
         let source = p.clip_at(t).map(|i| {
             let c = &p.clips[i];
-            (c.path.clone(), if c.kind == ClipKind::Image { 0.0 } else { source_at(c, p.layout()[i].start, t) })
+            (c.path.clone(), c.picture_at(t - p.layout()[i].start))
         });
         let Some(f) = self.project.filter_item(id) else { return };
         let (current, strength, adjust) = (f.filter, f.strength, f.adjust);
@@ -1083,26 +1062,6 @@ fn fit_icon(p: &egui::Painter, rect: Rect, fit: Fit, ink: Color32) {
     }
     p.rect_filled(picture, if fit == Fit::Fill { 3 } else { 0 }, ink.gamma_multiply(0.85));
     p.rect_stroke(frame, 3, Stroke::new(1.6, ink), StrokeKind::Middle);
-}
-
-/// Speed chips and slider for `source` seconds of material; true when
-/// changed.
-fn speed_ui(ui: &mut Ui, speed: &mut f64, source: f64) -> bool {
-    let before = *speed;
-    chip_rows(ui, !widgets::touch(ui.ctx()), "speeds", |ui| {
-        for s in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] {
-            if chip(ui, (*speed - s).abs() < 1e-6, &widgets::times(s)).clicked() {
-                *speed = s;
-            }
-        }
-    });
-    if Slide::new("Speed", 0.25..=4.0, &widgets::times).log().neutral(1.0).ui(ui, speed).changed() {
-        // Speeds people can read.
-        *speed = (*speed * 20.0).round() / 20.0;
-    }
-    let after = source / speed.max(0.01);
-    widgets::note(ui, if (after - source).abs() < 0.05 { format!("Lasts {source:.1} s") } else { format!("{source:.1} s becomes {after:.1} s") });
-    *speed != before
 }
 
 /// The volume curve editor with its buttons.

@@ -34,6 +34,15 @@ impl Frame {
 /// requested in [`MediaBackend::open_video`]; `None` at end of stream.
 pub trait VideoReader: Send {
     fn next_frame(&mut self) -> Option<Frame>;
+
+    /// Passes over the next `n` frames, as cheaply as the decoder can.
+    fn skip(&mut self, n: usize) {
+        for _ in 0..n {
+            if self.next_frame().is_none() {
+                break;
+            }
+        }
+    }
 }
 
 /// Sequential audio decoder producing interleaved stereo `f32` at
@@ -95,6 +104,14 @@ pub trait MediaBackend: Send + Sync {
             .next_frame()
             .ok_or_else(|| format!("{}: no picture", display_name(path)))
     }
+}
+
+/// Times of pictures are rounded in files, so one that starts this little (in
+/// seconds) after the wanted time counts as shown already. Without it, a
+/// video at the project's own frame rate would now and then show a picture
+/// twice and leave out the next.
+pub fn picture_slack(step: f64) -> f64 {
+    (step.abs() * 0.25).min(0.004)
 }
 
 /// Opens files that are not reached by a path of the file system, like what

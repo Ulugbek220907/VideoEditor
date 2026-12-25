@@ -530,11 +530,11 @@ impl Editor {
                     // The clip's left edge follows the pointer, leaving a gap
                     // before it that closes when the button is let go.
                     if let Some(c) = self.project.clip(id) {
-                        let (end, speed) = (c.end, c.speed);
+                        let (c, end) = (c.clone(), c.end);
                         let points = self.snap_points(&v.spans, item);
                         let edge_t = self.snapped(start0 + at - origin_t, &points);
-                        self.project.trim_clip(id, value0 + (edge_t - start0) * speed, end);
-                        let shift = (self.project.clip(id).map_or(value0, |c| c.start) - value0) / speed;
+                        self.project.trim_clip(id, c.pace().travel(value0, edge_t - start0), end);
+                        let shift = c.pace().lapse(value0, self.project.clip(id).map_or(value0, |c| c.start));
                         self.desk.drag = DeskDrag::Trim { item, edge, grab, origin_t, value0, start0, shift };
                     }
                 } else {
@@ -1134,12 +1134,13 @@ impl Editor {
             Item::Audio(id) => {
                 if let Some(a) = self.project.audio.iter().find(|a| a.id == id) {
                     let label = file_name(&a.path);
-                    let (path, from, to, sound, volume) = (a.path.clone(), a.src_in, a.src_out, a.sound.clone(), a.volume);
                     paint_box(p, r, bounds, AUDIO_COLOR, None, "");
-                    if let Some(peaks) = self.waveforms.get(&path) {
+                    if let Some(peaks) = self.waveforms.get(&a.path) {
                         let wave = p.with_clip_rect(r.shrink(2.0).intersect(bounds));
-                        crate::waveform::paint(&wave, r.shrink2(vec2(1.0, 4.0)), bounds, &peaks, from, to, Color32::from_white_alpha(90), &|t| volume * sound.gain_at(t));
+                        let source = |x: f32| a.source_time(a.start + (x / zoom) as f64);
+                        crate::waveform::paint_along(&wave, r.shrink2(vec2(1.0, 4.0)), bounds, &peaks, &source, Color32::from_white_alpha(90), &|t| a.volume * a.sound.gain_at(t));
                     }
+                    crate::editor::paint_beats(&p.with_clip_rect(r.intersect(bounds)), a, r, |t| r.left() + (t - a.start) as f32 * zoom);
                     paint_box_label(p, r, bounds, Some(Icon::Music), &label);
                 }
             }

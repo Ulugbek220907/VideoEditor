@@ -51,7 +51,7 @@ impl Compositor {
         };
         let src_time = |i: usize| {
             let c = &project.clips[i];
-            (c.start + (t_video - spans[i].start) * c.speed).clamp(c.start, c.end)
+            c.source_at(t_video - spans[i].start).clamp(c.start, c.end)
         };
         // Film grain moves 24 times a second.
         let seed = (t * 24.0).max(0.0) as u32;
@@ -77,7 +77,7 @@ impl Compositor {
         for overlay in project.overlay_order().into_iter().map(|i| &project.overlays[i]) {
             let clip = &overlay.clip;
             if t >= overlay.start && t < overlay.start + clip.duration() {
-                let src_time = (clip.start + (t - overlay.start) * clip.speed).clamp(clip.start, clip.end);
+                let src_time = clip.source_at(t - overlay.start).clamp(clip.start, clip.end);
                 if let Some(frame) = provider.frame(clip, src_time) {
                     draw_overlay(&frame, &posed(clip, t - overlay.start), out, seed);
                 }

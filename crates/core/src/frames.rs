@@ -155,7 +155,7 @@ impl ClipFrames {
             });
             return;
         }
-        let step = clip.speed / self.fps;
+        let step = clip.frame_step(self.fps);
         let now = Instant::now();
         let covered = self.readers.get(&clip.id).is_some_and(|e| e.serves(&clip.path, step, src_time, now))
             || self.ready.get(&clip.id).is_some_and(|(_, e)| e.serves(&clip.path, step, src_time, now));
@@ -292,7 +292,7 @@ impl FrameProvider for ClipFrames {
             return self.image(&clip.path);
         }
         self.used.push(clip.id);
-        let step = clip.speed / self.fps;
+        let step = clip.frame_step(self.fps);
         let now = Instant::now();
         if !self.readers.get(&clip.id).is_some_and(|e| e.serves(&clip.path, step, src_time, now)) {
             let entry = match self.take_ready(clip, step, src_time, now) {
@@ -303,6 +303,13 @@ impl FrameProvider for ClipFrames {
         }
         let e = self.readers.get_mut(&clip.id)?;
         let k = e.index(src_time);
+        // Nothing sees the pictures in between.
+        if e.next < k {
+            if let Some(r) = e.reader.as_mut() {
+                r.skip((k - e.next) as usize);
+            }
+            e.next = k;
+        }
         while e.next <= k {
             match e.reader.as_mut().and_then(|r| r.next_frame()) {
                 Some(f) => {

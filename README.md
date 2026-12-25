@@ -22,7 +22,7 @@ inspector for wide ones).
   numbered tick in the order it will be added, and a place in a tray at the
   bottom where it can be removed again; "Add (n)" adds them all.
 - **Clips**: add videos and photos, trim (drag the clip edges), split at the
-  playhead, copy and paste, duplicate, delete, change speed (0.25x to 4x)
+  playhead, copy and paste, duplicate, delete, change speed (0.1x to 10x)
 - **Layers**: any clip can sit in the main track or on a layer above it, and
   there can be any number of layers (picture in picture, logos, stickers,
   split screens). Each layer covers the ones below it; a clip dropped where
@@ -107,6 +107,13 @@ inspector for wide ones).
   one side of a line (split screens) or a band, with soft edges and invert.
   Drag the mask on the preview to place it
 - **Crop** by hand or to a shape, and **freeze** the picture under the playhead
+- **Speed**: 0.1x to 10x, or a **speed curve** (Montage, Hero, Bullet, Jump,
+  Flash in / out, or your own points on a graph). The sound keeps its pitch
+  unless you switch that off
+- **Reverse**: plays a clip backwards, with its sound
+- **Beats**: finds the beat of the music and marks it on the timeline; clips
+  snap to the marks, and one button moves every cut onto the beat. Beats can
+  also be tapped in by hand while the music plays
 - **Keyframes** for clips, layers, texts, stickers and shapes: tap the diamond
   next to Play, move the playhead, then drag, resize, turn or fade. It moves
   by itself in between: smoothly, evenly or in jumps
@@ -118,7 +125,7 @@ inspector for wide ones).
   spacing, timing; drag it on the preview
 - **Voice-over**: record your voice while the video plays, lined up with the
   picture. The video's sound can be heard meanwhile (use earphones)
-- **Audio**: clip volume / mute, split, speed (0.25x to 4x). Sounds keep the
+- **Audio**: clip volume / mute, split, speed (0.1x to 10x). Sounds keep the
   rows you put them on: drag one in time or onto another sound row (on a
   computer), or below the last row for a new one; a sound dropped where its
   row is taken gets a new row just below. The preview plays the sound, in

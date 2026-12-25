@@ -4,7 +4,7 @@
 
 use crate::yuv::{rgba_to_nv12, yuv_to_rgba, Matrix, YuvLayout};
 use editor_core::media::{
-    image_info, is_image, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader, CHANNELS,
+    image_info, is_image, picture_slack, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader, CHANNELS,
     SAMPLE_RATE,
 };
 use editor_core::MediaInfo;
@@ -321,7 +321,7 @@ fn layout_from(format: &Format, fallback: YuvLayout) -> YuvLayout {
 
 impl VideoReader for AndroidVideo {
     fn next_frame(&mut self) -> Option<Frame> {
-        let wanted = (self.start_us + self.index as f64 * self.step_us) as i64;
+        let wanted = (self.start_us + self.index as f64 * self.step_us + picture_slack(self.step_us / 1e6) * 1e6) as i64;
         if self.ahead.as_ref().is_some_and(|(pts, _)| *pts <= wanted) {
             if let Some((_, old)) = std::mem::replace(&mut self.held, self.ahead.take()) {
                 self.spare = old;
@@ -352,6 +352,11 @@ impl VideoReader for AndroidVideo {
         }
         self.index += 1;
         Some(yuv_to_rgba(data, &self.layout, self.rotation, self.out_w, self.out_h))
+    }
+
+    /// They are still decoded, but not turned into pictures.
+    fn skip(&mut self, n: usize) {
+        self.index += n as u64;
     }
 }
 

@@ -13,13 +13,16 @@
 
 mod animate;
 mod export_ui;
+mod beats;
 mod graphs;
+mod jobs;
 mod keys;
 mod library;
 mod menu;
 mod phone;
 mod preview;
 mod sheets;
+mod speed;
 mod stickers;
 mod text_ui;
 mod tools;
@@ -27,6 +30,7 @@ pub(crate) mod voice;
 #[cfg(test)]
 mod layout_tests;
 
+pub(crate) use beats::paint_beats;
 pub(crate) use export_ui::ExportState;
 pub(crate) use library::LibraryDrag;
 pub(crate) use library::LibraryDrop;
@@ -198,6 +202,13 @@ pub struct Editor {
     picture_bottom: f32,
     /// The voice being recorded.
     voice: Option<voice::Voice>,
+    /// Slow work the editor waits for.
+    job: Option<jobs::Job>,
+    beats: beats::Beats,
+    /// Which page for speed is open, and for which clip.
+    speed_page: Option<(u64, bool)>,
+    /// Clips that were made to play forwards again, and their files.
+    reversed: Vec<(editor_core::Forward, PathBuf)>,
     /// The screen is kept on.
     awake: bool,
     /// Only the picture, as big as the screen (phones).
@@ -280,6 +291,10 @@ impl Editor {
             stop_at: None,
             picture_bottom: 0.0,
             voice: None,
+            job: None,
+            beats: Default::default(),
+            speed_page: None,
+            reversed: Vec::new(),
             awake: false,
             fullscreen: false,
             sideways: false,
@@ -373,7 +388,7 @@ impl Editor {
     /// preview requests.
     fn tick(&mut self, ctx: &egui::Context) {
         self.voice_tick(ctx);
-        let busy = self.playing || self.voice.is_some() || matches!(self.export, ExportState::Running { .. });
+        let busy = self.playing || self.voice.is_some() || self.job.is_some() || matches!(self.export, ExportState::Running { .. });
         if busy != self.awake {
             self.awake = busy;
             platform::keep_awake(busy);
@@ -462,7 +477,9 @@ impl Editor {
         if let Some(tip) = self.tip.take() {
             self.toast = Some((tip, ctx.input(|i| i.time) + 5.0));
         }
-        if back && matches!(self.export, ExportState::Form(_) | ExportState::Finished(_)) {
+        if back && self.job.is_some() {
+            self.stop_job();
+        } else if back && matches!(self.export, ExportState::Form(_) | ExportState::Finished(_)) {
             self.export = ExportState::Idle;
         } else if back && matches!(self.export, ExportState::Idle) {
             if self.browser.take().is_some() {
@@ -757,7 +774,7 @@ impl Editor {
         let t = self.time;
         let Some(i) = self.project.clip_at(t) else { return };
         let c = &self.project.clips[i];
-        let at = (c.start + (t - self.project.layout()[i].start) * c.speed).clamp(c.start, (c.end - 0.04).max(c.start));
+        let at = c.picture_at(t - self.project.layout()[i].start);
         let folder = self.prefs_path.with_file_name("stills");
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let file = folder.join(format!("{stamp}.png"));
@@ -1063,6 +1080,7 @@ impl Editor {
         }
         self.keys_ui(&ctx);
         self.rename_ui(&ctx);
+        self.job_ui(&ctx);
         self.toast_ui(&ctx);
         back || std::mem::take(&mut self.want_back)
     }

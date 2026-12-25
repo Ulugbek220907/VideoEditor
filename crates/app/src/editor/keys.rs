@@ -91,7 +91,7 @@ impl Editor {
                 continue;
             }
             let mut key = k.key_now(h.local);
-            let reach = k.key_time(REACH) - k.key_time(0.0);
+            let reach = k.key_time(h.local + REACH) - k.key_time(h.local);
             if let Some(i) = k.keys().near(key.t, reach) {
                 // Only what was changed: the rest was seen a moment away
                 // from the keyframe, where it may be a little different.
@@ -132,7 +132,7 @@ impl Editor {
     /// The keyframe at the playhead.
     fn key_here(&self, item: Item, local: f64) -> Option<usize> {
         let k = self.keyed(item)?;
-        k.keys().near(k.key_time(local), k.key_time(REACH) - k.key_time(0.0))
+        k.keys().near(k.key_time(local), k.key_time(local + REACH) - k.key_time(local))
     }
 
     /// What the keyframe button does; `None` when nothing is selected that

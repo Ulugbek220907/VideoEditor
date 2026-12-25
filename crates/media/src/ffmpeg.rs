@@ -5,7 +5,7 @@
 
 use editor_core::media::{
     image_info, is_image, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader,
-    CHANNELS, SAMPLE_RATE,
+    picture_slack, CHANNELS, SAMPLE_RATE,
 };
 use editor_core::MediaInfo;
 use std::collections::HashMap;
@@ -85,12 +85,19 @@ impl MediaBackend for FfmpegBackend {
         let scale = (max_w as f64 / info.width as f64).min(max_h as f64 / info.height as f64).min(1.0);
         let width = ((info.width as f64 * scale).round() as u32).max(2);
         let height = ((info.height as f64 * scale).round() as u32).max(2);
+        // Seeking starts at the first picture *after* the wanted time. So it
+        // starts a little early, and `fps` picks the one on screen then.
+        let early = start.clamp(0.0, 0.5);
         // Holding the final picture a little longer makes sure the `fps`
         // filter still emits a frame when less than one step of video is left.
-        let filter =
-            format!("tpad=stop_mode=clone:stop_duration={:.6},fps={:.6},scale={width}:{height}", step * 2.0, 1.0 / step);
+        let filter = format!(
+            "tpad=stop_mode=clone:stop_duration={:.6},setpts=PTS-{:.6}/TB,fps={:.6}:round=up:start_time=0,scale={width}:{height}",
+            step * 2.0,
+            early + picture_slack(step),
+            1.0 / step,
+        );
         let mut child = command(&self.ffmpeg)
-            .args(["-v", "error", "-ss", &format!("{:.6}", start.max(0.0)), "-i"])
+            .args(["-v", "error", "-ss", &format!("{:.6}", start.max(0.0) - early), "-i"])
             .arg(path)
             .args(["-an", "-sn", "-dn", "-vf", &filter, "-f", "rawvideo", "-pix_fmt", "rgba", "pipe:1"])
             .stdout(Stdio::piped())
@@ -240,6 +247,11 @@ impl VideoReader for PipeVideo {
         let mut data = vec![0u8; self.width as usize * self.height as usize * 4];
         self.stdout.read_exact(&mut data).ok()?;
         Some(Frame { width: self.width, height: self.height, data })
+    }
+
+    fn skip(&mut self, n: usize) {
+        let bytes = self.width as u64 * self.height as u64 * 4 * n as u64;
+        let _ = std::io::copy(&mut self.stdout.by_ref().take(bytes), &mut std::io::sink());
     }
 }
 

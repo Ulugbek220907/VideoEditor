@@ -788,6 +788,10 @@ impl Editor {
                 }
             }
         }
+        // The beat of the music.
+        for a in self.project.audio.iter().filter(|a| moving != Item::Audio(a.id)) {
+            points.extend(a.beat_times());
+        }
         points
     }
 
@@ -813,10 +817,10 @@ impl Editor {
                 // The in point follows the finger; the playhead moves so the
                 // rest of the timeline stays still under it.
                 let Some(c) = self.project.clip(id) else { return };
-                let (end, speed) = (c.end, c.speed);
-                self.project.trim_clip(id, value0 + ((pos.x - x0) / self.zoom) as f64 * speed, end);
-                let start = self.project.clip(id).map_or(value0, |c| c.start);
-                self.time = (time0 - (start - value0) / speed).max(0.0);
+                let (start, end) = (c.pace().travel(value0, ((pos.x - x0) / self.zoom) as f64), c.end);
+                self.project.trim_clip(id, start, end);
+                let cut = self.project.clip(id).map_or(0.0, |c| c.pace().lapse(value0, c.start));
+                self.time = (time0 - cut).max(0.0);
             }
             _ => self.trim_to(&g.spans, item, edge, finger - grab),
         }
@@ -851,8 +855,8 @@ impl Editor {
                 let span_start = g[i].start;
                 let end = self.snapped(wanted, &points);
                 let c = &self.project.clips[i];
-                let (start, speed) = (c.start, c.speed);
-                self.project.trim_clip(id, start, start + (end - span_start).max(MIN_CLIP) * speed);
+                let (start, end) = (c.start, c.source_at((end - span_start).max(MIN_CLIP)));
+                self.project.trim_clip(id, start, end);
             }
             (Item::Text(id), edge) => {
                 let t = self.snapped(wanted, &points);
@@ -889,30 +893,30 @@ impl Editor {
                 let t = self.snapped(wanted, &points).clamp(lo, hi.max(lo));
                 let Some(o) = self.project.overlays.iter().find(|o| o.clip.id == id) else { return };
                 let (o_start, c) = (o.start, &o.clip);
-                let (in_point, out_point, speed, before) = (c.start, c.end, c.speed, c.duration());
+                let (in_point, out_point, before) = (c.start, c.end, c.duration());
                 if edge == Edge::Start {
-                    let dt = t.max(0.0) - o_start;
-                    self.project.trim_clip(id, in_point + dt * speed, out_point);
+                    let start = c.source_at(t.max(0.0) - o_start);
+                    self.project.trim_clip(id, start, out_point);
                     let change = before - self.project.any_clip(id).map_or(before, |c| c.duration());
                     if let Some(o) = self.project.overlay_mut(id) {
                         o.start = (o.start + change).max(0.0);
                     }
                 } else {
-                    self.project.trim_clip(id, in_point, in_point + (t - o_start).max(MIN_CLIP) * speed);
+                    let end = c.source_at((t - o_start).max(MIN_CLIP));
+                    self.project.trim_clip(id, in_point, end);
                 }
             }
             (Item::Audio(id), edge) => {
                 let t = self.snapped(wanted, &points);
                 if let Some(a) = self.project.audio_mut(id) {
-                    let speed = a.speed.max(0.01);
                     if edge == Edge::Start {
-                        // Timeline seconds `d` move the in point by `d * speed`.
-                        let d = within(t - a.start, (-a.src_in / speed).max(-a.start), a.duration() - MIN_CLIP);
-                        a.src_in += d * speed;
+                        // Not before the sound's own start.
+                        let d = within(t - a.start, a.pace().lapse(a.src_in, 0.0).max(-a.start), a.duration() - MIN_CLIP);
+                        a.src_in = a.pace().travel(a.src_in, d).max(0.0);
                         a.start += d;
                     } else {
-                        let min = a.src_in + MIN_CLIP * speed;
-                        a.src_out = (a.src_in + (t - a.start) * speed).clamp(min, a.src_duration.max(min));
+                        let min = a.pace().travel(a.src_in, MIN_CLIP);
+                        a.src_out = a.source_time(t).clamp(min, a.src_duration.max(min));
                     }
                 }
             }
@@ -1165,16 +1169,15 @@ impl Editor {
                     inner.image(tex.id(), pic, crop_uv(tex.size(), pic.size()), Color32::WHITE);
                     text_x = pic.right() + 5.0;
                 }
-                file_name(&o.clip.path)
+                o.clip.name()
             }),
             Item::Audio(id) => self.project.audio.iter().find(|a| a.id == id).map(|a| {
                 // Its waveform behind the name.
                 if let Some(peaks) = self.waveforms.get(&a.path) {
-                    let (from, to) = (a.src_in, a.src_out);
-                    let sound = a.sound.clone();
-                    let volume = a.volume;
-                    crate::waveform::paint(&inner, r.shrink2(vec2(1.0, 3.0)), bounds, &peaks, from, to, Color32::from_white_alpha(70), &|t| volume * sound.gain_at(t));
+                    let source = |x: f32| a.source_time(a.start + (x / self.zoom) as f64);
+                    crate::waveform::paint_along(&inner, r.shrink2(vec2(1.0, 3.0)), bounds, &peaks, &source, Color32::from_white_alpha(70), &|t| a.volume * a.sound.gain_at(t));
                 }
+                crate::editor::paint_beats(&painter.with_clip_rect(r.intersect(bounds)), a, r, |t| r.left() + (t - a.start) as f32 * self.zoom);
                 file_name(&a.path)
             }),
             Item::Shape(id) => self.project.shape(id).map(|s| {
@@ -1268,7 +1271,6 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
         let tile_w = (inner.height() * aspect).max(16.0);
         let first = ((visible.left() - inner.left()) / tile_w).floor().max(0.0) as i64;
         let last = ((visible.right() - inner.left()) / tile_w).ceil() as i64;
-        let spacing = quantum((tile_w / zoom) as f64 * clip.speed);
         for k in first..last {
             let tile = Rect::from_min_size(pos2(inner.left() + k as f32 * tile_w, inner.top()), vec2(tile_w, inner.height()));
             let t = if clip.kind == ClipKind::Image {
@@ -1276,7 +1278,8 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
             } else {
                 // Pictures sit on a grid of source times, so cutting or
                 // zooming finds them already made.
-                let mid = clip.start + ((k as f32 + 0.5) * tile_w / zoom) as f64 * clip.speed;
+                let mid = clip.source_at(((k as f32 + 0.5) * tile_w / zoom) as f64);
+                let spacing = quantum((tile_w / zoom) as f64 * clip.pace().at(mid));
                 ((mid / spacing).floor() * spacing).clamp(0.0, (clip.src_duration - 0.1).max(0.0))
             };
             if let Some(tex) = thumbs.get(ctx, &clip.path, t, thumbs::SMALL) {
@@ -1288,14 +1291,19 @@ pub(crate) fn paint_clip(painter: &egui::Painter, ctx: &egui::Context, thumbs: &
     if let Some(peaks) = peaks.filter(|_| inner.height() >= 40.0) {
         let strip = Rect::from_min_max(pos2(inner.left(), inner.bottom() - 16.0), inner.right_bottom());
         painter.with_clip_rect(strip.intersect(bounds)).rect_filled(strip, 0, Color32::from_black_alpha(120));
-        let (sound, volume) = (&clip.sound, clip.volume);
-        crate::waveform::paint(&painter.with_clip_rect(strip.intersect(bounds)), strip.shrink2(vec2(0.0, 1.0)), bounds, peaks, clip.start, clip.end, AUDIO_COLOR, &|t| volume * sound.gain_at(t));
+        let source = |x: f32| clip.source_at((x / zoom) as f64);
+        crate::waveform::paint_along(&painter.with_clip_rect(strip.intersect(bounds)), strip.shrink2(vec2(0.0, 1.0)), bounds, peaks, &source, AUDIO_COLOR, &|t| clip.volume * clip.sound.gain_at(t));
     }
     painter.rect_stroke(inner, 6, Stroke::new(1.0, Color32::from_black_alpha(160)), StrokeKind::Inside);
     let label = format!(
-        "{:.1}s{}{}",
+        "{:.1}s{}{}{}",
         clip.duration(),
-        if clip.speed != 1.0 { format!("  {}", widgets::times(clip.speed)) } else { String::new() },
+        if clip.forward.is_some() { "  backwards" } else { "" },
+        match (clip.curve.is_empty(), clip.speed == 1.0) {
+            (false, _) => "  curve".to_owned(),
+            (true, false) => format!("  {}", widgets::times(clip.speed)),
+            _ => String::new(),
+        },
         if clip.detached { "  · sound moved" } else if clip.has_audio && clip.volume == 0.0 { "  · muted" } else { "" }
     );
     let labels = painter.with_clip_rect(inner.intersect(bounds));
