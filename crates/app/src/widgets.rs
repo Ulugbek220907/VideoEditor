@@ -907,6 +907,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// Done as if by itself.
+    Magic,
     /// Something is said.
     Read,
     /// A box around something, and the way it goes.
@@ -1299,6 +1301,18 @@ impl Icon {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
                 }
+            }
+            Icon::Magic => {
+                // A wand with sparks.
+                line((-8.0, 8.0), (1.5, -1.5));
+                let star = |x: f32, y: f32, r: f32| {
+                    let q = r * 0.3;
+                    let around = [(0.0, -r), (q, -q), (r, 0.0), (q, q), (0.0, r), (-q, q), (-r, 0.0), (-q, -q)];
+                    p.add(egui::Shape::closed_line(around.map(|(dx, dy)| v(x + dx, y + dy)).to_vec(), Stroke::new(s.width * 0.8, s.color)));
+                };
+                star(5.0, -5.0, 4.6);
+                star(-4.5, -5.5, 2.4);
+                star(6.0, 5.5, 2.4);
             }
             Icon::Read => {
                 // A speech bubble with the sound of a voice in it.

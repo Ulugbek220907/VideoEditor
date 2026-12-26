@@ -104,6 +104,11 @@ pub(crate) fn is_reading(end: &str) -> bool {
     parts.is_some_and(|(id, hash)| id.bytes().all(|b| b.is_ascii_digit()) && !id.is_empty() && hash.len() == 6 && hash.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// Whether a sound is a reading of some text.
+pub(super) fn is_reading_of_any(path: &Path) -> bool {
+    path.file_name().is_some_and(|n| n.to_string_lossy().rsplit_once(" (").is_some_and(|(_, end)| is_reading(end)))
+}
+
 impl Editor {
     fn voices(&mut self, ctx: &egui::Context) -> Option<Vec<Voice>> {
         if let Some(list) = self.reading.asked.as_ref().and_then(|rx| rx.try_recv().ok()) {

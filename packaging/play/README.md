@@ -73,6 +73,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > ads, no account, and no feature that turns out to cost money when you export.
 >
 > CUT AND ARRANGE
+> • A finished video from your photos and clips in one tap, cut to the beat of your music
 > • Trim, split, freeze and reorder clips with your thumb
 > • Speed from 0.1x to 10x, or changing along a curve
 > • Play clips backwards

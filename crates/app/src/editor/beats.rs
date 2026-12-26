@@ -37,7 +37,7 @@ impl Default for Beats {
 
 impl Editor {
     /// The beats of a file, listening to it first when needed.
-    fn beats_of(&mut self, ctx: &egui::Context, path: &PathBuf) -> Found {
+    pub(super) fn beats_of(&mut self, ctx: &egui::Context, path: &PathBuf) -> Found {
         while let Ok((file, beats)) = self.beats.rx.try_recv() {
             self.beats.files.insert(file, Some(Arc::new(beats)));
         }

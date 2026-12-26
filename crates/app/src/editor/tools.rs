@@ -79,6 +79,7 @@ impl Editor {
                 t.push(act(Icon::Text, "Text", Act::AddText, true, ""));
                 t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
                 t.push(sheet(Icon::Captions, "Captions", Sheet::Captions, some));
+                t.push(sheet(Icon::Magic, "Auto edit", Sheet::Montage, p.clips.len() > 1));
                 t.push(sheet(Icon::Bell, "Sounds", Sheet::AddSound, true));
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
@@ -99,6 +100,7 @@ impl Editor {
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, "Add music or sounds"));
                 t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));
                 t.push(act(Icon::Split, "Split", Act::Split, some, "Split the clip under the playhead (Ctrl+B)"));
+                t.push(sheet(Icon::Magic, "Auto edit", Sheet::Montage, p.clips.len() > 1));
                 if self.has_clipboard() {
                     t.push(act(Icon::Paste, "Paste", Act::Paste, true, "Paste at the playhead (Ctrl+V)"));
                 }
@@ -356,7 +358,7 @@ impl Editor {
                     }
                 });
                 ui.separator();
-                if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers | Sheet::Record) {
+                if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers | Sheet::Record | Sheet::Montage) {
                     ui.label(egui::RichText::new(t(self.sheet.title())).size(15.0));
                     self.sheet_ui(ui);
                     ui.separator();

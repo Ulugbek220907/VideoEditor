@@ -27,6 +27,7 @@ mod look_ui;
 mod menu;
 mod pauses_ui;
 mod people_ui;
+mod montage_ui;
 mod phone;
 mod read_ui;
 mod preview;
@@ -243,6 +244,7 @@ pub struct Editor {
     mixes: blend_ui::Mixes,
     follow: follow_ui::Follow,
     reading: read_ui::ReadPage,
+    montage: montage_ui::MontagePage,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -352,6 +354,7 @@ impl Editor {
             mixes: Default::default(),
             follow: Default::default(),
             reading: Default::default(),
+            montage: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,
@@ -1158,6 +1161,9 @@ impl Editor {
         self.release_keys();
         if let PreviewAsk::AddMedia = ask {
             self.open_browser(Pick::Media, shared);
+        }
+        if std::mem::take(&mut self.montage.wants_music) {
+            self.open_browser(Pick::Audio, shared);
         }
         match action {
             Some(Action::Add(Track::Overlay)) => self.open_browser(Pick::Overlay, shared),

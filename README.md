@@ -146,6 +146,8 @@ inspector for wide ones).
   Written correctly in every script: Arabic and Hebrew from right to left,
   Hindi, Thai and others with their joined letters, Chinese and Japanese broken
   into lines where they should be
+- **Auto edit**: photos and clips become a finished video in one tap, cut to
+  the beat of the music, in one of four styles
 - **Read aloud**: a text, or all the captions, spoken by a voice that is on the
   device, each line in its time and never over the next one
 - **Captions from speech**: the app listens to the video and writes down what is

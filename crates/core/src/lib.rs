@@ -36,6 +36,7 @@ pub mod look;
 pub mod media;
 pub mod mix;
 pub mod model;
+pub mod montage;
 pub mod motion;
 pub mod pace;
 pub mod pauses;
