@@ -58,9 +58,15 @@ people for 14 days in a row** before the app can go public. Start it early.
 | Photo and video permissions | Nothing to declare: the app uses Android's picker |
 | Foreground service permissions | *Media processing* and *Data sync* (the same thing before Android 15). See below |
 
-**Foreground services.** Google asks what they are for and may want a short
-screen recording of it. Describe it like this, and record: tap Export, go to
-the home screen, pull down the notifications, wait for "Your video is ready".
+**Pictures and the recording.** `pictures/pictures.sh` makes them on an
+emulator: eight screens of the app with a project of our own, and a recording
+of an export that goes on behind other apps. The workflow "Pictures for Google
+Play" runs it when something in that folder changes, or by hand (*Actions →
+Run workflow*), and puts `kadr-pictures.zip` on the release page.
+
+**Foreground services.** Google asks what they are for and wants a link to a
+short recording of it, which is `export.mp4` in that zip. Describe it like
+this:
 
 > The user taps Export to turn an edited project into a video file. That takes
 > minutes and happens on the phone, without the internet. The service lets it
