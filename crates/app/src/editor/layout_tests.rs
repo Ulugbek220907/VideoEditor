@@ -271,6 +271,8 @@ fn fingers_can_hit_everything() {
                     frame(&ctx, &mut editor, &shared, size);
                 }
                 targets.check(&ctx, size, &format!("{} / {sheet:?} {tab}", editor.selection_title().0));
+                // Going from one to the other, nothing jumps.
+                assert!(sheet != Sheet::Text || editor.taller <= 0.0, "part {tab} of the text page is {} taller at {size:?}", editor.taller);
             }
         }
         editor.open_export(&shared);

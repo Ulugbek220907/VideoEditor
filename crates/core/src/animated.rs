@@ -185,6 +185,10 @@ impl MediaBackend for WithGifs {
         self.0.open_video(path, start, step, max_w, max_h)
     }
 
+    fn picture_times(&self, path: &Path, from: f64, to: f64) -> Option<Vec<f64>> {
+        if is_gif(path) { None } else { self.0.picture_times(path, from, to) }
+    }
+
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>> {
         self.0.open_audio(path, start)
     }

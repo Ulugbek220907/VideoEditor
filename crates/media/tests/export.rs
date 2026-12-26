@@ -372,3 +372,41 @@ fn reversing_a_part() {
     assert!((b.probe(&film).unwrap().duration - p.duration()).abs() < 0.1);
     std::fs::remove_dir_all(&m.dir).unwrap();
 }
+
+/// The stabiliser gives every picture the move that was measured for it, so
+/// it has to know which one a decoder shows at a time: also in videos whose
+/// pictures come unevenly, as those of phones, and in files that do not start
+/// at nought.
+#[test]
+fn it_is_known_when_pictures_start() {
+    let dir = std::env::temp_dir().join(format!("editor-test-times-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let b = FfmpegBackend::new().unwrap();
+    // Each picture is a little brighter than the one before.
+    let source = ["-f", "lavfi", "-i", "color=c=black:size=64x64:rate=30:duration=3.6,format=yuv420p,geq=lum='16+N*2':cb=128:cr=128"];
+    let (even, uneven, late) = (dir.join("even.mp4"), dir.join("uneven.mp4"), dir.join("late.mp4"));
+    let coded = ["-c:v", "libx264", "-bf", "3", "-g", "40", "-crf", "8"];
+    ffmpeg(&[&source[..], &coded].concat(), &even);
+    ffmpeg(&[&source[..], &["-vf", "select='not(eq(mod(n,7),3))*not(between(n,50,58))'", "-fps_mode", "vfr"], &coded].concat(), &uneven);
+    ffmpeg(&["-itsoffset", "0.7", "-i", even.to_str().unwrap(), "-c", "copy"], &late);
+    for (path, numbers) in [
+        (&even, (0..108).collect::<Vec<i32>>()),
+        (&uneven, (0..108).filter(|n| n % 7 != 3 && !(50..=58).contains(n)).collect()),
+        (&late, (0..108).collect()),
+    ] {
+        for (from, step) in [(0.0, 1.0 / 60.0), (0.5, 1.0 / 30.0), (1.2345, 1.0 / 30.0), (0.987, 1.3 / 30.0)] {
+            let times = b.picture_times(path, from, 3.5).unwrap();
+            // Which of them all the first of these is.
+            let skipped = b.picture_times(path, 0.0, 3.5).unwrap().len() - times.len();
+            let mut reader = b.open_video(path, from, step, 64, 64).unwrap();
+            for k in 0..40 {
+                let light = reader.next_frame().unwrap().pixel(32, 32)[0] as f64;
+                let t = from + k as f64 * step + editor_core::media::picture_slack(step);
+                let on = numbers[skipped + times.partition_point(|s| *s <= t) - 1];
+                let shown = light / (2.0 * 255.0 / 219.0);
+                assert!((shown - on as f64).abs() < 0.8, "{path:?} from {from}, every {step}: picture {k} is {shown:.1}, not {on}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

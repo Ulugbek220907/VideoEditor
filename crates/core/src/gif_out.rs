@@ -33,6 +33,7 @@ pub fn export_picture(project: &Project, backend: &Arc<dyn MediaBackend>, output
         return Err("The project is empty".into());
     }
     let mut frames = ClipFrames::new(backend.clone(), width.max(height), width.max(height), project.settings.fps);
+    frames.fine = true;
     let mut out = Frame::new(width, height);
     Compositor::new().render(project, t, &mut frames, &mut out);
     if let Some(e) = frames.error.take() {

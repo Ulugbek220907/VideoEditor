@@ -117,23 +117,51 @@ pub fn yuv_to_rgba(data: &[u8], l: &YuvLayout, rotation: u32, out_w: u32, out_h:
     let [luma, rv, gu, gv, bu] = l.factors();
     let black = if l.full_range { 0 } else { 16 };
     let [py, pu, pv] = l.planes;
-    let at = |p: Plane, x: usize, y: usize| data.get(p.offset + y * p.row + x * p.step).copied().unwrap_or(128) as i32;
-    frame.data.par_chunks_exact_mut(w * 4).enumerate().for_each(|(y, row)| {
-        for (x, px) in row.chunks_exact_mut(4).enumerate() {
-            // Position in the unrotated source picture.
-            let (sx, sy) = match rotation % 360 {
-                90 => (y * l.width / h, (w - 1 - x) * l.height / w),
-                180 => ((w - 1 - x) * l.width / w, (h - 1 - y) * l.height / h),
-                270 => ((h - 1 - y) * l.width / h, x * l.height / w),
-                _ => (x * l.width / w, y * l.height / h),
-            };
-            let (sx, sy) = (sx + l.crop_left, sy + l.crop_top);
-            let c = luma * (at(py, sx, sy) - black) + 128;
-            let (d, e) = (at(pu, sx / 2, sy / 2) - 128, at(pv, sx / 2, sy / 2) - 128);
+    let rotation = rotation % 360;
+    let turned = matches!(rotation, 90 | 270);
+    // Every column of the result belongs to one column of the buffer (or one
+    // row, when turned) and every row to one row, so what they add to the
+    // position in it is worked out once.
+    let across = |i: usize, n: usize, len: usize| i * len / n;
+    let column = |x: usize| match rotation {
+        90 => across(w - 1 - x, w, l.height),
+        180 => across(w - 1 - x, w, l.width),
+        270 => across(x, w, l.height),
+        _ => across(x, w, l.width),
+    };
+    let line = |y: usize| match rotation {
+        90 => across(y, h, l.width),
+        180 => across(h - 1 - y, h, l.height),
+        270 => across(h - 1 - y, h, l.width),
+        _ => across(y, h, l.height),
+    };
+    // What a position along the buffer's rows, or down its columns, adds.
+    let along = |p: Plane, x: usize| x * p.step;
+    let down = |p: Plane, y: usize| y * p.row;
+    let of_column = |p: Plane, s: usize, half: usize| if turned { down(p, (s + l.crop_top) / half) } else { along(p, (s + l.crop_left) / half) };
+    let of_line = |p: Plane, s: usize, half: usize| p.offset + if turned { along(p, (s + l.crop_left) / half) } else { down(p, (s + l.crop_top) / half) };
+    // Made much smaller, the light of four pixels spread over each new one is
+    // averaged: with only one of them, fine lines flicker.
+    let (columns, lines) = if turned { (l.height, l.width) } else { (l.width, l.height) };
+    let (jump_x, jump_y) = if columns >= w * 2 && lines >= h * 2 { (columns / w / 2, lines / h / 2) } else { (0, 0) };
+    let xs: Vec<[usize; 4]> = (0..w)
+        .map(|x| {
+            let s = column(x);
+            [of_column(py, s, 1), of_column(py, (s + jump_x).min(columns - 1), 1), of_column(pu, s, 2), of_column(pv, s, 2)]
+        })
+        .collect();
+    let at = |i: usize| data.get(i).copied().unwrap_or(128) as i32;
+    frame.data.par_chunks_exact_mut(w * 4).with_min_len(24).enumerate().for_each(|(y, row)| {
+        let s = line(y);
+        let (y0, y1) = (of_line(py, s, 1), of_line(py, (s + jump_y).min(lines - 1), 1));
+        let (u, v) = (of_line(pu, s, 2), of_line(pv, s, 2));
+        for (px, x) in row.chunks_exact_mut(4).zip(&xs) {
+            let light = if jump_x > 0 { (at(y0 + x[0]) + at(y0 + x[1]) + at(y1 + x[0]) + at(y1 + x[1]) + 2) >> 2 } else { at(y0 + x[0]) };
+            let c = luma * (light - black) + 128;
+            let (d, e) = (at(u + x[2]) - 128, at(v + x[3]) - 128);
             px[0] = ((c + rv * e) >> 8).clamp(0, 255) as u8;
             px[1] = ((c - gu * d - gv * e) >> 8).clamp(0, 255) as u8;
             px[2] = ((c + bu * d) >> 8).clamp(0, 255) as u8;
-            px[3] = 255;
         }
     });
     frame

@@ -4,7 +4,7 @@
 
 use crate::yuv::{rgba_to_nv12, yuv_to_rgba, Matrix, YuvLayout};
 use editor_core::media::{
-    image_info, is_image, picture_slack, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader, CHANNELS,
+    image_info, is_image, picture_slack, seen_between, AudioReader, EncodeParams, Frame, MediaBackend, Result, VideoEncoder, VideoReader, CHANNELS,
     SAMPLE_RATE,
 };
 use editor_core::MediaInfo;
@@ -138,9 +138,9 @@ impl Codec {
         Ok(codec)
     }
 
-    /// Waits briefly for a free input buffer.
-    fn input(&self) -> Option<(usize, &mut [u8])> {
-        let index = unsafe { ffi::AMediaCodec_dequeueInputBuffer(self.0, POLL_US) };
+    /// A free input buffer, if there is one within `wait` microseconds.
+    fn input(&self, wait: i64) -> Option<(usize, &mut [u8])> {
+        let index = unsafe { ffi::AMediaCodec_dequeueInputBuffer(self.0, wait) };
         if index < 0 {
             return None;
         }
@@ -166,10 +166,23 @@ impl Drop for Codec {
     }
 }
 
-enum Step {
-    /// A decoded buffer was copied into the caller's vector. The first
-    /// picture after a change of format brings its own description.
-    Data { pts_us: i64, format: Option<Format> },
+/// What a decoder made, lent by it until this is dropped.
+struct Output<'a> {
+    codec: &'a Codec,
+    index: usize,
+    data: &'a [u8],
+}
+
+impl Drop for Output<'_> {
+    fn drop(&mut self) {
+        unsafe { ffi::AMediaCodec_releaseOutputBuffer(self.codec.0, self.index, false) };
+    }
+}
+
+enum Step<'a> {
+    /// Something was decoded. The first picture after a change of format
+    /// brings its own description.
+    Data { pts_us: i64, format: Option<Format>, out: Output<'a> },
     /// The output format changed (layout, sample rate, ...).
     Format(Format),
     End,
@@ -185,6 +198,12 @@ struct Decoder {
     /// still to be found out.
     pictures: bool,
     describe: bool,
+    /// Whether it is read one after the other, not just once.
+    going: bool,
+    /// Times of what went in and did not come out yet.
+    inside: Vec<i64>,
+    /// The latest time that went in.
+    newest: i64,
     /// Time of the first sample after the seek (the key frame it landed on).
     first_us: i64,
 }
@@ -210,25 +229,38 @@ impl Decoder {
         let what = format!("decoder for {}", mime.to_string_lossy());
         let codec = Codec::start(raw, &format, false, &what)?;
         let pictures = prefix == "video/";
-        Ok((Decoder { ex, codec, input_done: false, output_done: false, pictures, describe: pictures, first_us }, format))
+        Ok((Decoder { ex, codec, input_done: false, output_done: false, pictures, describe: pictures, going: false, inside: Vec::new(), newest: i64::MIN, first_us }, format))
     }
 
-    /// Advances the decoder until it has something to report.
-    fn next(&mut self, out: &mut Vec<u8>) -> Step {
+    /// Gives the decoder the next piece of the file, if it takes one.
+    fn feed(&mut self, wait: i64) -> bool {
+        let Some((index, buf)) = self.codec.input(wait) else { return false };
+        let n = unsafe { ffi::AMediaExtractor_readSampleData(self.ex.ptr, buf.as_mut_ptr(), buf.len()) };
+        if n < 0 {
+            self.codec.queue(index, 0, 0, FLAG_END_OF_STREAM);
+            self.input_done = true;
+        } else {
+            let pts = unsafe { ffi::AMediaExtractor_getSampleTime(self.ex.ptr) }.max(0);
+            self.codec.queue(index, n as usize, pts, 0);
+            self.inside.push(pts);
+            self.newest = self.newest.max(pts);
+            unsafe { ffi::AMediaExtractor_advance(self.ex.ptr) };
+        }
+        true
+    }
+
+    /// Advances the decoder until it has something to report. Pictures that
+    /// are followed by another one until `wanted` are passed over: nobody
+    /// would see them, and looking at them takes long when they are large.
+    fn next(&mut self, wanted: i64) -> Step<'_> {
         let mut stalls = 0;
         while !self.output_done {
-            if !self.input_done {
-                if let Some((index, buf)) = self.codec.input() {
-                    let n = unsafe { ffi::AMediaExtractor_readSampleData(self.ex.ptr, buf.as_mut_ptr(), buf.len()) };
-                    if n < 0 {
-                        self.codec.queue(index, 0, 0, FLAG_END_OF_STREAM);
-                        self.input_done = true;
-                    } else {
-                        let pts = unsafe { ffi::AMediaExtractor_getSampleTime(self.ex.ptr) };
-                        self.codec.queue(index, n as usize, pts, 0);
-                        unsafe { ffi::AMediaExtractor_advance(self.ex.ptr) };
-                    }
-                }
+            // Decoders work on several pictures at once and are only fast
+            // with enough to do. Who wants a single picture gives them no more
+            // than it takes to get there.
+            while !self.input_done && (self.going || self.newest < wanted) && self.feed(0) {}
+            if !self.input_done && !self.going && self.newest >= wanted {
+                self.feed(POLL_US);
             }
             let mut info = ffi::AMediaCodecBufferInfo { offset: 0, size: 0, presentationTimeUs: 0, flags: 0 };
             let index = unsafe { ffi::AMediaCodec_dequeueOutputBuffer(self.codec.0, &mut info, POLL_US) };
@@ -236,23 +268,25 @@ impl Decoder {
                 if info.flags & FLAG_END_OF_STREAM != 0 {
                     self.output_done = true;
                 }
+                let pts_us = info.presentationTimeUs;
+                self.inside.retain(|t| *t > pts_us);
                 let mut cap = 0;
                 let ptr = unsafe { ffi::AMediaCodec_getOutputBuffer(self.codec.0, index as usize, &mut cap) };
                 let (offset, size) = (info.offset.max(0) as usize, info.size.max(0) as usize);
                 let has_data = !ptr.is_null() && size > 0 && offset + size <= cap;
+                let passed = self.inside.iter().any(|t| *t <= wanted);
+                if !has_data || passed {
+                    unsafe { ffi::AMediaCodec_releaseOutputBuffer(self.codec.0, index as usize, false) };
+                    stalls = 0;
+                    continue;
+                }
                 let mut format = None;
-                if has_data {
-                    if std::mem::take(&mut self.describe) {
-                        let own = unsafe { ffi::AMediaCodec_getBufferFormat(self.codec.0, index as usize) };
-                        format = (!own.is_null()).then(|| Format(own)).filter(|f| f.i32(c"width").is_some());
-                    }
-                    out.clear();
-                    out.extend_from_slice(unsafe { std::slice::from_raw_parts(ptr.add(offset), size) });
+                if std::mem::take(&mut self.describe) {
+                    let own = unsafe { ffi::AMediaCodec_getBufferFormat(self.codec.0, index as usize) };
+                    format = (!own.is_null()).then(|| Format(own)).filter(|f| f.i32(c"width").is_some());
                 }
-                unsafe { ffi::AMediaCodec_releaseOutputBuffer(self.codec.0, index as usize, false) };
-                if has_data {
-                    return Step::Data { pts_us: info.presentationTimeUs, format };
-                }
+                let data = unsafe { std::slice::from_raw_parts(ptr.add(offset), size) };
+                return Step::Data { pts_us, format, out: Output { codec: &self.codec, index: index as usize, data } };
             } else if index == INFO_FORMAT_CHANGED {
                 self.describe = self.pictures;
                 return Step::Format(Format(unsafe { ffi::AMediaCodec_getOutputFormat(self.codec.0) }));
@@ -279,10 +313,9 @@ struct AndroidVideo {
     /// Number of frames handed out so far.
     index: u64,
     /// Newest decoded picture at or before the wanted time.
-    held: Option<(i64, Vec<u8>)>,
+    held: Option<(i64, Frame)>,
     /// A decoded picture that is still in the future.
-    ahead: Option<(i64, Vec<u8>)>,
-    spare: Vec<u8>,
+    ahead: Option<(i64, Frame)>,
     ended: bool,
 }
 
@@ -319,39 +352,53 @@ fn layout_from(format: &Format, fallback: YuvLayout) -> YuvLayout {
     layout
 }
 
+impl AndroidVideo {
+    /// The time in the file at which the picture `index` is shown.
+    fn wanted(&self, index: u64) -> i64 {
+        (self.start_us + index as f64 * self.step_us + picture_slack(self.step_us / 1e6) * 1e6) as i64
+    }
+}
+
 impl VideoReader for AndroidVideo {
     fn next_frame(&mut self) -> Option<Frame> {
-        let wanted = (self.start_us + self.index as f64 * self.step_us + picture_slack(self.step_us / 1e6) * 1e6) as i64;
+        let wanted = self.wanted(self.index);
+        // The second one: they are read one after the other.
+        self.dec.going |= self.index > 0;
         if self.ahead.as_ref().is_some_and(|(pts, _)| *pts <= wanted) {
-            if let Some((_, old)) = std::mem::replace(&mut self.held, self.ahead.take()) {
-                self.spare = old;
-            }
+            self.held = self.ahead.take();
         }
         // Decode until a picture from after the wanted time shows up; the one
         // before it is the picture on screen at that time.
         while self.ahead.is_none() && !self.ended {
-            let mut buf = std::mem::take(&mut self.spare);
-            match self.dec.next(&mut buf) {
-                Step::Data { pts_us, format } => {
+            match self.dec.next(wanted) {
+                Step::Data { pts_us, format, out } => {
                     if let Some(format) = format {
                         self.layout = layout_from(&format, self.layout);
                     }
+                    // Straight from the decoder's memory: a large picture has
+                    // twenty times the bytes of what is made of it.
+                    let picture = Some((pts_us, yuv_to_rgba(out.data, &self.layout, self.rotation, self.out_w, self.out_h)));
                     if pts_us > wanted {
-                        self.ahead = Some((pts_us, buf));
-                    } else if let Some((_, old)) = self.held.replace((pts_us, buf)) {
-                        self.spare = old;
+                        self.ahead = picture;
+                    } else {
+                        self.held = picture;
                     }
                 }
                 Step::Format(format) => self.layout = layout_from(&format, self.layout),
                 Step::End => self.ended = true,
             }
         }
-        let (_, data) = self.held.as_ref().or(self.ahead.as_ref())?;
-        if self.ended && self.ahead.is_none() && self.index > 0 && wanted as f64 > self.held.as_ref()?.0 as f64 + self.step_us {
+        let shown = self.held.as_ref().or(self.ahead.as_ref())?.0;
+        if self.ended && self.ahead.is_none() && self.index > 0 && wanted as f64 > shown as f64 + self.step_us {
             return None;
         }
         self.index += 1;
-        Some(yuv_to_rgba(data, &self.layout, self.rotation, self.out_w, self.out_h))
+        // Handed over when the next one is another picture anyway.
+        let next = self.wanted(self.index);
+        if self.held.is_some() && self.ahead.as_ref().is_some_and(|(pts, _)| *pts <= next) {
+            return self.held.take().map(|(_, f)| f);
+        }
+        self.held.as_ref().or(self.ahead.as_ref()).map(|(_, f)| f.clone())
     }
 
     /// They are still decoded, but not turned into pictures.
@@ -373,12 +420,12 @@ struct AndroidAudio {
     skip: Option<u64>,
     start_us: i64,
     ended: bool,
-    raw: Vec<u8>,
 }
 
 impl AndroidAudio {
     fn decode_more(&mut self) {
-        match self.dec.next(&mut self.raw) {
+        self.dec.going = true;
+        match self.dec.next(i64::MIN) {
             Step::End => self.ended = true,
             Step::Format(f) => {
                 self.rate = f.i32(c"sample-rate").filter(|r| *r > 0).map_or(self.rate, |r| r as f64);
@@ -386,12 +433,12 @@ impl AndroidAudio {
                 // AudioFormat.ENCODING_PCM_FLOAT
                 self.float = f.i32(c"pcm-encoding") == Some(4);
             }
-            Step::Data { pts_us, .. } => {
+            Step::Data { pts_us, out, .. } => {
                 let ch = self.channels.max(1);
                 let samples: Vec<f32> = if self.float {
-                    self.raw.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
+                    out.data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect()
                 } else {
-                    self.raw.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()
+                    out.data.chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect()
                 };
                 // The first buffer after a seek usually starts a little early.
                 let skip = self.skip.get_or_insert_with(|| {
@@ -574,7 +621,7 @@ impl AndroidEncoder {
             if a.input_done || fed_us >= until_us {
                 return Ok(());
             }
-            match a.codec.input() {
+            match a.codec.input(POLL_US) {
                 None => {
                     stalls += 1;
                     if stalls > MAX_STALLS {
@@ -619,7 +666,7 @@ impl VideoEncoder for AndroidEncoder {
         let mut stalls = 0;
         loop {
             let Some(video) = self.video.as_ref() else { return Err("This encoder writes sound only".into()) };
-            if let Some((index, buf)) = video.input() {
+            if let Some((index, buf)) = video.input(POLL_US) {
                 let (stride, slice) = (self.stride, self.slice_height);
                 let Some(size) = rgba_to_nv12(frame, stride, slice, buf) else {
                     video.queue(index, 0, pts, 0);
@@ -649,7 +696,7 @@ impl VideoEncoder for AndroidEncoder {
         while self.video.is_some() && !self.video_eos {
             if !signalled {
                 if let Some(video) = self.video.as_ref() {
-                    if let Some((index, _)) = video.input() {
+                    if let Some((index, _)) = video.input(POLL_US) {
                         video.queue(index, 0, pts, FLAG_END_OF_STREAM);
                         signalled = true;
                     }
@@ -757,7 +804,20 @@ impl AndroidBackend {
             return Err(format!("{} has no video", editor_core::media::display_name(path)));
         }
         // Ask for a standard YUV layout rather than a vendor specific one.
-        let (dec, format) = Decoder::open(path, "video/", start_us, seek, |f| f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE))?;
+        // And for a decoder that runs faster than the video: there may be
+        // several, and playback should not wait for them. One that will not
+        // is taken as it is.
+        let quick = if info.width as u64 * info.height as u64 > 1920 * 1088 { 60 } else { 120 };
+        let open = |hurry: bool| {
+            Decoder::open(path, "video/", start_us, seek, |f| {
+                f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE);
+                if hurry {
+                    f.set_i32(c"priority", 0);
+                    f.set_i32(c"operating-rate", quick);
+                }
+            })
+        };
+        let (dec, format) = open(true).or_else(|_| open(false))?;
         let start_us = if from_key_frame && dec.first_us >= 0 { dec.first_us } else { start_us };
         let width = format.i32(c"width").unwrap_or(0).max(1) as usize;
         let height = format.i32(c"height").unwrap_or(0).max(1) as usize;
@@ -774,7 +834,6 @@ impl AndroidBackend {
             index: 0,
             held: None,
             ahead: None,
-            spare: Vec::new(),
             ended: false,
         })
     }
@@ -803,6 +862,28 @@ impl MediaBackend for AndroidBackend {
         reader.next_frame().ok_or_else(|| format!("{}: no picture", editor_core::media::display_name(path)))
     }
 
+    fn picture_times(&self, path: &Path, from: f64, to: f64) -> Option<Vec<f64>> {
+        let ex = Extractor::open(path).ok()?;
+        let (index, ..) = ex.track("video/")?;
+        unsafe {
+            ffi::AMediaExtractor_selectTrack(ex.ptr, index);
+            ffi::AMediaExtractor_seekTo(ex.ptr, (from.max(0.0) * 1e6) as i64, ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC);
+        }
+        let mut times = Vec::new();
+        loop {
+            let t = unsafe { ffi::AMediaExtractor_getSampleTime(ex.ptr) };
+            // They come in the order of decoding, which is a little off.
+            if t < 0 || t as f64 / 1e6 > to + 1.0 {
+                break;
+            }
+            times.push(t as f64 / 1e6);
+            if !unsafe { ffi::AMediaExtractor_advance(ex.ptr) } {
+                break;
+            }
+        }
+        Some(seen_between(times, from, to))
+    }
+
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>> {
         let start_us = (start.max(0.0) * 1e6) as i64;
         let (dec, format) = Decoder::open(path, "audio/", start_us, ffi::SeekMode::AMEDIAEXTRACTOR_SEEK_PREVIOUS_SYNC, |_| {})?;
@@ -816,7 +897,6 @@ impl MediaBackend for AndroidBackend {
             skip: None,
             start_us,
             ended: false,
-            raw: Vec::new(),
         }))
     }
 

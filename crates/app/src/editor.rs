@@ -120,7 +120,9 @@ pub struct Editor {
     redo: Vec<Project>,
     /// Snapshot handed to the preview thread.
     snapshot: Arc<Project>,
-    requested: Option<(Arc<Project>, f64)>,
+    requested: Option<(Arc<Project>, f64, bool)>,
+    /// Keeps the playhead from trembling with the sound device.
+    even: crate::player::Even,
     pub(crate) time: f64,
     pub(crate) playing: bool,
     pub(crate) selection: Selection,
@@ -264,6 +266,9 @@ pub struct Editor {
     /// Where the picture is, for the tests.
     #[cfg(test)]
     picture: egui::Rect,
+    /// How much taller a part of the text page is than the others.
+    #[cfg(test)]
+    taller: f32,
     /// What the video was started for, until there is something in it.
     goal: Option<Goal>,
     effect_tiles: effects_ui::EffectTiles,
@@ -297,6 +302,7 @@ impl Editor {
             undo: Vec::new(),
             redo: Vec::new(),
             requested: None,
+            even: Default::default(),
             time: 0.0,
             playing: false,
             selection: Selection::None,
@@ -384,6 +390,8 @@ impl Editor {
             seen: Vec::new(),
             #[cfg(test)]
             picture: egui::Rect::NOTHING,
+            #[cfg(test)]
+            taller: 0.0,
             comparing: false,
             compared: false,
             effect_tiles: Default::default(),
@@ -514,12 +522,13 @@ impl Editor {
             let own_clock = self.voice_clock();
             if own_clock.is_none() && (self.sound_for.is_none() || moved || (changed && now - self.sound_started > 0.3)) {
                 self.sound.play(self.snapshot.clone(), self.time);
+                self.even.stop();
                 self.sound_for = Some(self.snapshot.clone());
                 self.sound_started = now;
             }
             // The sound keeps the time; without a sound device, the clock.
             self.time = match own_clock.or_else(|| self.sound.position()) {
-                Some(t) => t,
+                Some(t) => self.even.follow(now, t),
                 None => self.time + ctx.input(|i| i.stable_dt).min(0.1) as f64,
             };
             if self.time >= duration {
@@ -536,6 +545,7 @@ impl Editor {
             ctx.request_repaint();
         }
         if !self.playing {
+            self.even.stop();
             self.stop_at = None;
             if self.sound_for.take().is_some() {
                 self.sound.stop();
@@ -569,16 +579,19 @@ impl Editor {
         if *self.snapshot != *shown {
             self.snapshot = Arc::new(shown.clone());
         }
-        let stale = self.requested.as_ref().is_none_or(|(p, t)| !Arc::ptr_eq(p, &self.snapshot) || (*t - time).abs() > 1e-4);
+        // Playing, one picture for each the video has; when it stops, the
+        // very one it stopped at, as fine as it gets.
+        let playing = self.playing;
+        let time = if playing { self.player.moment(time, self.snapshot.settings.fps).min(duration) } else { time };
+        let stale = self.requested.as_ref().is_none_or(|(p, t, was)| !Arc::ptr_eq(p, &self.snapshot) || (*t - time).abs() > 1e-4 || *was != playing);
         if stale {
-            self.player.request(self.snapshot.clone(), time, self.playing);
-            self.requested = Some((self.snapshot.clone(), time));
+            self.player.request(self.snapshot.clone(), time, playing);
+            self.requested = Some((self.snapshot.clone(), time, playing));
         }
         if let Some(r) = self.player.poll() {
-            let image = egui::ColorImage::from_rgba_unmultiplied([r.frame.width as usize, r.frame.height as usize], &r.frame.data);
             match &mut self.preview {
-                Some(tex) => tex.set(image, egui::TextureOptions::LINEAR),
-                None => self.preview = Some(ctx.load_texture("preview", image, egui::TextureOptions::LINEAR)),
+                Some(tex) => tex.set(r.image, egui::TextureOptions::LINEAR),
+                None => self.preview = Some(ctx.load_texture("preview", r.image, egui::TextureOptions::LINEAR)),
             }
             self.preview_error = r.error;
             self.preview_pixels = Some(r.frame);
@@ -893,8 +906,10 @@ impl Editor {
         let folder = self.prefs_path.with_file_name("stills");
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let file = folder.join(format!("{stamp}.png"));
-        let still = self.backend.thumbnail(&c.path, at, 3840, 3840).and_then(|f| {
-            let f = c.steady.as_ref().map(|s| s.hold(&f, at)).unwrap_or(f);
+        // The very picture, not one near it as for the timeline.
+        let picture = self.backend.open_video(&c.path, at, 0.05, 3840, 3840).and_then(|mut r| r.next_frame().ok_or("There is no picture here".into()));
+        let still = picture.and_then(|f| {
+            let f = c.steady.as_ref().map(|s| s.hold(&f, at + editor_core::media::picture_slack(0.05), (3840, 3840), true)).unwrap_or(f);
             std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
             image::save_buffer(&file, &f.data, f.width, f.height, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
             Ok((f.width, f.height))

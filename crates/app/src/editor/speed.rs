@@ -160,7 +160,7 @@ impl Editor {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let file = folder.join(format!("{stamp}.mp4"));
         let (w, h) = self.project.settings.size();
-        let (side, fps) = (w.max(h), self.project.settings.fps.clamp(30, 60));
+        let (side, fps) = (w.max(h), self.project.turned_fps());
         let (backend, tmp) = (self.backend.clone(), shared.dirs.tmp.clone());
         self.start_job(ctx, "Reversing the clip", move |progress, cancel| {
             std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;

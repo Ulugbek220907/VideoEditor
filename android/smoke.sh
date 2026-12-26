@@ -68,6 +68,21 @@ alive() {
   adb shell dumpsys activity activities | grep -E "ResumedActivity|topResumedActivity" | grep -q "$id" || fail "the app is not in front after: $1"
   if adb logcat -d | grep -q "ANR in $id"; then fail "the app hangs after: $1"; fi
 }
+# What the app last said about how playing went, which it does when it stops.
+last_play() { adb logcat -d | tr -d '\r' | grep "player: played " | tail -1 || true; }
+# Waits for it to say so again after the line it is given.
+wait_for_play() {
+  local line
+  for _ in $(seq 40); do
+    line=$(last_play)
+    if [ -n "$line" ] && [ "$line" != "$1" ]; then
+      echo "${line#*player: }"
+      return 0
+    fi
+    sleep 1
+  done
+  fail "it does not stop playing"
+}
 # Waits for something of the system's own screens and taps it. Takes a regular
 # expression for its text or description, and "second" for the second one that
 # fits instead of the first.
@@ -215,6 +230,7 @@ tap 206 -282 2
 alive "playing"
 shot 5-playing
 tap 206 -282
+wait_for_play ""
 
 echo "--- text"
 tap 158 -32 3
@@ -387,6 +403,7 @@ adb shell input keyevent KEYCODE_BACK
 sleep 2
 
 echo "--- a wide video in full screen"
+before=$(last_play)
 held() { adb shell dumpsys window displays | grep -oE "cur=[0-9]+x[0-9]+" | head -1 | tr -c '0-9\n' ' ' | awk '{ print ($1 > $2) ? "sideways" : "upright" }'; }
 tap 206 400 5
 tap -138 63 2
@@ -403,6 +420,9 @@ adb shell input keyevent KEYCODE_BACK
 sleep 5
 alive "turning back"
 shot 20-upright
+# It plays in full screen, and on to its end after that. Until then the
+# timeline moves.
+wait_for_play "$before"
 [ "$(held)" = upright ] || fail "the phone stays sideways after the full screen"
 
 echo "--- reading the text aloud"

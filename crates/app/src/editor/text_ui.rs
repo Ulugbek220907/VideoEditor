@@ -255,7 +255,10 @@ impl Editor {
                 i => self.text_tab(ui, id, i),
             }
             let used = ui.cursor().top() - top;
-            debug_assert!(used <= TAB_H + ui.spacing().item_spacing.y || !widgets::touch(ui.ctx()) || ui.available_width() < 340.0, "part {} is {used} high", self.text_tab);
+            #[cfg(test)]
+            {
+                self.taller = if widgets::touch(ui.ctx()) && ui.available_width() >= 340.0 { used - TAB_H - ui.spacing().item_spacing.y } else { 0.0 };
+            }
             ui.add_space((TAB_H - used).max(0.0));
         }
     }

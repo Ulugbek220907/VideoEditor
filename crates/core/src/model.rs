@@ -1046,8 +1046,9 @@ impl Clip {
     }
 
     /// Turns everything that is set at moments of the source around, for a
-    /// source that shows moment `end - t` at `t`.
-    fn mirror(&mut self, end: f64) {
+    /// source that shows moment `end - t` at `t`, with a picture every `step`
+    /// seconds.
+    fn mirror(&mut self, end: f64, step: f64) {
         (self.start, self.end) = ((end - self.end).max(0.0), end - self.start);
         self.keys.list.iter_mut().for_each(|k| k.t = end - k.t);
         self.keys.list.reverse();
@@ -1055,7 +1056,7 @@ impl Clip {
         self.curve.reverse();
         self.sound.envelope.iter_mut().for_each(|p| p.t = end - p.t);
         self.sound.envelope.reverse();
-        self.steady.iter_mut().for_each(|s| s.mirror(end));
+        self.steady.iter_mut().for_each(|s| s.mirror(end, step));
     }
 
     /// Width and height of the part of the picture that is kept, in source
@@ -2222,14 +2223,20 @@ impl Project {
         }
     }
 
+    /// Pictures a second in videos that are written to play backwards.
+    pub fn turned_fps(&self) -> u32 {
+        self.settings.fps.clamp(30, 60)
+    }
+
     /// Shows a clip backwards, or forwards again. `file` holds the source
     /// from `from` to `to` played backwards; it is not needed to go back.
     /// The timeline and everything set on the clip stay as they are, turned
     /// around with it.
     pub fn turn_around(&mut self, id: u64, file: Option<(PathBuf, f64, f64)>) -> bool {
+        let step = 1.0 / self.turned_fps() as f64;
         let Some(c) = self.any_clip_mut(id) else { return false };
         if let Some(f) = c.forward.take() {
-            c.mirror(f.to - f.from);
+            c.mirror(f.to - f.from, step);
             // Moments of the part it was made from are now moments of the
             // whole video.
             c.shift_source(f.from);
@@ -2238,7 +2245,7 @@ impl Project {
         }
         let Some((path, from, to)) = file else { return false };
         c.shift_source(-from);
-        c.mirror(to - from);
+        c.mirror(to - from, step);
         c.forward = Some(Forward { path: std::mem::replace(&mut c.path, path), src_duration: c.src_duration, from, to });
         c.src_duration = to - from;
         c.end = c.end.min(c.src_duration);

@@ -84,6 +84,13 @@ pub trait MediaBackend: Send + Sync {
     /// down (never up) to fit inside `max_w` x `max_h`, upright.
     fn open_video(&self, path: &Path, start: f64, step: f64, max_w: u32, max_h: u32) -> Result<Box<dyn VideoReader>>;
 
+    /// When the pictures that are seen from `from` to `to` start, in seconds
+    /// as for [`MediaBackend::open_video`] and in order. `None` where that
+    /// cannot be told.
+    fn picture_times(&self, _path: &Path, _from: f64, _to: f64) -> Option<Vec<f64>> {
+        None
+    }
+
     /// Opens the audio of a file for decoding, starting at `start` seconds.
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>>;
 
@@ -112,6 +119,15 @@ pub trait MediaBackend: Send + Sync {
 /// twice and leave out the next.
 pub fn picture_slack(step: f64) -> f64 {
     (step.abs() * 0.25).min(0.004)
+}
+
+/// The pictures that are seen between two times, of those that start at
+/// `times` (in any order): the one that is on then, and all that follow.
+pub fn seen_between(mut times: Vec<f64>, from: f64, to: f64) -> Vec<f64> {
+    times.sort_by(f64::total_cmp);
+    let first = times.partition_point(|t| *t <= from).saturating_sub(1);
+    times.truncate(times.partition_point(|t| *t <= to));
+    times.split_off(first.min(times.len()))
 }
 
 /// Opens files that are not reached by a path of the file system, like what

@@ -280,6 +280,9 @@ fn run_video(
     let params = EncodeParams { output, width, height, fps, audio_pcm: settings.audio.then_some(pcm), quality: settings.quality };
     let mut encoder = backend.create_encoder(&params)?;
     let mut frames = ClipFrames::new(backend.clone(), width.max(height), width.max(height), fps);
+    // The next picture is decoded while this one is drawn and written.
+    frames.read_ahead = Some(0);
+    frames.fine = true;
     let mut compositor = Compositor::new();
     let mut out = Frame::new(width, height);
     let total = ((project.duration() * fps as f64).round() as u64).max(1);
