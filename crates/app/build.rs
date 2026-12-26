@@ -7,8 +7,8 @@ fn main() {
     }
     let mut res = winresource::WindowsResource::new();
     res.set_icon("assets/logo.ico");
-    res.set("FileDescription", "Video Editor");
-    res.set("ProductName", "Video Editor");
+    res.set("FileDescription", "Kadr");
+    res.set("ProductName", "Kadr");
     if let Err(e) = res.compile() {
         // Without a resource compiler the program only lacks its icon.
         println!("cargo:warning=could not add the Windows icon: {e}");
