@@ -14,6 +14,7 @@
 mod animate;
 mod export_ui;
 mod follow_ui;
+mod auto_ui;
 mod beats;
 mod blend_ui;
 mod captions_ui;
@@ -226,6 +227,7 @@ pub struct Editor {
     anim_tab: usize,
     filter_tab: usize,
     adjust_open: usize,
+    autos: auto_ui::Autos,
     transitions: animate::TransitionTiles,
     /// Playing just a part, to show an animation: where it ends and where
     /// the playhead goes back to.
@@ -343,6 +345,7 @@ impl Editor {
             anim_tab: 0,
             filter_tab: 0,
             adjust_open: 0,
+            autos: Default::default(),
             transitions: Default::default(),
             stop_at: None,
             picture_bottom: 0.0,
@@ -1183,6 +1186,7 @@ impl Editor {
         self.keys_ui(&ctx);
         self.rename_ui(&ctx);
         self.job_ui(&ctx);
+        self.take_autos(&ctx);
         if let Some(t) = self.transfer.take() {
             use crate::transfer::Outcome;
             let (next, outcome) = t.step(&ctx, &shared.dirs);

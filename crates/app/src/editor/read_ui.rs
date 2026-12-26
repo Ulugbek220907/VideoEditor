@@ -330,7 +330,8 @@ mod tests {
     fn readings_are_found_again_by_their_text() {
         let f = Path::new("/r");
         let a = file_for(f, &(6, "Hello, everyone out there! How are you?".into()), "v", 1.0);
-        assert!(a.to_string_lossy().starts_with("/r/Hello everyone out there (6-"), "{a:?}");
+        assert_eq!(a.parent(), Some(f));
+        assert!(a.file_name().unwrap().to_string_lossy().starts_with("Hello everyone out there (6-"), "{a:?}");
         assert!(is_reading_of(&a, 6) && !is_reading_of(&a, 66) && !is_reading_of(Path::new("/r/Voice 6.wav"), 6));
         assert_ne!(a, file_for(f, &(6, "Hello, everyone out there! How are you?".into()), "v", 1.1));
         assert_eq!(crate::timeline::file_name(&a), "Hello everyone out there");

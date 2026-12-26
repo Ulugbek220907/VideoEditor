@@ -197,7 +197,11 @@ pub struct Grade {
 impl Grade {
     /// `seed` changes the grain from one frame to the next.
     pub fn new(filter: Filter, strength: f32, a: &Adjust, seed: u32) -> Self {
-        let look = filter.look().mix(strength);
+        let mut look = filter.look().mix(strength);
+        let more = |have: f32, by: f32| (have + by).clamp(0.0, 1.0);
+        look.fade = more(look.fade, a.fade * 0.6);
+        look.vignette = more(look.vignette, a.vignette);
+        look.grain = more(look.grain, a.grain);
         let f = look.affine();
         let gain = [1.0 + 0.18 * a.warmth + 0.06 * a.tint, 1.0 - 0.12 * a.tint, 1.0 - 0.18 * a.warmth + 0.06 * a.tint];
         let g = affine(1.0 + a.saturation, 1.0 + 0.5 * a.contrast, gain, a.brightness * 64.0);
@@ -220,8 +224,7 @@ impl Grade {
                 let s = v * v * (3.0 - 2.0 * v);
                 v += (s - v) * look.curve;
                 v = look.fade * 0.25 + v * (1.0 - look.fade * 0.32);
-                // Bumps centred on the dark and the bright third of the range.
-                v += a.shadows * 1.2 * v * (1.0 - v) * (1.0 - v) + a.highlights * 1.2 * v * v * (1.0 - v);
+                v += bumps(a, v);
                 *o = (v.clamp(0.0, 1.0) * 255.0).round() as u8;
             }
             lut
@@ -301,8 +304,6 @@ fn hash(x: u32, y: u32, seed: u32) -> u32 {
     h & 0xff
 }
 
-/// A picture with a filter (at a strength) and adjustments applied, for
-/// filter previews.
 /// Grades a whole frame in place: a filter on the timeline over everything
 /// under it. `seed` moves the film grain from frame to frame.
 pub fn grade_frame(frame: &mut Frame, filter: Filter, strength: f32, adjust: &Adjust, seed: u32) {
@@ -311,6 +312,9 @@ pub fn grade_frame(frame: &mut Frame, filter: Filter, strength: f32, adjust: &Ad
     let (w, h) = (frame.width, frame.height);
     if w == 0 || h == 0 {
         return;
+    }
+    if adjust.sharpness > 0.0 {
+        *frame = sharpened(frame, adjust.sharpness);
     }
     let spatial = g.spatial();
     frame.data.par_chunks_exact_mut(w as usize * 4).enumerate().for_each(|(y, row)| {
@@ -322,6 +326,124 @@ pub fn grade_frame(frame: &mut Frame, filter: Filter, strength: f32, adjust: &Ad
     });
 }
 
+/// The picture with its edges brought out, `amount` 0..1. Only the light
+/// changes at them, so that colours do not fringe.
+pub fn sharpened(frame: &Frame, amount: f32) -> Frame {
+    use rayon::prelude::*;
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    // The same on small previews as on large exports.
+    let reach = (w.min(h) as f32 / 900.0).round().max(1.0) as usize;
+    let k = (amount.clamp(0.0, 1.0) * 256.0) as i32;
+    let luma = |i: usize| -> i32 {
+        let p = &frame.data[i * 4..i * 4 + 3];
+        (54 * p[0] as i32 + 183 * p[1] as i32 + 19 * p[2] as i32) >> 8
+    };
+    let mut out = frame.clone();
+    out.data.par_chunks_exact_mut(w.max(1) * 4).enumerate().for_each(|(y, row)| {
+        let (up, down) = (y.saturating_sub(reach) * w, (y + reach).min(h - 1) * w);
+        for (x, px) in row.chunks_exact_mut(4).enumerate() {
+            let here = y * w + x;
+            let round = luma(here - reach.min(x)) + luma(here + reach.min(w - 1 - x)) + luma(up + x) + luma(down + x);
+            // Strong edges would get a bright line along them.
+            let more = (((4 * luma(here) - round) * k) >> 9).clamp(-36, 36);
+            for c in &mut px[..3] {
+                *c = (*c as i32 + more).clamp(0, 255) as u8;
+            }
+        }
+    });
+    out
+}
+
+/// What the light settings make of a grey, 0..255.
+fn shade(a: &Adjust, grey: f32) -> f32 {
+    let v = (((grey - 128.0) * (1.0 + 0.5 * a.contrast) + 128.0 + a.brightness * 64.0) / 255.0).clamp(0.0, 1.0);
+    ((v + bumps(a, v)) * 255.0).clamp(0.0, 255.0)
+}
+
+/// How much shadows and highlights add to the light `v`, 0..1: bumps centred
+/// on the dark and the bright third of the range.
+fn bumps(a: &Adjust, v: f32) -> f32 {
+    a.shadows * 1.2 * v * (1.0 - v) * (1.0 - v) + a.highlights * 1.2 * v * v * (1.0 - v)
+}
+
+/// Settings that make pictures of one clip look their best: light that uses
+/// all there is between black and white, no colour cast, and colours that are
+/// not dull. Careful: half a correction too little looks better than one too
+/// much.
+pub fn auto(pictures: &[Frame]) -> Adjust {
+    let mut light = [0u32; 256];
+    let (mut all, mut grey, mut colour) = (0u32, 0u32, 0f64);
+    let mut sums = [0u64; 3];
+    for px in pictures.iter().flat_map(|f| f.data.chunks_exact(4)).filter(|p| p[3] > 127) {
+        let l = ((54 * px[0] as u32 + 183 * px[1] as u32 + 19 * px[2] as u32) >> 8).min(255);
+        light[l as usize] += 1;
+        all += 1;
+        let (most, least) = (px[0].max(px[1]).max(px[2]) as u32, px[0].min(px[1]).min(px[2]) as u32);
+        colour += (most - least) as f64 / most.max(40) as f64;
+        // What should be grey, more or less.
+        if (30..225).contains(&l) && (most - least) * 100 < most * 30 {
+            grey += 1;
+            (0..3).for_each(|c| sums[c] += px[c] as u64);
+        }
+    }
+    let mut a = Adjust::default();
+    if all == 0 {
+        return a;
+    }
+    let at = |part: f32| -> f32 {
+        let mut left = (all as f32 * part) as i64;
+        light.iter().position(|n| {
+            left -= *n as i64;
+            left < 0
+        }).unwrap_or(255) as f32
+    };
+    let (low, middle, high) = (at(0.01), at(0.5), at(0.99));
+    // A picture of nearly one shade is meant to be so.
+    if high - low > 24.0 {
+        // Most of the way to where they should be.
+        let to = |v: f32, best: f32, part: f32| v + (best - v) * part;
+        let wish = [to(low, 10.0, 0.8), to(middle, 116.0, if middle < 116.0 { 0.6 } else { 0.2 }), to(high, 244.0, 0.8)];
+        let mut least = f32::INFINITY;
+        let steps = |from: i32, to: i32| (from..=to).map(|v| v as f32 / 10.0);
+        for contrast in steps(0, 10) {
+            for brightness in steps(-3, 8) {
+                for shadows in steps(0, 8) {
+                    for highlights in steps(-4, 6) {
+                        let b = Adjust { contrast, brightness, shadows, highlights, ..a };
+                        let off = |v: f32, wish: f32| (shade(&b, v) - wish).powi(2);
+                        let far = [contrast, brightness, shadows, highlights].map(|v| v * v).iter().sum::<f32>();
+                        let cost = 2.0 * off(low, wish[0]) + off(middle, wish[1]) + off(high, wish[2]) + 120.0 * far;
+                        if cost < least {
+                            least = cost;
+                            a = b;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if grey as f32 > all as f32 * 0.08 {
+        let [r, g, b] = sums.map(|s| (s as f32 / grey as f32).max(1.0));
+        a.warmth = ((b - r) / (0.18 * (b + r)) * 0.5).clamp(-0.35, 0.35);
+        let rb = (r + b) / 2.0;
+        a.tint = ((g - rb) / (0.12 * g + 0.06 * rb) * 0.5).clamp(-0.25, 0.25);
+    }
+    // Black and white stays black and white.
+    let colour = (colour / all as f64) as f32;
+    if colour > 0.04 {
+        a.saturation = ((0.42 - colour) * 0.8).clamp(0.0, 0.25);
+    }
+    for v in [&mut a.brightness, &mut a.contrast, &mut a.saturation, &mut a.warmth, &mut a.tint, &mut a.highlights, &mut a.shadows] {
+        *v = (*v * 100.0).round() / 100.0;
+        if v.abs() < 0.03 {
+            *v = 0.0;
+        }
+    }
+    a
+}
+
+/// A picture with a filter (at a strength) and adjustments applied, for
+/// filter previews.
 pub fn graded(frame: &Frame, filter: Filter, strength: f32, adjust: &Adjust) -> Frame {
     let g = Grade::new(filter, strength, adjust, 7);
     let (w, h) = (frame.width as f32, frame.height as f32);
@@ -338,6 +460,59 @@ pub fn graded(frame: &Frame, filter: Filter, strength: f32, adjust: &Adjust) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A picture with all shades from `low` to `high`, coloured by `gain`.
+    fn ramp(low: f32, high: f32, gain: [f32; 3]) -> Frame {
+        let mut f = Frame::new(64, 64);
+        for (i, px) in f.data.chunks_exact_mut(4).enumerate() {
+            let v = low + (high - low) * (i % 64) as f32 / 63.0;
+            (0..3).for_each(|c| px[c] = (v * gain[c]).clamp(0.0, 255.0) as u8);
+        }
+        f
+    }
+
+    fn mean(f: &Frame) -> [f32; 3] {
+        [0, 1, 2].map(|c| f.data.chunks_exact(4).map(|p| p[c] as f32).sum::<f32>() / (f.width * f.height) as f32)
+    }
+
+    #[test]
+    fn auto_mends_what_is_wrong_and_nothing_else() {
+        // Fine already.
+        let a = auto(&[ramp(4.0, 251.0, [1.0; 3])]);
+        assert!(a.contrast.abs() < 0.15 && a.brightness.abs() < 0.15 && a.warmth == 0.0 && a.saturation == 0.0, "{a:?}");
+        // Too dark, and flat.
+        let dark = ramp(10.0, 90.0, [1.0; 3]);
+        let a = auto(std::slice::from_ref(&dark));
+        let better = graded(&dark, Filter::None, 1.0, &a);
+        assert!(better.pixel(0, 0)[1] < 25, "black stays black: {a:?}");
+        assert!(mean(&better)[1] > 80.0, "{a:?} {:?}", mean(&better));
+        // Bluish.
+        let blue = ramp(4.0, 235.0, [0.92, 1.0, 1.08]);
+        let a = auto(std::slice::from_ref(&blue));
+        let [r0, _, b0] = mean(&blue);
+        let [r, _, b] = mean(&graded(&blue, Filter::None, 1.0, &a));
+        assert!(a.warmth > 0.1 && b - r < (b0 - r0) * 0.8, "{a:?}: {r} {b}");
+        let a = Adjust { contrast: 0.4, brightness: 0.2, shadows: 0.5, highlights: -0.3, ..Default::default() };
+        let g = Grade::new(Filter::None, 1.0, &a, 0);
+        for v in [5u32, 60, 130, 220] {
+            assert!((shade(&a, v as f32) - g.apply([v; 3])[0] as f32).abs() < 2.0, "it reckons as the pictures are drawn");
+        }
+        assert!(auto(&[]).is_identity());
+        assert!(auto(&[ramp(120.0, 121.0, [1.0; 3])]).is_identity());
+    }
+
+    #[test]
+    fn sharpness_works_on_edges_only() {
+        let mut f = Frame::new(20, 6);
+        for (i, px) in f.data.chunks_exact_mut(4).enumerate() {
+            let v = if i % 20 < 10 { 80 } else { 160 };
+            px[..3].copy_from_slice(&[v; 3]);
+        }
+        let s = sharpened(&f, 1.0);
+        assert_eq!(s.pixel(4, 3), f.pixel(4, 3));
+        assert!(s.pixel(9, 3)[0] < 80 && s.pixel(10, 3)[0] > 160);
+        assert_eq!(sharpened(&f, 0.0).data, f.data);
+    }
 
     #[test]
     fn strength_fades_a_filter_in() {

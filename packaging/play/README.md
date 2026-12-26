@@ -111,7 +111,8 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 >
 > LOOK
 > • Filters with adjustable strength, and your own saved looks
-> • Brightness, contrast, warmth and more for every clip
+> • Light and colours set in one tap, for one clip or all of them
+> • Brightness, contrast, warmth, sharpness and more by hand
 > • Transitions, clip animations and effects like glitch, film and shake
 >
 > EXPORT

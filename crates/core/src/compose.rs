@@ -259,6 +259,15 @@ fn kept<'a>(src: &'a Frame, clip: &Clip) -> Cow<'a, Frame> {
     Cow::Owned(Frame { width: w, height: h, data })
 }
 
+/// The picture as it is drawn from: what the crop keeps, with sharp edges.
+fn ready<'a>(src: &'a Frame, clip: &Clip) -> Cow<'a, Frame> {
+    let part = kept(src, clip);
+    if clip.adjust.sharpness > 0.0 {
+        return Cow::Owned(crate::look::sharpened(&part, clip.adjust.sharpness));
+    }
+    part
+}
+
 /// What a transition looks like at `p` (0 to 1) between two pictures of the
 /// same size.
 pub fn transition_frame(kind: TransitionKind, p: f32, a: &Frame, b: &Frame) -> Frame {
@@ -452,7 +461,7 @@ fn draw_clip(src: Option<&Frame>, clip: &Clip, dst: &mut Frame, seed: u32, peopl
         clear(dst);
         return;
     };
-    let part = kept(src, clip);
+    let part = ready(src, clip);
     let src = &*part;
     if !clip.xform.is_identity() {
         return draw_clip_transformed(src, clip, dst, seed, people);
@@ -568,7 +577,7 @@ fn draw_overlay(src: &Frame, clip: &Clip, dst: &mut Frame, seed: u32, people: Op
     if src.width == 0 || src.height == 0 {
         return;
     }
-    let part = kept(src, clip);
+    let part = ready(src, clip);
     let src = &*part;
     let (w, h) = (dst.width, dst.height);
     let (sw, sh) = (src.width as f32, src.height as f32);
@@ -621,7 +630,7 @@ fn bring_forward(before: &Frame, src: &Frame, clip: &Clip, people: &Matte, shows
     if src.width == 0 || src.height == 0 {
         return;
     }
-    let part = kept(src, clip);
+    let part = ready(src, clip);
     let src = &*part;
     let (w, h) = (dst.width, dst.height);
     let (sw, sh) = (src.width as f32, src.height as f32);

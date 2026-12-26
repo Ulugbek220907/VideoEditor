@@ -269,7 +269,9 @@ fn strength_ui(ui: &mut Ui, strength: &mut f32) {
 
 /// Brightness, contrast and the other colour settings: all of them as
 /// sliders on computers; on phones one at a time, chosen from a row.
-fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
+/// The settings of light and colour. `auto` is whether they were set by
+/// themselves, if that can be done here. Returns whether that was tapped.
+fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize, auto: Option<bool>) -> bool {
     let mut all = [
         ("Brightness", &mut a.brightness),
         ("Contrast", &mut a.contrast),
@@ -278,16 +280,32 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
         ("Tint", &mut a.tint),
         ("Highlights", &mut a.highlights),
         ("Shadows", &mut a.shadows),
+        ("Sharpness", &mut a.sharpness),
+        ("Matte", &mut a.fade),
+        ("Vignette", &mut a.vignette),
+        ("Grain", &mut a.grain),
     ];
+    /// From here on they go from nothing to all.
+    const ONE_WAY: usize = 7;
+    let mut tapped = false;
     if wide {
-        for (label, value) in all {
-            Slide::new(label, -1.0..=1.0, &signed).neutral(0.0).ui(ui, value);
+        for (i, (label, value)) in all.into_iter().enumerate() {
+            Slide::new(label, if i < ONE_WAY { -1.0 } else { 0.0 }..=1.0, &signed).neutral(0.0).ui(ui, value);
         }
     } else {
         *open = (*open).min(all.len() - 1);
         chip_rows(ui, false, "adjust", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(-8.0);
+            if let Some(on) = auto {
+                let (rect, resp) = ui.allocate_exact_size(vec2(64.0, 74.0), Sense::click());
+                let c = rect.center_top() + vec2(0.0, 28.0);
+                let (fill, ink) = if on { (ACCENT, widgets::ON_ACCENT) } else { (RAISED, TEXT) };
+                ui.painter().circle_filled(c, 22.0, fill);
+                widgets::Icon::Magic.paint(ui.painter(), c, ink);
+                widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 4.0), "Auto", 11.5, if on { ACCENT } else { TEXT }, rect.width() - 4.0);
+                tapped = resp.clicked();
+            }
             for (i, (label, value)) in all.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
                 let on = *open == i;
@@ -312,8 +330,9 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize) {
             }
         });
         let (label, value) = &mut all[*open];
-        Slide::new(label, -1.0..=1.0, &signed).neutral(0.0).ui(ui, *value);
+        Slide::new(label, if *open < ONE_WAY { -1.0 } else { 0.0 }..=1.0, &signed).neutral(0.0).ui(ui, *value);
     }
+    tapped
 }
 
 /// Small drawings for the colour settings, in their order.
@@ -351,6 +370,27 @@ fn adjust_icon(p: &egui::Painter, c: egui::Pos2, which: usize, color: Color32) {
         4 => {
             p.circle_stroke(c + vec2(-3.5, 0.0), 6.0, s);
             p.circle_stroke(c + vec2(3.5, 0.0), 6.0, s);
+        }
+        7 => {
+            // An edge.
+            p.add(egui::Shape::closed_line(vec![c + vec2(0.0, -9.0), c + vec2(9.0, 7.0), c + vec2(-9.0, 7.0)], s));
+            p.add(egui::Shape::convex_polygon(vec![c + vec2(0.0, -9.0), c + vec2(9.0, 7.0), c + vec2(0.0, 7.0)], color, Stroke::NONE));
+        }
+        8 => {
+            // Something that gets lighter downwards.
+            for (k, y) in [-7.5, -2.5, 2.5, 7.5].into_iter().enumerate() {
+                p.line_segment([c + vec2(-8.0, y), c + vec2(8.0, y)], Stroke::new(3.6 - k as f32, color));
+            }
+        }
+        9 => {
+            // A light middle in a frame.
+            p.rect_stroke(egui::Rect::from_center_size(c, vec2(20.0, 16.0)), 3, s, StrokeKind::Middle);
+            p.circle_filled(c, 4.5, color);
+        }
+        10 => {
+            for (x, y) in [(-7.0, -6.0), (0.0, -7.5), (6.5, -5.0), (-3.5, -1.0), (3.5, 0.0), (-7.5, 4.0), (0.0, 5.0), (7.0, 5.5), (-2.5, 9.0)] {
+                p.circle_filled(c + vec2(x, y), 1.5, color);
+            }
         }
         _ => {
             // Light parts, dark parts.
@@ -483,10 +523,19 @@ impl Editor {
             (Sheet::Animate, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.animate_ui(ui),
             (Sheet::Keys, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.keyframes_ui(ui),
             (Sheet::Adjust, Selection::Clip(id) | Selection::Overlay(id)) => {
+                let Some(on) = self.project.any_clip(id).map(|c| self.is_auto(c)) else { return };
+                let mut tapped = false;
+                if wide {
+                    tapped = ui.add_enabled_ui(!self.auto_busy(), |ui| widgets::wide_icon_button(ui, Some(widgets::Icon::Magic), if on { "Without auto" } else { "Auto" }, false).clicked()).inner;
+                    ui.add_space(widgets::gap::S);
+                }
                 let open = &mut self.adjust_open;
                 let Some(c) = self.project.any_clip_mut(id) else { return };
-                adjust_ui(ui, &mut c.adjust, wide, open);
+                tapped |= adjust_ui(ui, &mut c.adjust, wide, open, Some(on));
                 let look = SavedLook { name: String::new(), filter: c.filter, strength: c.filter_strength, adjust: c.adjust };
+                if tapped && !self.auto_busy() {
+                    self.auto_one(ui.ctx(), id);
+                }
                 self.look_actions(ui, look);
             }
             (Sheet::Adjust, Selection::Filter(id)) => {
@@ -495,7 +544,7 @@ impl Editor {
                 if wide {
                     widgets::note(ui, "Changes the colours of everything under this filter");
                 }
-                adjust_ui(ui, &mut f.adjust, wide, open);
+                adjust_ui(ui, &mut f.adjust, wide, open, None);
                 let look = SavedLook { name: String::new(), filter: f.filter, strength: f.strength, adjust: f.adjust };
                 self.look_actions(ui, look);
             }
@@ -958,6 +1007,10 @@ impl Editor {
                 Sheet::Adjust => !look.adjust.is_identity(),
                 _ => false,
             };
+            let several = self.project.clips.len() > 1 && matches!(self.selection, Selection::Clip(_));
+            if self.sheet == Sheet::Adjust && several && ui.add_enabled(!self.auto_busy(), |ui: &mut Ui| chip(ui, false, "Auto for all clips")).clicked() {
+                self.auto_all(&ctx);
+            }
             if self.sheet == Sheet::Adjust && ui.add_enabled(reset, |ui: &mut Ui| chip(ui, false, "Reset")).clicked() {
                 match self.selection {
                     Selection::Clip(id) | Selection::Overlay(id) => {

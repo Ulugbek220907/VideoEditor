@@ -88,7 +88,8 @@ inspector for wide ones).
   lines, and a 3 × 3 alignment pad puts a text or layer in any corner, edge or
   the centre with one tap
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
-  highlights, shadows
+  highlights, shadows, sharpness, matte, vignette and grain; or all of it in one
+  tap with *Auto*, for one clip or for every clip as it needs it
 - **Filters**: 21 looks in four groups, shown as live previews of the clip:
   *Basic* (mono, sepia, warm, cool, vivid, faded), *Film* (film, vintage,
   retro, matte, bleach), *Cinema* (cinematic, moody, dramatic, noir) and

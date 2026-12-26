@@ -747,6 +747,13 @@ pub struct Adjust {
     pub tint: f32,
     pub highlights: f32,
     pub shadows: f32,
+    /// These four go from 0 to 1.
+    pub sharpness: f32,
+    /// Black becomes grey, as on old prints.
+    pub fade: f32,
+    /// Darker corners.
+    pub vignette: f32,
+    pub grain: f32,
 }
 
 impl Adjust {

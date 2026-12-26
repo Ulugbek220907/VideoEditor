@@ -89,6 +89,13 @@ tap_node() {
       sleep 1.5
       return 0
     fi
+    # The message about a hanging home screen can be there before the setting
+    # that hides it.
+    if grep -q "isn't responding" "$out/ui.txt" && at=$(find_node "^Wait$"); then
+      echo "something of the system hangs, waiting for it"
+      # shellcheck disable=SC2086
+      adb shell input tap $at
+    fi
     sleep 1
   done
   return 1
