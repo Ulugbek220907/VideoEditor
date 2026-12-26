@@ -319,6 +319,7 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut AdjustOpen, aut
             let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
             color_wheel(ui.painter(), rect.center_top() + vec2(0.0, 28.0), open.colors || colors.iter().any(|c| *c != Default::default()));
             widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 4.0), "Colours", 11.5, if open.colors { ACCENT } else { TEXT }, rect.width() - 4.0);
+            widgets::named(&resp, ui, open.colors, t("Colours"));
             if resp.clicked() {
                 open.colors = true;
             }
@@ -339,6 +340,7 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut AdjustOpen, aut
                     adjust_icon(p, c, i, ink);
                 }
                 widgets::caption(p, rect.center_bottom() - vec2(0.0, 4.0), label, 11.5, ink, rect.width() - 4.0);
+                widgets::named(&resp, ui, on, t(label));
                 if resp.clicked() {
                     (open.setting, open.colors) = (i, false);
                     resp.scroll_to_me(None);

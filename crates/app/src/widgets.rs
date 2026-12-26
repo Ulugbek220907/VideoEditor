@@ -135,7 +135,7 @@ pub fn set_touch(ctx: &egui::Context, on: bool) {
 }
 
 /// Tells screen readers (and tests) what a drawn control is.
-fn named(resp: &Response, ui: &Ui, on: bool, name: &str) {
+pub fn named(resp: &Response, ui: &Ui, on: bool, name: &str) {
     let enabled = ui.is_enabled();
     resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, enabled, on, name));
     if on {
