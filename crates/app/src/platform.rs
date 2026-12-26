@@ -146,12 +146,18 @@ pub enum Files {
     Projects = 4,
 }
 
+/// Computers wait for their windows that ask for a file. In tests nobody is
+/// there to answer: they are closed at once, without a choice.
+#[cfg(not(target_os = "android"))]
+const NOBODY_THERE: bool = cfg!(test);
+
 /// Opens the system's picker. What was picked comes from [`picked`].
 /// Computers use it for saved projects only.
 #[cfg(not(target_os = "android"))]
 pub fn pick(files: Files, _many: bool) {
     if files == Files::Projects {
-        let file = rfd::FileDialog::new().set_title(t("Open a saved project")).add_filter(t("Projects with their files"), &[editor_core::bundle::ENDING]).pick_file();
+        let ask = || rfd::FileDialog::new().set_title(t("Open a saved project")).add_filter(t("Projects with their files"), &[editor_core::bundle::ENDING]).pick_file();
+        let file = if NOBODY_THERE { None } else { ask() };
         *PICKED.lock().unwrap() = Some(file.into_iter().collect());
     }
 }
@@ -215,7 +221,9 @@ pub use voices::{read_aloud, voices};
 /// Opens the system's settings for its voices.
 #[cfg(windows)]
 pub fn more_voices() {
-    let _ = open("ms-settings:speech");
+    if !NOBODY_THERE {
+        let _ = open("ms-settings:speech");
+    }
 }
 #[cfg(not(any(windows, target_os = "android")))]
 pub fn more_voices() {}
@@ -225,7 +233,8 @@ pub fn more_voices() {}
 #[cfg(not(target_os = "android"))]
 pub fn save_file(from: &Path, name: &str, _mime: &str) {
     let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
-    let answer = match rfd::FileDialog::new().set_file_name(name).add_filter(ending.to_uppercase(), &[&ending]).save_file() {
+    let ask = || rfd::FileDialog::new().set_file_name(name).add_filter(ending.to_uppercase(), &[&ending]).save_file();
+    let answer = match if NOBODY_THERE { None } else { ask() } {
         Some(to) => Some(std::fs::copy(from, &to).map(|_| Some(tf!("Saved as {file}", file = to.display()))).map_err(|e| e.to_string())),
         None => Some(Ok(None)),
     };
@@ -249,7 +258,8 @@ pub fn tell_language(_: &str) {}
 #[cfg(not(target_os = "android"))]
 pub fn choose_place(name: &str, _mime: &str) {
     let ending = Path::new(name).extension().map_or_else(String::new, |e| e.to_string_lossy().into_owned());
-    let place = rfd::FileDialog::new().set_file_name(name).add_filter(t("Projects with their files"), &[&ending]).save_file();
+    let ask = || rfd::FileDialog::new().set_file_name(name).add_filter(t("Projects with their files"), &[&ending]).save_file();
+    let place = if NOBODY_THERE { None } else { ask() };
     *PLACE.lock().unwrap() = Some(place);
 }
 

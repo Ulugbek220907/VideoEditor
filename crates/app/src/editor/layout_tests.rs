@@ -1080,16 +1080,20 @@ fn tappable(ctx: &egui::Context) -> Vec<Rect> {
 }
 
 /// Whatever is tapped, held, dragged and pinched, in whatever order and on
-/// whatever phone, the app goes on. `MONKEY=<rounds>` looks for longer.
+/// whatever phone, the app goes on. `MONKEY=<rounds>` looks for longer. When
+/// it stands still, what was done before that is told, and the test ends.
 #[test]
 fn nothing_one_does_ends_the_app() {
     let rounds: u64 = std::env::var("MONKEY").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
     let first: u64 = std::env::var("MONKEY_FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
     let next = std::sync::atomic::AtomicU64::new(first);
     let failed = std::sync::Mutex::new(Vec::new());
+    // What each worker does, and since when.
+    let logs = [(); 4].map(|_| std::sync::Mutex::new((std::time::Instant::now(), Vec::new())));
+    let last = |log: &[String]| log[log.len().saturating_sub(6)..].join(" > ");
     std::thread::scope(|s| {
-        for worker in 0..4 {
-            let (next, failed) = (&next, &failed);
+        let workers = [0, 1, 2, 3].map(|worker| {
+            let (next, failed, log) = (&next, &failed, &logs[worker]);
             s.spawn(move || {
                 let (shared, backend, tmp) = shared(&format!("monkey{worker}"));
                 loop {
@@ -1097,22 +1101,34 @@ fn nothing_one_does_ends_the_app() {
                     if round >= first + rounds {
                         break;
                     }
-                    let log = std::cell::RefCell::new(Vec::new());
-                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monkey(round, &shared, &backend, &log)));
+                    *log.lock().unwrap() = (std::time::Instant::now(), vec![format!("round {round}")]);
+                    let tell = |what: String| log.lock().unwrap().1.push(what);
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monkey(round, &shared, &backend, &tell)));
                     if done.is_err() {
-                        let log = log.borrow();
-                        failed.lock().unwrap().push(format!("round {round}: {}", log[log.len().saturating_sub(6)..].join(" > ")));
+                        failed.lock().unwrap().push(format!("round {round}: {}", last(&log.lock().unwrap().1)));
                     }
                 }
                 let _ = std::fs::remove_dir_all(&tmp);
-            });
+            })
+        });
+        while !workers.iter().all(|w| w.is_finished()) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            for (w, log) in workers.iter().zip(&logs) {
+                let log = log.lock().unwrap();
+                if !w.is_finished() && log.0.elapsed().as_secs() > 90 {
+                    use std::io::Write;
+                    // Past the test's own output, which is lost with it.
+                    let _ = writeln!(std::io::stderr(), "\nthe app stands still in {} > {}", log.1[0], last(&log.1));
+                    std::process::exit(1);
+                }
+            }
         }
     });
     let failed = failed.into_inner().unwrap();
     assert!(failed.is_empty(), "{} rounds ended the app:\n{}", failed.len(), failed.join("\n"));
 }
 
-fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, log: &std::cell::RefCell<Vec<String>>) {
+fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, tell: &dyn Fn(String)) {
     let mut dice = Dice(round.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEECE66D);
     let size = ((320 + dice.below(130)) as f32 + dice.part(), (520 + dice.below(440)) as f32 + dice.part());
     let mut p = match dice.below(4) {
@@ -1130,7 +1146,7 @@ fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, log: &st
     if dice.below(3) == 0 {
         p.add_text("😍", p.duration());
     }
-    log.borrow_mut().push(format!("{}x{}, {:.2} s", size.0, size.1, p.duration()));
+    tell(format!("{}x{}, {:.2} s", size.0, size.1, p.duration()));
     let path = shared.dirs.projects.join("monkey.json");
     std::fs::write(&path, p.to_json()).unwrap();
     let ctx = egui::Context::default();
@@ -1149,7 +1165,7 @@ fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, log: &st
             let pages = sheets(&mut editor);
             if !pages.is_empty() {
                 editor.sheet = pages[dice.below(pages.len())];
-                log.borrow_mut().push(format!("{:?} {:?}", editor.selection_title().0, editor.sheet));
+                tell(format!("{:?} {:?}", editor.selection_title().0, editor.sheet));
                 finger.step(&mut editor, 0.02, Vec::new());
             }
         }
@@ -1162,7 +1178,7 @@ fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, log: &st
         };
         let to = pos2(dice.part() * size.0, dice.part() * size.1);
         let what = dice.below(20);
-        log.borrow_mut().push(format!("{:?} at {:.0},{:.0} to {:.0},{:.0} in {:?}", ["tap", "hold", "swipe", "hold and drag", "pinch"][match what { 0..=11 => 0, 12 => 1, 13..=15 => 2, 16..=17 => 3, _ => 4 }], at.x, at.y, to.x, to.y, editor.sheet));
+        tell(format!("{:?} at {:.0},{:.0} to {:.0},{:.0} in {:?}", ["tap", "hold", "swipe", "hold and drag", "pinch"][match what { 0..=11 => 0, 12 => 1, 13..=15 => 2, 16..=17 => 3, _ => 4 }], at.x, at.y, to.x, to.y, editor.sheet));
         match what {
             0..=11 => finger.draw(&mut editor, 0.0, &[at]),
             12 => finger.draw(&mut editor, 0.6, &[at]),
