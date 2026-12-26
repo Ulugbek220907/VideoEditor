@@ -924,6 +924,7 @@ pub enum Icon {
     Front,
     Backward,
     Grid,
+    Compare,
     Magnet,
     Check,
     Close,
@@ -1150,6 +1151,12 @@ impl Icon {
                 line((3.0, -9.0), (3.0, 9.0));
                 line((-9.0, -3.0), (9.0, -3.0));
                 line((-9.0, 3.0), (9.0, 3.0));
+            }
+            Icon::Compare => {
+                // One half as it was, the other filled.
+                rect(-9.0, -7.0, 9.0, 7.0);
+                line((0.0, -10.0), (0.0, 10.0));
+                p.rect_filled(Rect::from_min_max(v(0.0, -7.0), v(9.0, 7.0)), 0, color);
             }
             Icon::Magnet => {
                 // A horseshoe magnet, poles up.

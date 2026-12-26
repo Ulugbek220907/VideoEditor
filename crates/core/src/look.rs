@@ -2,7 +2,7 @@
 //! clip (its filter at its strength plus its own adjustments).
 
 use crate::media::Frame;
-use crate::model::{Adjust, Filter};
+use crate::model::{Adjust, Filter, Shift};
 
 /// An affine colour transform: three rows of `[r, g, b, offset]`, with the
 /// offset in 0..255 units.
@@ -189,6 +189,7 @@ pub struct Grade {
     pub(crate) matrix: Option<[[i32; 4]; 3]>,
     pub(crate) curve: Option<Box<[u8; 256]>>,
     tint: Option<Box<[[i16; 3]; 256]>>,
+    hues: Option<Box<[[f32; 3]; HUES]>>,
     vignette: f32,
     grain: f32,
     seed: u32,
@@ -241,7 +242,8 @@ impl Grade {
             }
             lut
         });
-        Grade { matrix, curve, tint, vignette: look.vignette, grain: look.grain, seed }
+        let hues = (a.colors != [Shift::default(); 8]).then(|| hue_table(&a.colors));
+        Grade { matrix, curve, tint, hues, vignette: look.vignette, grain: look.grain, seed }
     }
 
     /// Whether the treatment depends on where a pixel is (vignette, grain).
@@ -270,6 +272,9 @@ impl Grade {
                 out[c] = (out[c] as i16 + t[c]).clamp(0, 255) as u8;
             }
         }
+        if let Some(hues) = &self.hues {
+            out = recolored(out, hues);
+        }
         out
     }
 
@@ -292,6 +297,67 @@ impl Grade {
         }
         out
     }
+}
+
+/// Steps around the colour wheel, for [`hue_table`].
+const HUES: usize = 1536;
+
+/// Turn (in steps of the wheel), saturation and light for every hue: the
+/// settings of the two named colours it is between, blending over smoothly.
+fn hue_table(colors: &[Shift; 8]) -> Box<[[f32; 3]; HUES]> {
+    let mut table = Box::new([[0.0; 3]; HUES]);
+    for (i, o) in table.iter_mut().enumerate() {
+        let hue = i as f32 * 360.0 / HUES as f32;
+        let k = (0..8).rev().find(|k| hue >= Adjust::COLORS[*k].1).unwrap_or(0);
+        let next = (k + 1) % 8;
+        let (from, to) = (Adjust::COLORS[k].1, if next == 0 { 360.0 } else { Adjust::COLORS[next].1 });
+        let t = (hue - from) / (to - from);
+        let t = t * t * (3.0 - 2.0 * t);
+        let mix = |f: fn(&Shift) -> f32| f(&colors[k]) * (1.0 - t) + f(&colors[next]) * t;
+        *o = [mix(|s| s.hue) * 30.0 / 360.0 * HUES as f32, mix(|s| s.saturation), mix(|s| s.light)];
+    }
+    table
+}
+
+/// A pixel with the settings for its hue. Greys have none and stay.
+#[inline]
+fn recolored(p: [u8; 3], hues: &[[f32; 3]; HUES]) -> [u8; 3] {
+    let [r, g, b] = p.map(|v| v as f32);
+    let (most, least) = (r.max(g).max(b), r.min(g).min(b));
+    let chroma = most - least;
+    if chroma < 1.0 {
+        return p;
+    }
+    const SIXTH: f32 = HUES as f32 / 6.0;
+    let hue = if most == r { (g - b) / chroma } else if most == g { 2.0 + (b - r) / chroma } else { 4.0 + (r - g) / chroma };
+    let hue = (hue * SIXTH).rem_euclid(HUES as f32);
+    let [turn, saturation, light] = hues[hue as usize % HUES];
+    if turn == 0.0 && saturation == 0.0 && light == 0.0 {
+        return p;
+    }
+    // Pale colours are only a hint of a hue, and the noise in greys is not
+    // one at all: they are changed less.
+    let pure = (chroma / most.max(1.0) * 2.5).min(1.0) * (chroma / 24.0).min(1.0);
+    let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+    let c = chroma * (1.0 + saturation * if saturation > 0.0 { pure } else { 1.0 });
+    let h = (hue + turn * pure).rem_euclid(HUES as f32) / SIXTH;
+    let x = c * (1.0 - (h % 2.0 - 1.0).abs());
+    let rgb = match h as u32 {
+        0 => [c, x, 0.0],
+        1 => [x, c, 0.0],
+        2 => [0.0, c, x],
+        3 => [0.0, x, c],
+        4 => [x, 0.0, c],
+        _ => [c, 0.0, x],
+    };
+    // As bright as it was, but for what is asked.
+    let was = luma([r, g, b]);
+    let l = was + light * pure * if light > 0.0 { (255.0 - was) * 0.6 } else { was * 0.7 };
+    let up = l - luma(rgb);
+    let (hi, lo) = (c + up, up);
+    // What no longer fits loses colour, not its hue.
+    let k = (if hi > 255.0 { (255.0 - l) / (hi - l) } else { 1.0f32 }).min(if lo < 0.0 { l / (l - lo) } else { 1.0 }).clamp(0.0, 1.0);
+    rgb.map(|v| (l + (v + up - l) * k + 0.5) as u8)
 }
 
 /// A cheap, well mixed hash of a pixel position and a frame seed (0..256).
@@ -460,6 +526,57 @@ pub fn graded(frame: &Frame, filter: Filter, strength: f32, adjust: &Adjust) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_colour_changes_and_the_others_stay() {
+        let with = |k: usize, shift: Shift| {
+            let mut a = Adjust::default();
+            a.colors[k] = shift;
+            Grade::new(Filter::None, 1.0, &a, 0)
+        };
+        let luma = |c: [u8; 3]| 0.2126 * c[0] as f32 + 0.7152 * c[1] as f32 + 0.0722 * c[2] as f32;
+        let spread = |c: [u8; 3]| c.iter().max().unwrap() - c.iter().min().unwrap();
+        let (leaf, sky, skin, wall) = ([70u32, 150, 60], [90u32, 140, 220], [220u32, 165, 125], [128u32, 126, 127]);
+        let raw = |c: [u32; 3]| c.map(|v| v as u8);
+        // Grey leaves; everything else as it was.
+        let grey = with(3, Shift { saturation: -1.0, ..Default::default() });
+        assert!(spread(grey.apply(leaf)) < 14, "{:?}", grey.apply(leaf));
+        assert!((luma(grey.apply(leaf)) - luma(raw(leaf))).abs() < 2.0);
+        for c in [sky, skin, wall] {
+            assert_eq!(grey.apply(c), raw(c));
+        }
+        // A darker and stronger sky.
+        let blue = with(5, Shift { saturation: 0.6, light: -0.5, ..Default::default() });
+        let deep = blue.apply(sky);
+        assert!(luma(deep) < luma(raw(sky)) - 20.0 && spread(deep) > spread(raw(sky)), "{deep:?}");
+        assert_eq!(blue.apply(skin), raw(skin));
+        // Skin turned a little to red, as bright as before.
+        let warm = with(1, Shift { hue: -0.5, ..Default::default() }).apply(skin);
+        assert!(warm[0] as i32 - warm[1] as i32 > 220 - 165 && (luma(warm) - luma(raw(skin))).abs() < 2.0, "{warm:?}");
+        // The strongest settings stay within what can be shown, all around.
+        for k in 0..8 {
+            for (hue, saturation, light) in [(1.0, 1.0, 1.0), (-1.0, 1.0, -1.0), (0.0, 1.0, 0.0)] {
+                let g = with(k, Shift { hue, saturation, light });
+                for c in [[255, 0, 0], [255, 128, 0], [255, 255, 0], [0, 255, 0], [0, 255, 255], [0, 0, 255], [128, 0, 255], [255, 0, 255], [250, 240, 238], [3, 0, 2]] {
+                    let _ = g.apply(c);
+                }
+                assert_eq!(g.apply(wall), g.apply(wall));
+                let near = g.apply(wall);
+                assert!((0..3).all(|i| (near[i] as i32 - wall[i] as i32).abs() <= 2), "greys take on colour: {near:?}");
+            }
+        }
+        // Neighbouring hues do not jump apart.
+        let g = with(3, Shift { hue: 1.0, saturation: 1.0, light: 0.5 });
+        let mut last = g.apply([200, 60, 60]);
+        for (from, to) in [([200, 60, 60], [200, 200, 60]), ([200, 200, 60], [60, 200, 60]), ([60, 200, 60], [60, 200, 200]), ([60, 200, 200], [60, 60, 200])] {
+            for s in 0..=140i32 {
+                let c = [0, 1, 2].map(|i: usize| (from[i] + (to[i] - from[i]) * s / 140) as u32);
+                let now = g.apply(c);
+                assert!((0..3).all(|i| (now[i] as i32 - last[i] as i32).abs() <= 9), "{c:?}: {last:?} then {now:?}");
+                last = now;
+            }
+        }
+    }
 
     /// A picture with all shades from `low` to `high`, coloured by `gain`.
     fn ramp(low: f32, high: f32, gain: [f32; 3]) -> Frame {

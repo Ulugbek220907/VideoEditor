@@ -423,7 +423,10 @@ impl Editor {
                 let label = if named { "" } else { tool.label };
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(t(label)).size(15.0).color(TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.to_all_button(ui));
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.compare_button(ui);
+                        self.to_all_button(ui);
+                    });
                 });
             }
             if self.sheet != Sheet::None {

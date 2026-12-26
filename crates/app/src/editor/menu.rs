@@ -158,18 +158,24 @@ impl Editor {
             });
             ui.menu_button(t("View"), |ui| {
                 let mut library = self.prefs.show_library;
-                if ui.checkbox(&mut library, "Media library").clicked() {
+                if ui.checkbox(&mut library, t("Media library")).clicked() {
                     self.prefs.show_library = library;
                     self.save_prefs();
                     ui.close();
                 }
                 let mut grid = self.grid;
-                if ui.checkbox(&mut grid, "Grid and coordinates  (G)").clicked() {
+                if ui.checkbox(&mut grid, t("Grid and coordinates  (G)")).clicked() {
                     self.grid = grid;
                     ui.close();
                 }
+                let mut zones = self.prefs.safe_zones;
+                if self.has_safe_zones() && ui.checkbox(&mut zones, t("Safe zones")).clicked() {
+                    self.prefs.safe_zones = zones;
+                    self.save_prefs();
+                    ui.close();
+                }
                 let mut snap = self.prefs.snap;
-                if ui.checkbox(&mut snap, "Snapping  (M)").clicked() {
+                if ui.checkbox(&mut snap, t("Snapping  (M)")).clicked() {
                     self.prefs.snap = snap;
                     self.save_prefs();
                     ui.close();

@@ -80,7 +80,7 @@ impl Editor {
         for (id, a) in found {
             let Some(c) = self.project.any_clip_mut(id) else { continue };
             // What is a matter of taste stays.
-            let made = Adjust { sharpness: c.adjust.sharpness, fade: c.adjust.fade, vignette: c.adjust.vignette, grain: c.adjust.grain, ..a };
+            let made = Adjust { sharpness: c.adjust.sharpness, fade: c.adjust.fade, vignette: c.adjust.vignette, grain: c.adjust.grain, colors: c.adjust.colors, ..a };
             if made != c.adjust {
                 self.autos.done.insert(id, (c.adjust, made));
                 c.adjust = made;

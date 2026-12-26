@@ -6,7 +6,7 @@ use super::{Editor, Selection, Sheet};
 use crate::lang::t;
 use crate::platform::haptic;
 use crate::timeline::Item;
-use crate::widgets::{self, strong, Icon, ACCENT, BG, DIM, ON_ACCENT, TEXT, WARN};
+use crate::widgets::{Hint, self, strong, Icon, ACCENT, BG, DIM, ON_ACCENT, TEXT, WARN};
 use editor_core::compose::{clip_quad, cover_scale, covers_frame, shape_quad};
 use editor_core::text::text_quad;
 use editor_core::{Clip, Crop, Fit, Overlay, ShapeItem, TextOverlay, Transform};
@@ -619,6 +619,11 @@ impl Editor {
         }
     }
 
+    /// Whether the video has the shape of the apps with buttons on it.
+    pub(super) fn has_safe_zones(&self) -> bool {
+        self.project.settings.aspect() < 0.65
+    }
+
     /// The outline, the handles, the guides and the numbers. Returns whether
     /// a button among them took the tap.
     #[allow(clippy::too_many_arguments)]
@@ -636,6 +641,9 @@ impl Editor {
                 painter.line_segment([pos2(x, rect.top()), pos2(x, rect.bottom())], stroke);
                 painter.line_segment([pos2(rect.left(), y), pos2(rect.right(), y)], stroke);
             }
+        }
+        if self.prefs.safe_zones && self.has_safe_zones() {
+            safe_zones(&painter, rect);
         }
         // The frame itself: a clear border, lit up on the sides the picture
         // was snapped flush to.
@@ -866,6 +874,45 @@ impl Editor {
         }
     }
 
+    /// The project without the colours that are being set, while the button
+    /// for comparing is held.
+    pub(super) fn compare_view(&mut self) -> Option<editor_core::Project> {
+        self.compared = std::mem::take(&mut self.comparing);
+        if !self.compared {
+            return None;
+        }
+        let mut plain = self.project.clone();
+        match self.selection {
+            Selection::Clip(id) | Selection::Overlay(id) => {
+                let c = plain.any_clip_mut(id)?;
+                (c.filter, c.adjust) = (editor_core::Filter::None, Default::default());
+            }
+            Selection::Filter(id) => plain.filters.retain(|f| f.id != id),
+            _ => return None,
+        }
+        Some(plain)
+    }
+
+    /// Shows the picture as it was for as long as it is held.
+    pub(super) fn compare_button(&mut self, ui: &mut Ui) {
+        if !matches!(self.sheet, Sheet::Adjust | Sheet::Filter) {
+            return;
+        }
+        let changed = match self.selection {
+            Selection::Clip(id) | Selection::Overlay(id) => self.project.any_clip(id).is_some_and(|c| c.filter != editor_core::Filter::None || !c.adjust.is_identity()),
+            Selection::Filter(_) => true,
+            _ => false,
+        };
+        if !changed {
+            return;
+        }
+        let resp = widgets::icon_button(ui, Icon::Compare, widgets::hit(ui)).hint("Hold to see it as it was");
+        self.comparing = resp.is_pointer_button_down_on();
+        if self.comparing != self.compared {
+            ui.ctx().request_repaint();
+        }
+    }
+
     /// Only the one clip, as it is in its file or as far as its crop keeps
     /// it, and the time in it.
     pub(super) fn alone(&self, id: u64, cropped: bool) -> Option<(editor_core::Project, f64)> {
@@ -944,6 +991,35 @@ fn grown(q: [Pos2; 4], by: f32) -> [Pos2; 4] {
         let d = p - c;
         p + x * by * d.dot(x).signum() + y * by * d.dot(y).signum()
     })
+}
+
+/// Shades what TikTok, Reels and Shorts lay over an upright video: their
+/// tabs above, a column of buttons on the right, the name and the text
+/// below. They all differ a little and change over time, so this keeps clear
+/// of about the most any of them takes.
+fn safe_zones(p: &egui::Painter, rect: Rect) {
+    const LEFT: f32 = 0.055;
+    const TOP: f32 = 0.11;
+    const BOTTOM: f32 = 0.8;
+    /// The column of buttons starts here, from this height on.
+    const COLUMN: (f32, f32) = (0.87, 0.42);
+    let at = |x: f32, y: f32| rect.min + rect.size() * vec2(x, y);
+    let shade = Color32::from_rgba_unmultiplied(255, 70, 90, 44);
+    for (a, b) in [((0.0, 0.0), (1.0, TOP)), ((0.0, BOTTOM), (1.0, 1.0)), ((0.0, TOP), (LEFT, BOTTOM)), ((1.0 - LEFT, TOP), (1.0, COLUMN.1)), ((COLUMN.0, COLUMN.1), (1.0, BOTTOM))] {
+        p.rect_filled(Rect::from_min_max(at(a.0, a.1), at(b.0, b.1)), 0, shade);
+    }
+    // What will be there, hinted at.
+    let ink = Color32::from_white_alpha(120);
+    let u = rect.width();
+    for k in 0..4 {
+        p.circle_filled(at((COLUMN.0 + 1.0) / 2.0, 0.48 + 0.085 * k as f32), u * 0.036, ink);
+    }
+    for (y, w) in [(0.835, 0.3), (0.865, 0.62), (0.888, 0.5)] {
+        p.rect_filled(Rect::from_min_size(at(LEFT, y), vec2(u * w, u * 0.02)), u * 0.01, ink);
+    }
+    for x in [0.36, 0.55] {
+        p.rect_filled(Rect::from_min_size(at(x, 0.065), vec2(u * 0.12, u * 0.02)), u * 0.01, ink);
+    }
 }
 
 #[cfg(test)]

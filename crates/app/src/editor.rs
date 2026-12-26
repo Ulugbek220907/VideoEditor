@@ -228,7 +228,7 @@ pub struct Editor {
     background_tab: usize,
     anim_tab: usize,
     filter_tab: usize,
-    adjust_open: usize,
+    adjust_open: sheets::AdjustOpen,
     autos: auto_ui::Autos,
     transitions: animate::TransitionTiles,
     /// Playing just a part, to show an animation: where it ends and where
@@ -249,6 +249,10 @@ pub struct Editor {
     follow: follow_ui::Follow,
     reading: read_ui::ReadPage,
     montage: montage_ui::MontagePage,
+    /// The button for comparing is held; and it was when the picture was
+    /// asked for.
+    comparing: bool,
+    compared: bool,
     /// What the video was started for, until there is something in it.
     goal: Option<Goal>,
     effect_tiles: effects_ui::EffectTiles,
@@ -348,7 +352,7 @@ impl Editor {
             background_tab: 0,
             anim_tab: 0,
             filter_tab: 0,
-            adjust_open: 0,
+            adjust_open: Default::default(),
             autos: Default::default(),
             transitions: Default::default(),
             stop_at: None,
@@ -363,6 +367,8 @@ impl Editor {
             reading: Default::default(),
             montage: Default::default(),
             goal: None,
+            comparing: false,
+            compared: false,
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,
@@ -529,7 +535,8 @@ impl Editor {
         // While a clip is being cropped its whole picture shows.
         let crop = self.crop_view();
         self.playing &= crop.is_none();
-        let other = crop.or_else(|| self.rest_view().map(|p| (p, self.time)));
+        let compare = self.compare_view();
+        let other = crop.or_else(|| compare.or_else(|| self.rest_view()).map(|p| (p, self.time)));
         let time = other.as_ref().map_or(self.time, |(_, t)| *t);
         let shown = other.as_ref().map_or(&self.project, |(p, _)| p);
         if *self.snapshot != *shown {

@@ -95,6 +95,11 @@ inspector for wide ones).
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
   highlights, shadows, sharpness, matte, vignette and grain; or all of it in one
   tap with *Auto*, for one clip or for every clip as it needs it
+- **Single colours**: hue, saturation and lightness of eight colours on their
+  own, for a deeper sky or greener grass with the skin left as it is
+- **Compare**: hold the button on the colour pages to see the picture without
+- **Safe zones**: shows on upright videos about what the buttons of TikTok,
+  Reels and Shorts will cover
 - **Filters**: 21 looks in four groups, shown as live previews of the clip:
   *Basic* (mono, sepia, warm, cool, vivid, faded), *Film* (film, vintage,
   retro, matte, bleach), *Cinema* (cinematic, moody, dramatic, noir) and

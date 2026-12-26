@@ -274,7 +274,8 @@ fn strength_ui(ui: &mut Ui, strength: &mut f32) {
 /// sliders on computers; on phones one at a time, chosen from a row.
 /// The settings of light and colour. `auto` is whether they were set by
 /// themselves, if that can be done here. Returns whether that was tapped.
-fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize, auto: Option<bool>) -> bool {
+fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut AdjustOpen, auto: Option<bool>) -> bool {
+    let colors = &mut a.colors;
     let mut all = [
         ("Brightness", &mut a.brightness),
         ("Contrast", &mut a.contrast),
@@ -295,8 +296,9 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize, auto: Op
         for (i, (label, value)) in all.into_iter().enumerate() {
             Slide::new(label, if i < ONE_WAY { -1.0 } else { 0.0 }..=1.0, &signed).neutral(0.0).ui(ui, value);
         }
+        section(ui, "Single colours");
+        single_colors(ui, colors, &mut open.color);
     } else {
-        *open = (*open).min(all.len() - 1);
         chip_rows(ui, false, "adjust", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             ui.add_space(-8.0);
@@ -309,9 +311,15 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize, auto: Op
                 widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 4.0), "Auto", 11.5, if on { ACCENT } else { TEXT }, rect.width() - 4.0);
                 tapped = resp.clicked();
             }
+            let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
+            color_wheel(ui.painter(), rect.center_top() + vec2(0.0, 28.0), open.colors || colors.iter().any(|c| *c != Default::default()));
+            widgets::caption(ui.painter(), rect.center_bottom() - vec2(0.0, 4.0), "Colours", 11.5, if open.colors { ACCENT } else { TEXT }, rect.width() - 4.0);
+            if resp.clicked() {
+                open.colors = true;
+            }
             for (i, (label, value)) in all.iter().enumerate() {
                 let (rect, resp) = ui.allocate_exact_size(vec2(76.0, 74.0), Sense::click());
-                let on = *open == i;
+                let on = open.setting == i && !open.colors;
                 let c = rect.center_top() + vec2(0.0, 28.0);
                 let ink = if on { ACCENT } else { TEXT };
                 let p = ui.painter();
@@ -327,15 +335,71 @@ fn adjust_ui(ui: &mut Ui, a: &mut Adjust, wide: bool, open: &mut usize, auto: Op
                 }
                 widgets::caption(p, rect.center_bottom() - vec2(0.0, 4.0), label, 11.5, ink, rect.width() - 4.0);
                 if resp.clicked() {
-                    *open = i;
+                    (open.setting, open.colors) = (i, false);
                     resp.scroll_to_me(None);
                 }
             }
         });
-        let (label, value) = &mut all[*open];
-        Slide::new(label, if *open < ONE_WAY { -1.0 } else { 0.0 }..=1.0, &signed).neutral(0.0).ui(ui, *value);
+        if open.colors {
+            single_colors(ui, colors, &mut open.color);
+        } else {
+            let (label, value) = &mut all[open.setting];
+            Slide::new(label, if open.setting < ONE_WAY { -1.0 } else { 0.0 }..=1.0, &signed).neutral(0.0).ui(ui, *value);
+        }
     }
     tapped
+}
+
+/// What the page for colours shows: one setting on phones, and one of the
+/// single colours.
+#[derive(Default)]
+pub(crate) struct AdjustOpen {
+    setting: usize,
+    colors: bool,
+    color: usize,
+}
+
+/// A colour of the wheel, `hue` in degrees.
+fn wheel(hue: f32) -> Color32 {
+    let [r, g, b] = egui::ecolor::rgb_from_hsv((hue / 360.0, 0.72, 0.95)).map(|v| (v * 255.0) as u8);
+    Color32::from_rgb(r, g, b)
+}
+
+/// The button for single colours: all of them in a ring.
+fn color_wheel(p: &egui::Painter, c: egui::Pos2, on: bool) {
+    p.circle_filled(c, 22.0, if on { ACCENT.gamma_multiply(0.18) } else { RAISED });
+    for k in 0..8 {
+        let at = c + Vec2::angled((k as f32 * 45.0 - 90.0).to_radians()) * 9.0;
+        p.circle_filled(at, 3.4, wheel(Adjust::COLORS[k].1));
+    }
+}
+
+/// One colour of the picture on its own: which one, and what becomes of it.
+fn single_colors(ui: &mut Ui, all: &mut [editor_core::Shift; 8], open: &mut usize) {
+    let size = widgets::hit(ui);
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        let width = (ui.available_width() / 8.0).min(size + 8.0);
+        for (k, (name, hue)) in Adjust::COLORS.into_iter().enumerate() {
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, size), Sense::click());
+            let (p, c, r) = (ui.painter(), rect.center(), (width / 2.0 - 5.0).min(13.0));
+            p.circle_filled(c, r, wheel(hue));
+            if *open == k {
+                p.circle_stroke(c, r + 3.5, Stroke::new(2.0, TEXT));
+            }
+            // A point in those that were changed.
+            if all[k] != Default::default() {
+                p.circle_filled(c, 3.5, Color32::from_black_alpha(190));
+            }
+            if resp.hint(name).clicked() {
+                *open = k;
+            }
+        }
+    });
+    let s = &mut all[(*open).min(7)];
+    for (label, value) in [("Hue", &mut s.hue), ("Saturation", &mut s.saturation), ("Lightness", &mut s.light)] {
+        Slide::new(label, -1.0..=1.0, &signed).neutral(0.0).ui(ui, value);
+    }
 }
 
 /// Small drawings for the colour settings, in their order.
@@ -716,8 +780,12 @@ impl Editor {
             let mut snap = self.prefs.snap;
             switch(ui, "Snapping", "Things lock onto the playhead and each other", &mut snap);
             switch(ui, "Grid", "Lines over the picture for lining things up", &mut self.grid);
-            if snap != self.prefs.snap {
-                self.prefs.snap = snap;
+            let mut zones = self.prefs.safe_zones;
+            if self.has_safe_zones() {
+                switch(ui, "Safe zones", "About what the buttons of TikTok, Reels and Shorts cover", &mut zones);
+            }
+            if (snap, zones) != (self.prefs.snap, self.prefs.safe_zones) {
+                (self.prefs.snap, self.prefs.safe_zones) = (snap, zones);
                 self.save_prefs();
             }
             return;

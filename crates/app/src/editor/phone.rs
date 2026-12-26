@@ -291,6 +291,7 @@ impl Editor {
         ui.painter().add(egui::Shape::line(vec![c + vec2(-6.0, 0.5), c + vec2(-1.8, 5.0), c + vec2(6.5, -4.5)], Stroke::new(2.4, ON_ACCENT)));
         let beside = Rect::from_min_max(pos2(header.center().x, header.top()), pos2(header.right() - 32.0 - gap::S, header.bottom()));
         let mut corner = ui.new_child(egui::UiBuilder::new().max_rect(beside).layout(egui::Layout::right_to_left(egui::Align::Center)));
+        self.compare_button(&mut corner);
         self.to_all_button(&mut corner);
         widgets::scroll_down(ui).max_height(max).min_scrolled_height(max).id_salt(("sheet-scroll", self.sheet.title())).show(ui, |ui| {
             let room = ui.max_rect().width();

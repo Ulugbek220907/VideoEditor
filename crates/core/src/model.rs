@@ -755,9 +755,30 @@ pub struct Adjust {
     /// Darker corners.
     pub vignette: f32,
     pub grain: f32,
+    /// Single colours, in the order of [`Adjust::COLORS`].
+    #[serde(skip_serializing_if = "no_shifts")]
+    pub colors: [Shift; 8],
+}
+
+/// What is done to one colour of a picture, each -1..1.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Shift {
+    /// Towards the colours next to it: red to pink or to orange.
+    pub hue: f32,
+    pub saturation: f32,
+    pub light: f32,
+}
+
+fn no_shifts(all: &[Shift; 8]) -> bool {
+    *all == [Shift::default(); 8]
 }
 
 impl Adjust {
+    /// The colours that can be changed on their own, with their place on the
+    /// colour wheel in degrees. Orange is where skin is.
+    pub const COLORS: [(&'static str, f32); 8] = [("Red", 0.0), ("Orange", 30.0), ("Yellow", 58.0), ("Green", 120.0), ("Aqua", 180.0), ("Blue", 220.0), ("Purple", 270.0), ("Pink", 318.0)];
+
     pub fn is_identity(&self) -> bool {
         *self == Adjust::default()
     }

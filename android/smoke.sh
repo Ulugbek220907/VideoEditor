@@ -45,12 +45,22 @@ fail() {
     grep -vE "^ *$|libart|memory near" "$out/threads.txt" | cut -c1-170 | head -260 || true
   fi
   adb logcat -d > "$out/logcat.txt" || true
+  echo "What the system ended, and why:"
+  grep -iE "lowmemorykiller|lmkd|ActivityManager: (Killing|Process)|has died|avc: .*$id" "$out/logcat.txt" | cut -c1-260 | tail -25 || true
+  adb shell cat /proc/meminfo | head -3 || true
   grep -E " editor *:|panicked|FATAL|Fatal signal|DEBUG *:|ANR in|Input dispatching" "$out/logcat.txt" | cut -c1-300 | tail -80 || true
   if [ -f "$out/ui.txt" ]; then
     echo "On the screen:"
     grep -oE '(text|content-desc)="[^"]+"' "$out/ui.txt" | sort -u | head -40 || true
   fi
   exit 1
+}
+# What the app takes, and what the device has left, in MB.
+memory() {
+  local own left
+  own=$(adb shell dumpsys meminfo "$id" | grep -oE "TOTAL PSS: *[0-9]+" | grep -oE "[0-9]+$" || true)
+  left=$(adb shell cat /proc/meminfo | awk '/MemAvailable/ { print int($2 / 1024) }' || true)
+  echo "memory $1: the app has $((${own:-0} / 1024)) MB, $left MB are left"
 }
 # The app is there, in front, and answers.
 alive() {
@@ -211,6 +221,7 @@ sleep 1
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 
+memory "with a video and a text"
 echo "--- captions from speech"
 tap 284 -32 2
 shot 8-captions
@@ -218,6 +229,7 @@ tap 206 -166 2
 shot 8-captions-speech
 tap 206 -86 1
 shot 8-captions-listening
+memory "while listening"
 heard=""
 for _ in $(seq 60); do
   heard=$(adb logcat -d | grep -oE "captions: [0-9]+ lines .*" | tail -1 || true)
@@ -229,6 +241,7 @@ echo "$heard"
 echo "$heard" | grep -qE "captions: [3-6] lines" || fail "no captions from what is said"
 sleep 1
 alive "captions"
+memory "after listening"
 shot 8-captions-written
 adb shell input keyevent KEYCODE_BACK
 sleep 1
