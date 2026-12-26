@@ -53,6 +53,8 @@ pub(crate) enum Sheet {
     Read,
     /// A video made of all clips.
     Montage,
+    /// All clips side by side.
+    Arrange,
     /// Shaky videos made calm.
     Steady,
     Language,
@@ -107,6 +109,7 @@ impl Sheet {
             Sheet::Follow => "Follow",
             Sheet::Read => "Read aloud",
             Sheet::Montage => "Auto edit",
+            Sheet::Arrange => "Arrange",
             Sheet::Steady => "Stabilise",
             Sheet::Record => "Voice-over",
         }
@@ -572,6 +575,7 @@ impl Editor {
             (Sheet::Pauses, selection) => self.pauses_ui(ui, selection),
             (Sheet::Steady, Selection::Clip(id) | Selection::Overlay(id)) => self.steady_ui(ui, id),
             (Sheet::Montage, _) => self.montage_ui(ui),
+            (Sheet::Arrange, _) => self.arrange_ui(ui),
             (Sheet::Read, Selection::Text(_)) => self.read_ui(ui),
             (Sheet::Follow, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.follow_ui(ui),
             (Sheet::AddShape, _) => {

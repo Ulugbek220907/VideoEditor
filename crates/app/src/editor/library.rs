@@ -201,14 +201,14 @@ impl Editor {
                 let name = crate::timeline::file_name(path);
                 let clip = ui.painter().with_clip_rect(Rect::from_min_max(pos2(rect.left(), pic.bottom()), rect.max));
                 clip.text(pos2(rect.left() + 2.0, pic.bottom() + 3.0), Align2::LEFT_TOP, &name, FontId::proportional(11.0), TEXT);
-                let hovered = resp.hovered();
+                let hovered = resp.hovered() || resp.clicked();
                 if hovered {
                     ui.painter().rect_stroke(pic, 6, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
                     // "+" adds it at the playhead.
                     let plus = Rect::from_center_size(pic.right_top() + vec2(-14.0, 14.0), vec2(22.0, 22.0));
                     ui.painter().circle_filled(plus.center(), 11.0, ACCENT);
                     Icon::Plus.paint(&ui.painter().with_clip_rect(plus), plus.center(), Color32::BLACK);
-                    let over_plus = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| plus.contains(p));
+                    let over_plus = widgets::pointer(&ctx).is_some_and(|p| plus.contains(p));
                     if resp.clicked() && over_plus {
                         action = Some((path.clone(), Pick::Media));
                     }
@@ -311,8 +311,8 @@ impl Editor {
             let plus = Rect::from_center_size(rect.right_center() - vec2(18.0, 0.0), vec2(26.0, 26.0));
             ui.painter().circle_filled(plus.center(), 12.0, if resp.hovered() { ACCENT } else { RAISED });
             Icon::Plus.paint(&ui.painter().with_clip_rect(plus), plus.center(), if resp.hovered() { Color32::BLACK } else { TEXT });
-            let over_plus = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| plus.contains(p));
-            if resp.hovered() && remove_button(ui, plus.center() - vec2(28.0, 0.0), &resp) {
+            let over_plus = widgets::pointer(ui.ctx()).is_some_and(|p| plus.contains(p));
+            if (resp.hovered() || resp.clicked()) && remove_button(ui, plus.center() - vec2(28.0, 0.0), &resp) {
                 remove = Some(path.clone());
             } else if (resp.clicked() && over_plus) || resp.double_clicked() {
                 add = Some(path.clone());
@@ -554,7 +554,7 @@ impl Editor {
 /// The bin on a file under the mouse. Returns whether it was clicked.
 fn remove_button(ui: &Ui, at: egui::Pos2, item: &egui::Response) -> bool {
     let rect = Rect::from_center_size(at, vec2(22.0, 22.0));
-    let over = ui.input(|i| i.pointer.hover_pos()).is_some_and(|p| rect.contains(p));
+    let over = widgets::pointer(ui.ctx()).is_some_and(|p| rect.contains(p));
     ui.painter().circle_filled(at, 11.0, if over { widgets::DANGER } else { Color32::from_black_alpha(190) });
     Icon::Trash.paint_sized(&ui.painter().with_clip_rect(rect), at, if over { Color32::BLACK } else { TEXT }, 0.62);
     over && item.clicked()

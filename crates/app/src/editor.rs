@@ -12,6 +12,7 @@
 //! * `export_ui` - the export dialog
 
 mod animate;
+mod arrange_ui;
 mod export_ui;
 mod follow_ui;
 mod auto_ui;
@@ -249,10 +250,14 @@ pub struct Editor {
     follow: follow_ui::Follow,
     reading: read_ui::ReadPage,
     montage: montage_ui::MontagePage,
+    arrange: arrange_ui::ArrangePage,
     /// The button for comparing is held; and it was when the picture was
     /// asked for.
     comparing: bool,
     compared: bool,
+    /// Where everything is on the timeline, for the tests.
+    #[cfg(test)]
+    pub(crate) seen: Vec<(crate::timeline::Item, egui::Rect)>,
     /// What the video was started for, until there is something in it.
     goal: Option<Goal>,
     effect_tiles: effects_ui::EffectTiles,
@@ -366,7 +371,10 @@ impl Editor {
             follow: Default::default(),
             reading: Default::default(),
             montage: Default::default(),
+            arrange: Default::default(),
             goal: None,
+            #[cfg(test)]
+            seen: Vec::new(),
             comparing: false,
             compared: false,
             effect_tiles: Default::default(),

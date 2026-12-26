@@ -287,6 +287,10 @@ impl Editor {
         let height = self.timeline_height();
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::click_and_drag());
         let before = self.geometry(rect);
+        #[cfg(test)]
+        {
+            self.seen = before.clips.iter().copied().chain(before.others.iter().map(|p| (p.item, p.rect))).collect();
+        }
 
         // Mouse wheel / touchpad: scroll the time (or the lanes), Ctrl zooms.
         if resp.hovered() || matches!(self.tl.drag, Drag::Pinch) {
@@ -308,7 +312,7 @@ impl Editor {
         }
 
         // --- gestures ---
-        if let Some(p) = ui.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos())) {
+        if let Some(p) = widgets::pointer(ui.ctx()) {
             self.tl.pointer = p;
         }
         let pos = self.tl.pointer;
@@ -402,10 +406,11 @@ impl Editor {
                     let n = self.project.clips.len();
                     let row_w = n as f32 * (TILE + TILE_GAP) - TILE_GAP;
                     let speed = edge_speed(pos.x, rect);
-                    let mut row_x = row_x - speed * dt as f32;
-                    // Keep the row on screen.
-                    let (lo, hi) = (rect.right() - EDGE - row_w, rect.left() + EDGE);
-                    row_x = if lo < hi { row_x.clamp(lo, hi) } else { row_x.clamp(hi - row_w / 2.0, hi) };
+                    // A finger at the edge brings in what is beyond it, up to
+                    // the row's end. The row never moves by itself: the clip
+                    // that was picked up stays under the finger.
+                    let moved = row_x - speed * dt as f32;
+                    let row_x = if speed > 0.0 { moved.max(row_x.min(rect.right() - EDGE - row_w)) } else { moved.min(row_x.max(rect.left() + EDGE)) };
                     if speed != 0.0 {
                         ctx.request_repaint();
                     }

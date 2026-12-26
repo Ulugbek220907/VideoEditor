@@ -107,6 +107,12 @@ pub fn hit(ui: &Ui) -> f32 {
     if touch(ui.ctx()) { FINGER } else { CLICK }
 }
 
+/// Where the mouse or the finger is. A finger that was just lifted is where
+/// it was last, which is where it dropped what it held.
+pub fn pointer(ctx: &egui::Context) -> Option<egui::Pos2> {
+    ctx.input(|i| i.pointer.interact_pos().or(i.pointer.latest_pos()))
+}
+
 /// Whether the controls are made for fingers.
 pub fn touch(ctx: &egui::Context) -> bool {
     ctx.data(|d| d.get_temp(egui::Id::NULL.with("touch"))).unwrap_or(false)
@@ -925,6 +931,7 @@ pub enum Icon {
     Backward,
     Grid,
     Compare,
+    Arrange,
     Magnet,
     Check,
     Close,
@@ -1151,6 +1158,13 @@ impl Icon {
                 line((3.0, -9.0), (3.0, 9.0));
                 line((-9.0, -3.0), (9.0, -3.0));
                 line((-9.0, 3.0), (9.0, 3.0));
+            }
+            Icon::Arrange => {
+                // Tiles, one of them on its way to another place.
+                for (x, y) in [(-9.0, -9.0), (-9.0, 1.5), (1.5, 1.5)] {
+                    rect(x, y, x + 7.5, y + 7.5);
+                }
+                p.rect_filled(Rect::from_min_max(v(3.0, -10.5), v(10.5, -3.0)), 1.5 * k, color);
             }
             Icon::Compare => {
                 // One half as it was, the other filled.

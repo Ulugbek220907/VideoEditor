@@ -75,6 +75,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > CUT AND ARRANGE
 > • A finished video from your photos and clips in one tap, cut to the beat of your music
 > • Trim, split, freeze and reorder clips with your thumb
+> • Move, copy or delete many clips at once on one page
 > • Shaky videos made steady
 > • Speed from 0.1x to 10x, or changing along a curve
 > • Play clips backwards

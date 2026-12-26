@@ -58,7 +58,7 @@ fail() {
 # What the app takes, and what the device has left, in MB.
 memory() {
   local own left
-  own=$(adb shell dumpsys meminfo "$id" | grep -oE "TOTAL PSS: *[0-9]+" | grep -oE "[0-9]+$" || true)
+  own=$(adb shell dumpsys meminfo "$id" | grep -oE "TOTAL( PSS)?: *[0-9]+" | head -1 | grep -oE "[0-9]+$" || true)
   left=$(adb shell cat /proc/meminfo | awk '/MemAvailable/ { print int($2 / 1024) }' || true)
   echo "memory $1: the app has $((${own:-0} / 1024)) MB, $left MB are left"
 }
@@ -381,7 +381,7 @@ echo "--- a wide video in full screen"
 held() { adb shell dumpsys window displays | grep -oE "cur=[0-9]+x[0-9]+" | head -1 | tr -c '0-9\n' ' ' | awk '{ print ($1 > $2) ? "sideways" : "upright" }'; }
 tap 206 400 5
 tap -138 63 2
-tap 130 -174 2
+tap 130 -214 2
 shot 18-wide
 adb shell input keyevent KEYCODE_BACK
 sleep 1

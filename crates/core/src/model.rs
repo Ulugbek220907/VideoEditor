@@ -1646,6 +1646,47 @@ impl Project {
         true
     }
 
+    /// Moves several clips, in the order they have, to before the one that is
+    /// `before` now (or to the end). Returns whether that changed anything.
+    pub fn move_clips(&mut self, ids: &[u64], before: usize) -> bool {
+        let was: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let at = self.clips.iter().take(before).filter(|c| !ids.contains(&c.id)).count();
+        let (moved, mut rest): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips).into_iter().partition(|c| ids.contains(&c.id));
+        rest.splice(at..at, moved);
+        self.clips = rest;
+        !self.clips.iter().map(|c| c.id).eq(was)
+    }
+
+    /// Copies several clips, all together to after the last of them. Returns
+    /// the copies.
+    pub fn duplicate_clips(&mut self, ids: &[u64]) -> Vec<u64> {
+        let Some(last) = self.clips.iter().rposition(|c| ids.contains(&c.id)) else { return Vec::new() };
+        let mut copies: Vec<Clip> = self.clips.iter().filter(|c| ids.contains(&c.id)).cloned().collect();
+        for c in &mut copies {
+            c.id = self.new_id();
+        }
+        let new = copies.iter().map(|c| c.id).collect();
+        self.clips.splice(last + 1..last + 1, copies);
+        new
+    }
+
+    /// Puts all clips in another order. There is always a change with more
+    /// than one of them.
+    pub fn shuffle_clips(&mut self, seed: u64) {
+        let was: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let mut n = seed | 1;
+        for i in (1..self.clips.len()).rev() {
+            // xorshift
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            self.clips.swap(i, (n % (i as u64 + 1)) as usize);
+        }
+        if self.clips.len() > 1 && self.clips.iter().map(|c| c.id).eq(was) {
+            self.clips.rotate_left(1);
+        }
+    }
+
     /// Splits the clip under timeline time `t` in two. Returns the id of the
     /// new second half, or `None` when `t` is too close to a clip edge.
     pub fn split_at(&mut self, t: f64) -> Option<u64> {
@@ -2813,5 +2854,37 @@ mod tests {
         assert_eq!(p.audio[0].src_out, 10.0);
         let second = p.audio.iter().find(|x| x.id == b).unwrap();
         assert_eq!((second.start, second.src_in, second.src_out), (12.0, 10.0, 30.0));
+    }
+
+    #[test]
+    fn several_clips_at_once() {
+        let info = MediaInfo { duration: 4.0, width: 100, height: 100, has_video: true, has_audio: false };
+        let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+        let ids: Vec<u64> = (0..6).map(|i| p.add_clip(format!("{i}.mp4").into(), ClipKind::Video, &info, None)).collect();
+        let order = |p: &Project| p.clips.iter().map(|c| c.name().chars().next().unwrap()).collect::<String>();
+        // Clicked in any order, they keep theirs.
+        assert!(p.move_clips(&[ids[4], ids[1]], 3));
+        assert_eq!(order(&p), "021435");
+        assert!(p.move_clips(&[ids[0]], 6));
+        assert_eq!(order(&p), "214350");
+        // To where they are already.
+        assert!(!p.move_clips(&[ids[1], ids[4]], 2) && !p.move_clips(&[ids[1], ids[4]], 1));
+        assert!(p.move_clips(&[ids[0], ids[5]], 0));
+        assert_eq!(order(&p), "502143");
+        let copies = p.duplicate_clips(&[ids[2], ids[5]]);
+        assert_eq!((order(&p).as_str(), copies.len()), ("50252143", 2));
+        assert!(copies.iter().all(|c| !ids.contains(c)));
+        let before = order(&p);
+        for seed in 0..20 {
+            let was = order(&p);
+            p.shuffle_clips(seed);
+            assert_ne!(order(&p), was);
+        }
+        let sorted = |s: &str| {
+            let mut c: Vec<char> = s.chars().collect();
+            c.sort_unstable();
+            c
+        };
+        assert_eq!(sorted(&order(&p)), sorted(&before));
     }
 }

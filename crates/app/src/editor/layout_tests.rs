@@ -544,3 +544,167 @@ fn every_word_can_be_translated() {
     assert!(plain.is_empty(), "{} texts are never translated:\n{plain:#?}", plain.len());
     assert!(missing.is_empty(), "{} texts have no translations:\n{missing:#?}", missing.len());
 }
+
+/// A finger on the screen, as phones report it.
+struct Finger<'a> {
+    ctx: &'a egui::Context,
+    shared: &'a Shared,
+    size: (f32, f32),
+    now: f64,
+}
+
+impl Finger<'_> {
+    /// Lets time pass, with what the finger did at its start.
+    fn step(&mut self, editor: &mut Editor, seconds: f64, events: Vec<egui::Event>) {
+        self.now += seconds;
+        let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(pos2(0.0, 0.0), vec2(self.size.0, self.size.1))), time: Some(self.now), events, ..Default::default() };
+        let mut shown = self.ctx.run_ui(input, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
+                editor.ui(ui, self.shared);
+            });
+        });
+        shown.textures_delta.clear();
+    }
+
+    /// Goes down at the first place, rests there, then goes on to the others.
+    fn draw(&mut self, editor: &mut Editor, rest: f64, way: &[egui::Pos2]) {
+        let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        let (first, last) = (way[0], way[way.len() - 1]);
+        self.step(editor, 0.02, vec![touch(egui::TouchPhase::Start, first), egui::Event::PointerMoved(first), button(first, true)]);
+        let mut left = rest;
+        while left > 0.0 {
+            self.step(editor, 0.02, Vec::new());
+            left -= 0.02;
+        }
+        for pair in way.windows(2) {
+            for k in 1..=8 {
+                let at = pair[0] + (pair[1] - pair[0]) * k as f32 / 8.0;
+                self.step(editor, 0.02, vec![touch(egui::TouchPhase::Move, at), egui::Event::PointerMoved(at)]);
+            }
+        }
+        self.step(editor, 0.02, vec![touch(egui::TouchPhase::End, last), button(last, false), egui::Event::PointerGone]);
+        self.step(editor, 0.3, Vec::new());
+    }
+}
+
+/// On the page with all clips a tap chooses, a swipe scrolls, and resting on
+/// a clip picks it up.
+#[test]
+fn clips_are_arranged_with_a_finger() {
+    let (shared, backend, tmp) = shared("arrange");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    let ids: Vec<u64> = (0..24).map(|i| p.add_clip(PathBuf::from(format!("{i}.jpg")), ClipKind::Image, &photo, None)).collect();
+    let path = shared.dirs.projects.join("arrange.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    editor.sheet = Sheet::Arrange;
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size: (412.0, 915.0), now: 1.0 };
+    for _ in 0..4 {
+        finger.step(&mut editor, 0.02, Vec::new());
+    }
+    assert!(widgets::touch(&ctx));
+    let order = |e: &Editor| e.project.clips.iter().map(|c| c.id).collect::<Vec<_>>();
+    let at = |e: &Editor, i: usize| e.arrange.places[i].center();
+
+    // Taps choose, and the preview goes to the clip.
+    let place = at(&editor, 1);
+    finger.draw(&mut editor, 0.0, &[place]);
+    assert_eq!(editor.arrange.chosen, [ids[1]]);
+    assert!((editor.time - editor_core::IMAGE_DURATION).abs() < 1e-6);
+    let place = at(&editor, 2);
+    finger.draw(&mut editor, 0.0, &[place]);
+    assert_eq!(editor.arrange.chosen, [ids[1], ids[2]]);
+
+    // A swipe over the clips scrolls and changes nothing.
+    let (from, top) = (at(&editor, 4), at(&editor, 0).y);
+    finger.draw(&mut editor, 0.0, &[from, from - vec2(0.0, 90.0)]);
+    assert_eq!((order(&editor), editor.arrange.chosen.len()), (ids.clone(), 2));
+    let moved = top - at(&editor, 0).y;
+    assert!(moved > 60.0, "the page scrolled by {moved}");
+
+    let settle = |finger: &mut Finger, editor: &mut Editor| (0..150).for_each(|_| finger.step(editor, 0.02, Vec::new()));
+    settle(&mut finger, &mut editor);
+    // And back to the first ones.
+    finger.draw(&mut editor, 0.0, &[pos2(200.0, 700.0), pos2(200.0, 880.0)]);
+    settle(&mut finger, &mut editor);
+
+    // Resting picks up both chosen ones; the page stays where it is.
+    let top = at(&editor, 4).y;
+    let (from, to) = (at(&editor, 2), at(&editor, 6));
+    finger.draw(&mut editor, 0.4, &[from, to + vec2(20.0, 0.0)]);
+    assert_eq!(at(&editor, 4).y, top);
+    let mut wanted = ids.clone();
+    let both: Vec<u64> = wanted.drain(1..3).collect();
+    wanted.splice(5..5, both);
+    assert_eq!(order(&editor), wanted);
+    // One step back is all it takes.
+    assert_eq!(editor.undo.len(), 1);
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The gestures of both timelines, as a finger does them: on a phone, and on
+/// a computer with a touch screen.
+#[test]
+fn timelines_follow_a_finger() {
+    use crate::timeline::Item;
+    let (shared, backend, tmp) = shared("fingers");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    let ids: Vec<u64> = (0..4).map(|i| p.add_clip(PathBuf::from(format!("{i}.jpg")), ClipKind::Image, &photo, None)).collect();
+    let text = p.add_text("Hello", 0.5);
+    let path = shared.dirs.projects.join("fingers.json");
+    for phone in [true, false] {
+        std::fs::write(&path, p.to_json()).unwrap();
+        let ctx = egui::Context::default();
+        widgets::apply_theme(&ctx);
+        ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), phone));
+        let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+        let mut finger = Finger { ctx: &ctx, shared: &shared, size: if phone { (412.0, 915.0) } else { (1400.0, 860.0) }, now: 1.0 };
+        let settle = |finger: &mut Finger, editor: &mut Editor| (0..60).for_each(|_| finger.step(editor, 0.02, Vec::new()));
+        settle(&mut finger, &mut editor);
+        let rect = |e: &Editor, item: Item| e.seen.iter().find(|(i, _)| *i == item).unwrap().1;
+        let zoom = editor.zoom;
+
+        // A text goes where it is dropped: a second later.
+        let from = rect(&editor, Item::Text(text)).center();
+        finger.draw(&mut editor, 0.6, &[from, from + vec2(zoom, 0.0)]);
+        let start = editor.project.texts[0].start;
+        assert!((1.3..1.7).contains(&start), "phone {phone}: the text starts at {start}");
+        settle(&mut finger, &mut editor);
+
+        // Picked up and put down again, a clip stays where it was.
+        let first = rect(&editor, Item::Clip(ids[0]));
+        let from = pos2(first.left() + 60.0, first.center().y);
+        finger.draw(&mut editor, 0.8, &[from]);
+        let order: Vec<u64> = editor.project.clips.iter().map(|c| c.id).collect();
+        assert_eq!(order, ids, "phone {phone}: nothing was moved");
+        settle(&mut finger, &mut editor);
+
+        // The first clip goes behind the second one.
+        let first = rect(&editor, Item::Clip(ids[0]));
+        let from = pos2(first.left() + 60.0, first.center().y);
+        let to = if phone { from + vec2(75.0, 0.0) } else { rect(&editor, Item::Clip(ids[1])).right_center() - vec2(10.0, 0.0) };
+        finger.draw(&mut editor, 0.6, &[from, to]);
+        let order: Vec<u64> = editor.project.clips.iter().map(|c| c.id).collect();
+        assert_eq!(order, [ids[1], ids[0], ids[2], ids[3]], "phone {phone}");
+        settle(&mut finger, &mut editor);
+
+        // The end of the text is pulled in by half a second.
+        editor.time = editor.project.texts[0].start + editor.project.texts[0].duration - 1.0;
+        editor.select(Selection::Text(text));
+        settle(&mut finger, &mut editor);
+        let before = editor.project.texts[0].duration;
+        let zoom = editor.zoom;
+        let bar = rect(&editor, Item::Text(text));
+        let edge = bar.right_center() + vec2(if phone { 8.0 } else { -2.0 }, 0.0);
+        finger.draw(&mut editor, 0.0, &[edge, edge - vec2(zoom * 0.5, 0.0)]);
+        let shorter = before - editor.project.texts[0].duration;
+        assert!((0.3..0.7).contains(&shorter), "phone {phone}: shorter by {shorter}");
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}

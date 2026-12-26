@@ -421,6 +421,10 @@ impl Editor {
                 }
             }
         }
+        #[cfg(test)]
+        {
+            self.seen = v.items.iter().map(|(item, _, r)| (*item, *r)).collect();
+        }
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
         let dragging = !matches!(self.desk.drag, DeskDrag::None | DeskDrag::Press { .. });
 
@@ -450,7 +454,7 @@ impl Editor {
 
         // --- the mouse ---
         let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
-        let pos = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
+        let pos = widgets::pointer(ui.ctx()).unwrap_or(rect.center());
         let mut action = None;
         if pressed && resp.is_pointer_button_down_on() {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
@@ -1172,7 +1176,7 @@ impl Editor {
                 let x = v.x(if slot < n { v.spans[slot].start } else { v.spans.last().map_or(0.0, |s| s.end) });
                 p.rect_filled(Rect::from_center_size(pos2(x, main.center().y), vec2(4.0, main.height() + 6.0)), 2, ACCENT);
                 let w = (length as f32 * v.zoom).clamp(40.0, 180.0);
-                let pointer = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(main.center());
+                let pointer = widgets::pointer(ctx).unwrap_or(main.center());
                 let r = Rect::from_center_size(pos2(pointer.x, main.center().y), vec2(w, main.height() - 10.0));
                 p.rect_filled(r.translate(vec2(0.0, 4.0)).expand(2.0), 8, Color32::from_black_alpha(120));
                 self.desk_paint_item(p, ctx, item, r, v.rows_rect, v.zoom);
