@@ -75,18 +75,21 @@ this:
 
 ## Store text
 
+Google does not want prices ("Free"), rankings ("Best") or "Install now" in the
+name, the short description or the pictures.
+
 **Name** (up to 30 characters)
 
 > Kadr: Video Editor & Captions
 
 **Short description** (up to 80 characters)
 
-> Cut, captions, music, text and effects. Free: no watermark, ads or account.
+> Cut clips, add captions, music, text and effects. No watermark, no account.
 
 **Full description**
 
-> Make videos on your phone, free, with nothing in the way: no watermark, no
-> ads, no account, and no feature that turns out to cost money when you export.
+> Make videos on your phone with nothing in the way: no watermark, no ads, no
+> account, and no feature that turns out to cost money when you export.
 >
 > CUT AND ARRANGE
 > • A finished video from your photos and clips in one tap, cut to the beat of your music
