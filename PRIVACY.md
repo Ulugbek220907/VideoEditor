@@ -1,6 +1,6 @@
 # Privacy policy
 
-*Video Editor for Android. Last changed: 25 December 2026.*
+*Kadr, a video editor for Android. Last changed: 26 December 2026.*
 
 **The app collects nothing and sends nothing anywhere.** It has no account,
 no ads, no analytics, and does not even ask Android for access to the

@@ -22,7 +22,7 @@ mod widgets;
 use editor_core::MediaBackend;
 use std::sync::Arc;
 
-pub const APP_NAME: &str = "Video Editor";
+pub const APP_NAME: &str = "Kadr";
 
 static LOGO_PNG: &[u8] = include_bytes!("../assets/logo-256.png");
 

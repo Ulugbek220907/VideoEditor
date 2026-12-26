@@ -450,9 +450,11 @@ echo "--- a sticker"
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 row=$((H - $(px "$bar") - $(px 32)))
-adb shell input swipe "$(px 380)" "$row" "$(px 180)" "$row" 1500
+# Slowly: after a quick swipe the tools slide on, and how far depends on how
+# many pictures a second the emulator shows.
+adb shell input swipe "$(px 380)" "$row" "$(px 180)" "$row" 6000
 sleep 1
-tap 210 -32 3
+tap 206 -32 3
 shot 22-stickers
 tap 43 -203 2
 [ -n "$(in_log "sticker: ")" ] || fail "no sticker was added"

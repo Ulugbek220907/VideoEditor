@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Also APP_NAME in crates/app/src/lib.rs. -->
-    <string name="app_name" translatable="false">Video Editor</string>
+    <string name="app_name" translatable="false">Kadr</string>
     <string name="done">Done</string>
     <!-- Notifications about an export. The channels are listed in the
          system's settings. -->

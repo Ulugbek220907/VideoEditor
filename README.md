@@ -1,4 +1,4 @@
-# Video Editor
+# Kadr
 
 A small, touch-first video editor written entirely in Rust. Android first; the
 same code also runs as a desktop window.
@@ -236,7 +236,7 @@ inspector for wide ones).
 ## Windows
 
 Download `video-editor-windows.zip` from the latest build on the releases
-page, extract it and run `Video Editor.exe`. FFmpeg is included, so there is
+page, extract it and run `Kadr.exe`. FFmpeg is included, so there is
 nothing else to install. The app is not signed: if Windows says it protected
 your PC, choose *More info* → *Run anyway*.
 
@@ -315,9 +315,9 @@ key, the store page and everything else about publishing.
   `android/app/src/main/java/…/MainActivity.java`; the Rust side of it is
   `crates/app/src/platform/android.rs`.
 - Exports go to the gallery through MediaStore: `DCIM/Camera` (the camera
-  roll) by default, or `Movies/Video Editor` (`Pictures/Video Editor` for
+  roll) by default, or `Movies/Kadr` (`Pictures/Kadr` for
   GIFs and pictures); sound-only exports go to
-  `Music/Video Editor`.
+  `Music/Kadr`.
 
 CI builds the app on every push, checks the package, and uses it on emulators
 with Android 10 and 15 (`android/smoke.sh`: pick a video, add text, record a

@@ -1,7 +1,7 @@
-Video Editor for Windows
-========================
+Kadr for Windows
+================
 
-Run "Video Editor.exe". Keep the files in this folder together: the app uses
+Run "Kadr.exe". Keep the files in this folder together: the app uses
 ffmpeg.exe and ffprobe.exe (and the .dll files next to them) from here to
 read and write video.
 

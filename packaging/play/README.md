@@ -5,10 +5,9 @@
 1. **Package id.** `applicationId` in `android/gradle.properties`. Google Play
    ties the app to it for good: it can never be changed after the first upload.
 2. **Name.** `app_name` in `android/app/src/main/res/values/strings.xml` and
-   `APP_NAME` in `crates/app/src/lib.rs`. "Video Editor" is allowed, but
-   hundreds of apps are called that, so nobody will find it by name. A name of
-   your own is better. Do not use "CapCut" in the name, the text or the
-   pictures: Google removes apps for that.
+   `APP_NAME` in `crates/app/src/lib.rs`: "Kadr", which is a frame of a
+   film in Uzbek and Russian. Do not use "CapCut" in the name, the text or
+   the pictures: Google removes apps for that.
 3. **Signing key.** Make it once, keep it safe and keep a copy elsewhere. It is
    never committed (git ignores `*.jks`):
 
@@ -29,7 +28,14 @@
    `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`.
 4. **Bundle.** `cd android && ./gradlew bundleRelease` makes
    `app/build/outputs/bundle/release/app-release.aab`. CI makes it on every
-   push too (`video-editor.aab` in the workflow's artifacts).
+   push too: `video-editor.aab` on the release page. Google Play refuses it
+   as long as it has the test signature, so without the secrets above give it
+   your own:
+
+   ```sh
+   zip -qd video-editor.aab 'META-INF/*'
+   jarsigner -keystore upload.jks -sigalg SHA256withRSA -digestalg SHA-256 video-editor.aab upload
+   ```
 
 For every later upload raise `versionCode` in `android/gradle.properties`, and
 `version` in the workspace's `Cargo.toml` for the number people see.
@@ -62,6 +68,10 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > shows the progress and has a Cancel button. It stops when the file is saved.
 
 ## Store text
+
+**Name** (up to 30 characters)
+
+> Kadr: Video Editor & Captions
 
 **Short description** (up to 80 characters)
 
@@ -103,7 +113,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 >
 > TEXT, STICKERS AND LAYERS
 > • Styles, your own fonts, outlines, glow and animations
-> • Change one colour at a time, and see safe zones for TikTok and Reels
+> • Change one colour at a time, and see which parts the buttons of social apps will cover
 > • Stickers, emoji, shapes and animated GIFs
 > • Split screens with up to four videos, in one tap
 > • Pictures and videos on top of each other, with masks and green screen
