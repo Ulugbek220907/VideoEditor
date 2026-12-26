@@ -235,6 +235,10 @@ alive "playing"
 shot 5-played
 
 echo "--- text"
+# Into the middle of the video, on the bar that shows all of it. Where playing
+# stopped depends on how fast the emulator is, and with it where the text would
+# be when it is looked for later.
+tap 145 -88 2
 tap 158 -32 3
 shot 6-typing
 adb shell input text "Hello%sphone"
