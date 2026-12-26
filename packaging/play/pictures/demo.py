@@ -50,7 +50,8 @@ def save(name, number, clips, texts=(), filters=(), audio=()):
 os.makedirs(out, exist_ok=True)
 save("City lights", 1, [clip("city", 5.0), clip("aurora", 6.0, 3.0)])
 save("Night sky", 2, [clip("aurora", 6.0), clip("hills", 5.0)])
-save("Morning walk", 3, [clip("hills", 5.0), clip("sea", 6.0, 4.0, "CrossFade")])
+# Short: this one is exported in the recording.
+save("Morning walk", 3, [clip("hills", 5.0, 2.5), clip("sea", 6.0, 2.5, "CrossFade")])
 save("Golden hour", 4,
      [clip("hills", 5.0, 4.5), clip("sea", 6.0, 5.5, "CrossFade"), clip("city", 5.0, 4.0, "Zoom"),
       clip("aurora", 6.0, 6.0, "CrossFade")],

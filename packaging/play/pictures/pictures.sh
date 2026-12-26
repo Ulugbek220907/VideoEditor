@@ -48,7 +48,7 @@ demo -e command enter
 demo -e command clock -e hhmm 1000
 demo -e command battery -e level 100 -e plugged false
 demo -e command network -e wifi show -e level 4 -e fully true
-demo -e command network -e mobile show -e datatype none -e level 4
+demo -e command network -e mobile hide
 demo -e command notifications -e visible false
 
 back() { adb shell input keyevent KEYCODE_BACK; sleep 1.5; }
@@ -86,7 +86,7 @@ tap 379 -32 2
 row=$((H - $(px "$bar") - $(px 32)))
 adb shell input swipe "$(px 380)" "$row" "$(px 180)" "$row" 6000
 sleep 1
-tap 206 -32 4
+tap 332 -32 4
 picture 6-stickers
 back
 tap 240 -306 2
@@ -139,7 +139,7 @@ sleep 4
 shot 11-ready
 adb shell dumpsys activity services "$id" > "$out/services.txt"
 if grep -q "isForeground=true" "$out/services.txt"; then fail "the service goes on after the export"; fi
-says "Back in the app"
+says "The user taps it and is back in the app"
 tap_node "^Your video is ready$" 5 || fail "nobody is told that the video is ready"
 sleep 4
 shot 12-back
