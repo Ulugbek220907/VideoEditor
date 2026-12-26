@@ -85,6 +85,9 @@ inspector for wide ones).
   what is behind them removed, blurred, made one colour or black and white,
   with a line around them if wanted. Texts, stickers and shapes can go behind
   the people too
+- **Split screens** in nine patterns (rows, columns, one in the corner, up to
+  four pictures): tap one, fill the empty places, drag a picture in its place
+  to choose the part that shows, pinch to bring it closer, set the gap
 - **Arrange**: all clips of the main track as pictures on one page: choose
   several, move them together by holding and dragging, duplicate, delete or
   shuffle them, and set how long photos stay

@@ -85,6 +85,7 @@ impl Editor {
                 t.push(sheet(Icon::Smile, "Stickers", Sheet::Stickers, true));
                 t.push(act(Icon::Paste, "Paste", Act::Paste, self.has_clipboard(), ""));
                 t.push(act(Icon::Layers, "Overlay", Act::AddLayer, true, ""));
+                t.push(sheet(Icon::SplitScreen, "Split screen", Sheet::Split, some));
                 t.push(act(Icon::Effects, "Effects", Act::AddEffect, some, ""));
                 t.push(act(Icon::Filter, "Filters", Act::AddFilter, some, ""));
                 t.push(sheet(Icon::Shape, "Shapes", Sheet::AddShape, true));
@@ -103,6 +104,7 @@ impl Editor {
                 t.push(act(Icon::Split, "Split", Act::Split, some, "Split the clip under the playhead (Ctrl+B)"));
                 t.push(sheet(Icon::Magic, "Auto edit", Sheet::Montage, p.clips.len() > 1));
                 t.push(sheet(Icon::Arrange, "Arrange", Sheet::Arrange, p.clips.len() > 1));
+                t.push(sheet(Icon::SplitScreen, "Split screen", Sheet::Split, some));
                 if self.has_clipboard() {
                     t.push(act(Icon::Paste, "Paste", Act::Paste, true, "Paste at the playhead (Ctrl+V)"));
                 }
@@ -137,6 +139,7 @@ impl Editor {
                 t.push(sheet(Icon::Cutout, "Background", Sheet::Cutout, true));
                 t.push(sheet(Icon::Crop, "Crop", Sheet::Crop, true));
                 t.push(sheet(Icon::Transform, "Position", Sheet::Transform, true));
+                t.push(sheet(Icon::SplitScreen, "Split screen", Sheet::Split, true));
                 if main {
                     t.push(sheet(Icon::Fit, "Fit", Sheet::Fit, true));
                     t.push(sheet(Icon::Transition, "Transition", Sheet::Transition, index > 0));
@@ -361,7 +364,7 @@ impl Editor {
                     }
                 });
                 ui.separator();
-                if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers | Sheet::Record | Sheet::Montage | Sheet::Arrange) {
+                if matches!(self.sheet, Sheet::AddShape | Sheet::Stickers | Sheet::Record | Sheet::Montage | Sheet::Arrange | Sheet::Split) {
                     ui.label(egui::RichText::new(t(self.sheet.title())).size(15.0));
                     self.sheet_ui(ui);
                     ui.separator();

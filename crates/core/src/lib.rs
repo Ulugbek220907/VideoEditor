@@ -9,6 +9,7 @@
 //! * [`reverse`] - plays part of a video backwards, as a file of its own
 //! * [`beats`] - finds the beat of music
 //! * [`sdf`] - the shapes of shape layers and masks
+//! * [`split`] - several pictures side by side in one frame
 //! * [`text`] - lettering of text layers
 //! * [`audio`] - mixes the project's sound
 //! * [`fonts`] - fonts of the app, of its users and of the system
@@ -48,6 +49,7 @@ pub mod reverse;
 pub mod sdf;
 mod shape;
 pub mod sounds;
+pub mod split;
 mod stretch;
 pub mod subtitles;
 pub mod text;
@@ -58,5 +60,6 @@ pub use mix::Mix;
 pub use media::{Frame, MediaBackend};
 pub use model::*;
 pub use motion::{Anim, Anims, Motion};
+pub use split::Split;
 pub use shape::spoken_words;
 pub use pace::{Curve, Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};

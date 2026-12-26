@@ -242,7 +242,7 @@ fn hatch_outside(painter: &egui::Painter, frame: Rect, q: &[Pos2; 4], stroke: St
 }
 
 /// Whether `p` lies inside the convex quadrilateral `q`.
-fn in_quad(q: &[Pos2; 4], p: Pos2) -> bool {
+pub(super) fn in_quad(q: &[Pos2; 4], p: Pos2) -> bool {
     let side = |a: Pos2, b: Pos2| (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x);
     let s: Vec<f32> = (0..4).map(|i| side(q[i], q[(i + 1) % 4])).collect();
     s.iter().all(|v| *v >= 0.0) || s.iter().all(|v| *v <= 0.0)
@@ -322,7 +322,7 @@ impl Editor {
     }
 
     /// The corners of something on the picture, on screen, while it shows.
-    fn quad_of(&self, item: Item, rect: Rect) -> Option<[Pos2; 4]> {
+    pub(super) fn quad_of(&self, item: Item, rect: Rect) -> Option<[Pos2; 4]> {
         let p = &self.project;
         let t = self.time;
         let on = |start: f64, length: f64| t >= start && t < start + length;
@@ -385,6 +385,9 @@ impl Editor {
         }
         if self.marks_target() {
             self.mark_on_picture(ui, rect, &resp);
+            return PreviewAsk::Nothing;
+        }
+        if self.sheet == Sheet::Split && self.split_on_picture(ui, rect, &resp) {
             return PreviewAsk::Nothing;
         }
 

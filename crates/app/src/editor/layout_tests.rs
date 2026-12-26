@@ -816,3 +816,46 @@ fn a_swipe_only_scrolls() {
     assert!(pages > 60, "only {pages} pages");
     assert!(changed.is_empty(), "swiping changed something:\n{}", changed.into_iter().collect::<Vec<_>>().join("\n"));
 }
+
+/// In a split screen a finger moves the picture inside its place, two bring
+/// it closer, and all keep their places.
+#[test]
+fn split_screens_keep_their_places() {
+    use editor_core::Split;
+    let (shared, backend, tmp) = shared("split");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    let main = p.add_clip(PathBuf::from("0.jpg"), ClipKind::Image, &photo, None);
+    let other = p.add_overlay(PathBuf::from("1.jpg"), ClipKind::Image, &photo, 0.0);
+    p.split(&[main, other], Split::Rows, 0.0);
+    let path = shared.dirs.projects.join("split.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    editor.sheet = Sheet::Split;
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size: (412.0, 915.0), now: 1.0 };
+    (0..4).for_each(|_| finger.step(&mut editor, 0.02, Vec::new()));
+    let picture = editor.picture;
+    let crop = |e: &Editor, id: u64| e.project.any_clip(id).unwrap().crop.unwrap();
+    let lower = picture.center() + vec2(0.0, picture.height() / 4.0);
+    let (first, second) = (crop(&editor, main), crop(&editor, other));
+
+    // To the left shows as much more of the right, less what a finger moves
+    // before it is a drag.
+    let way = picture.width() / 10.0;
+    finger.draw(&mut editor, 0.0, &[lower, lower - vec2(way, 0.0)]);
+    let now = crop(&editor, other);
+    let moved = (now.x - second.x) / second.w * picture.width();
+    assert!((way - 8.0..way + 0.5).contains(&moved), "{moved} for {way}");
+    assert_eq!((crop(&editor, main), editor.sheet), (first, Sheet::Split));
+    finger.pinch(&mut editor, lower, vec2(20.0, 0.0), lower, vec2(30.0, 0.0));
+    assert!((now.w / crop(&editor, other).w - 1.5).abs() < 0.1);
+    assert_eq!(editor.project.split_of(&[main, other], None).unwrap().0, Split::Rows);
+
+    // A tap chooses one, for the other tools.
+    finger.draw(&mut editor, 0.0, &[lower]);
+    assert_eq!((editor.selection, editor.sheet), (Selection::Overlay(other), Sheet::Split));
+    let _ = std::fs::remove_dir_all(&tmp);
+}

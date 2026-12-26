@@ -105,6 +105,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > • Styles, your own fonts, outlines, glow and animations
 > • Change one colour at a time, and see safe zones for TikTok and Reels
 > • Stickers, emoji, shapes and animated GIFs
+> • Split screens with up to four videos, in one tap
 > • Pictures and videos on top of each other, with masks and green screen
 > • Text and stickers behind the people in the video
 >

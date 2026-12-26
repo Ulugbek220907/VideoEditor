@@ -36,6 +36,7 @@ mod preview;
 mod sheets;
 mod sounds_ui;
 mod speed;
+mod split_ui;
 mod steady_ui;
 mod stickers;
 mod text_ui;
@@ -251,6 +252,7 @@ pub struct Editor {
     reading: read_ui::ReadPage,
     montage: montage_ui::MontagePage,
     arrange: arrange_ui::ArrangePage,
+    split_page: split_ui::SplitPage,
     /// The button for comparing is held; and it was when the picture was
     /// asked for.
     comparing: bool,
@@ -375,6 +377,7 @@ impl Editor {
             reading: Default::default(),
             montage: Default::default(),
             arrange: Default::default(),
+            split_page: Default::default(),
             goal: None,
             #[cfg(test)]
             seen: Vec::new(),
@@ -985,6 +988,9 @@ impl Editor {
             }
             return;
         }
+        if let Some(split) = self.split_page.filling.take().filter(|_| pick == Pick::Overlay) {
+            return self.fill_split(ctx, paths, split);
+        }
         let first = self.project.clips.is_empty() && self.fresh;
         let total = paths.len();
         let mut added = 0;
@@ -1172,6 +1178,9 @@ impl Editor {
             }
         }
 
+        if self.split_page.ask {
+            self.open_browser(Pick::Overlay, shared);
+        }
         if let Some(mut browser) = self.browser.take() {
             self.sounds_tick(&ctx);
             browser.heard = self.sounds.heard.as_ref().map(|(path, _)| path.clone());
@@ -1408,6 +1417,9 @@ impl Editor {
 
     fn open_browser(&mut self, pick: Pick, shared: &Shared) {
         self.playing = false;
+        if !std::mem::take(&mut self.split_page.ask) {
+            self.split_page.filling = None;
+        }
         // New clips go after the one under the playhead.
         self.insert_at = self.project.clip_at(self.time).map(|i| i + 1);
         if platform::OWN_PICKER {

@@ -885,6 +885,32 @@ pub fn picture_tile(ui: &mut Ui, side: f32, picture: Option<&egui::TextureHandle
     resp
 }
 
+/// A way to share the frame, drawn as the frame with its places. The first
+/// `taken` of them have pictures already.
+pub fn split_tile(ui: &mut Ui, side: f32, split: editor_core::Split, aspect: f32, taken: usize, selected: bool) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side.max(FINGER) + 4.0), Sense::click());
+    let p = ui.painter();
+    p.rect_filled(rect, 10, if selected { ACCENT.gamma_multiply(0.22) } else { RAISED });
+    if selected {
+        p.rect_stroke(rect, 10, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
+    } else if resp.hovered() {
+        p.rect_stroke(rect, 10, Stroke::new(1.5, Color32::from_white_alpha(120)), StrokeKind::Inside);
+    }
+    let room = rect.shrink(9.0).size();
+    let size = if room.x / room.y > aspect { vec2(room.y * aspect, room.y) } else { vec2(room.x, room.x / aspect) };
+    let frame = Rect::from_center_size(rect.center(), size);
+    let back = if selected { ACCENT.lerp_to_gamma(PANEL, 0.78) } else { RAISED };
+    for (i, c) in split.cells(aspect).into_iter().enumerate() {
+        let place = Rect::from_min_size(frame.min + vec2(c.x, c.y) * size, vec2(c.w, c.h) * size);
+        // On top of another one, it needs an edge.
+        p.rect_filled(place.expand(0.5), 2, back);
+        let ink = if selected { ACCENT } else { TEXT };
+        p.rect_filled(place.shrink(1.0), 2, ink.gamma_multiply(if i < taken { 0.85 } else { 0.32 }));
+    }
+    named(&resp, ui, selected, t(split.label()));
+    resp
+}
+
 /// Icons are drawn with lines so they look the same on every device,
 /// whatever fonts it has.
 #[derive(Clone, Copy, PartialEq)]
@@ -932,6 +958,7 @@ pub enum Icon {
     Grid,
     Compare,
     Arrange,
+    SplitScreen,
     Magnet,
     Check,
     Close,
@@ -1165,6 +1192,11 @@ impl Icon {
                     rect(x, y, x + 7.5, y + 7.5);
                 }
                 p.rect_filled(Rect::from_min_max(v(3.0, -10.5), v(10.5, -3.0)), 1.5 * k, color);
+            }
+            Icon::SplitScreen => {
+                rect(-7.5, -10.0, 7.5, 10.0);
+                line((-7.5, 1.5), (7.5, 1.5));
+                line((0.0, 1.5), (0.0, 10.0));
             }
             Icon::Compare => {
                 // One half as it was, the other filled.
