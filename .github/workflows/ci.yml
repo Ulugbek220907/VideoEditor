@@ -96,8 +96,11 @@ jobs:
             Built from ${{ github.sha }}.
 
             - **Android**: download `video-editor.apk` below and open it on your phone to install.
+            - **Google Play**: `video-editor.aab` is what is uploaded there, signed as `packaging/play/README.md` says.
             - **Windows**: download `video-editor-windows.zip`, extract it and run `Video Editor.exe` (FFmpeg is included). If Windows says it protected your PC, choose *More info* → *Run anyway*.
-          files: dist/video-editor.apk
+          files: |
+            dist/video-editor.apk
+            dist/video-editor.aab
           fail_on_unmatched_files: true
 
   phone:
@@ -204,6 +207,7 @@ jobs:
             Built from ${{ github.sha }}.
 
             - **Android**: download `video-editor.apk` below and open it on your phone to install.
+            - **Google Play**: `video-editor.aab` is what is uploaded there, signed as `packaging/play/README.md` says.
             - **Windows**: download `video-editor-windows.zip`, extract it and run `Video Editor.exe` (FFmpeg is included). If Windows says it protected your PC, choose *More info* → *Run anyway*.
           files: video-editor-windows.zip
           fail_on_unmatched_files: true

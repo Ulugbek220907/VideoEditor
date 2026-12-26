@@ -29,7 +29,14 @@
    `ANDROID_KEYSTORE_PASSWORD` and `ANDROID_KEY_ALIAS`.
 4. **Bundle.** `cd android && ./gradlew bundleRelease` makes
    `app/build/outputs/bundle/release/app-release.aab`. CI makes it on every
-   push too (`video-editor.aab` in the workflow's artifacts).
+   push too: `video-editor.aab` on the release page. Google Play refuses it
+   as long as it has the test signature, so without the secrets above give it
+   your own:
+
+   ```sh
+   zip -qd video-editor.aab 'META-INF/*'
+   jarsigner -keystore upload.jks -sigalg SHA256withRSA -digestalg SHA-256 video-editor.aab upload
+   ```
 
 For every later upload raise `versionCode` in `android/gradle.properties`, and
 `version` in the workspace's `Cargo.toml` for the number people see.
