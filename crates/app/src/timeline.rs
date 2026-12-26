@@ -516,8 +516,10 @@ impl Editor {
 
     /// Scrolls the timeline while a finger drags something into an end zone.
     fn auto_scroll(&mut self, ctx: &egui::Context, x: f32, rect: Rect, dt: f64, duration: f64) {
+        // Not when the finger only began there, or goes back in.
+        let from = ctx.input(|i| i.pointer.press_origin()).map_or(rect.center().x, |p| p.x.clamp(rect.left() + 10.0, rect.right() - 10.0));
         let speed = edge_speed(x, rect);
-        if speed != 0.0 {
+        if speed * (x - from) > 0.0 && (x - from).abs() > 4.0 {
             self.time = (self.time + (speed / self.zoom) as f64 * dt).clamp(0.0, duration);
             ctx.request_repaint();
         }
@@ -713,8 +715,10 @@ impl Editor {
     fn start_drag(&mut self, g: &Geometry, target: Target, origin: Pos2, time: f64, pos: Pos2) -> Drag {
         let finger = g.t(origin.x);
         let selected = Item::of(self.selection);
+        let d = pos - origin;
+        let vertical = d.y.abs() > d.x.abs() * 1.3;
         match target {
-            Target::Handle(item, edge) if selected == Some(item) => {
+            Target::Handle(item, edge) if selected == Some(item) && !vertical => {
                 let (start, end) = self.span_of(item).unwrap_or((0.0, 0.0));
                 let value0 = match (item, edge) {
                     (Item::Clip(id), Edge::Start) => self.project.clip(id).map_or(0.0, |c| c.start),
@@ -724,13 +728,11 @@ impl Editor {
                 let edge_t = if edge == Edge::Start { start } else { end };
                 Drag::Trim { item, edge, grab: finger - edge_t, x0: origin.x, value0, time0: self.time }
             }
-            Target::Body(item) if selected == Some(item) && !matches!(item, Item::Clip(_)) => {
+            Target::Body(item) if selected == Some(item) && !matches!(item, Item::Clip(_)) && !vertical => {
                 let start = self.span_of(item).map_or(0.0, |s| s.0);
                 Drag::Move { item, grab: finger - start, start0: start, lifted: false }
             }
             _ => {
-                let d = pos - origin;
-                let vertical = d.y.abs() > d.x.abs() * 1.3;
                 if vertical && g.lanes.contains(origin) && g.lanes_total > self.tl.lanes_shown {
                     Drag::Lanes { y0: origin.y, scroll0: self.tl.lane_scroll }
                 } else {

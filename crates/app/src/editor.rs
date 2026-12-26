@@ -258,6 +258,9 @@ pub struct Editor {
     /// Where everything is on the timeline, for the tests.
     #[cfg(test)]
     pub(crate) seen: Vec<(crate::timeline::Item, egui::Rect)>,
+    /// Where the picture is, for the tests.
+    #[cfg(test)]
+    picture: egui::Rect,
     /// What the video was started for, until there is something in it.
     goal: Option<Goal>,
     effect_tiles: effects_ui::EffectTiles,
@@ -375,6 +378,8 @@ impl Editor {
             goal: None,
             #[cfg(test)]
             seen: Vec::new(),
+            #[cfg(test)]
+            picture: egui::Rect::NOTHING,
             comparing: false,
             compared: false,
             effect_tiles: Default::default(),

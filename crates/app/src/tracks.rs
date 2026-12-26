@@ -498,6 +498,12 @@ impl Editor {
                 }
             }
         }
+        // Two fingers move and size the view, not what the first one is on.
+        if let Some(two) = ui.input(|i| i.multi_touch()).filter(|_| !matches!(self.desk.drag, DeskDrag::Trim { .. })) {
+            self.desk.drag = DeskDrag::None;
+            self.desk.view -= (two.translation_delta.x / self.zoom) as f64;
+            self.desk.scroll -= two.translation_delta.y;
+        }
         let mut target = None;
         match self.desk.drag {
             DeskDrag::None => {}

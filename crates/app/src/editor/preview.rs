@@ -361,6 +361,10 @@ impl Editor {
             vec2(avail.width(), avail.width() / aspect)
         };
         let rect = Rect::from_center_size(avail.center(), size);
+        #[cfg(test)]
+        {
+            self.picture = rect;
+        }
         let resp = ui.interact(full, ui.scope_id().with("preview"), Sense::click_and_drag());
         let painter = ui.painter().with_clip_rect(rect);
         painter.rect_filled(rect, 0, Color32::BLACK);
@@ -467,18 +471,26 @@ impl Editor {
         let pointer = ui.input(|i| i.pointer.interact_pos());
         let over = resp.hovered() || resp.dragged();
         let zoom = if over { ui.input(|i| i.zoom_delta()) } else { 1.0 };
-        let twist = if over { ui.input(|i| i.multi_touch()).map_or(0.0, |m| m.rotation_delta.to_degrees()) } else { 0.0 };
-        let moved = if resp.dragged() { resp.drag_delta() / rect.size() } else { Vec2::ZERO };
+        // Of two fingers, the middle between them moves things. The pointer is
+        // only the first one, which also goes its own way to size and turn.
+        let two = if over { ui.input(|i| i.multi_touch()) } else { None };
+        let twist = two.map_or(0.0, |m| m.rotation_delta.to_degrees());
+        let way = match two {
+            Some(m) => m.translation_delta,
+            None if resp.dragged() => resp.drag_delta(),
+            None => Vec2::ZERO,
+        };
+        let moved = way / rect.size();
 
         let mut gesture = false;
         let mut pulled = 0;
         if let (PreviewDrag::Mask(id), true) = (self.preview_drag, masking) {
             gesture = true;
-            self.move_mask(id, quad, resp.drag_delta(), zoom, twist);
-        } else if masking && (zoom != 1.0 || twist != 0.0) {
+            self.move_mask(id, quad, way, zoom, twist);
+        } else if masking && (zoom != 1.0 || two.is_some()) {
             if let Some(id) = shown_clip {
                 gesture = true;
-                self.move_mask(id, quad, Vec2::ZERO, zoom, twist);
+                self.move_mask(id, quad, if two.is_some() { way } else { Vec2::ZERO }, zoom, twist);
             }
         } else if let Some((item, now)) = Item::of(self.selection).and_then(|i| self.placement(i).map(|p| (i, p))) {
             let (dragging, grip) = match self.preview_drag {
@@ -486,7 +498,7 @@ impl Editor {
                 PreviewDrag::Grip { item: i, center, dist0, angle0, from, sizes, turns } if i == item => (false, Some((center, dist0, angle0, from, sizes, turns))),
                 _ => (false, None),
             };
-            if !self.picking_key && (dragging || grip.is_some() || ((zoom != 1.0 || twist != 0.0) && shown.is_some())) {
+            if !self.picking_key && (dragging || grip.is_some() || ((zoom != 1.0 || two.is_some()) && shown.is_some())) {
                 gesture = true;
                 let (least, most) = match item {
                     Item::Text(_) => (0.015, 0.5),
@@ -494,7 +506,7 @@ impl Editor {
                     _ => (0.05, 10.0),
                 };
                 let mut raw = self.raw_place.unwrap_or(now);
-                if dragging {
+                if dragging || (two.is_some() && grip.is_none()) {
                     let room = if matches!(item, Item::Clip(_) | Item::Overlay(_)) { 1.5 } else { 0.6 };
                     raw.x = (raw.x + moved.x).clamp(0.5 - room, 0.5 + room);
                     raw.y = (raw.y + moved.y).clamp(0.5 - room, 0.5 + room);

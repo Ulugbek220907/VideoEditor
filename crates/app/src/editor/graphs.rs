@@ -3,17 +3,40 @@
 
 use crate::lang::t;
 use crate::waveform::{self, Peaks};
-use crate::widgets::{ACCENT, DIM, RAISED, TEXT};
+use crate::widgets::{self, ACCENT, DIM, RAISED, TEXT};
 use editor_core::fx::eq_response;
 use editor_core::{Pace, SoundFx, SpeedPoint, EQ_BANDS, EQ_RANGE, MAX_SPEED, MIN_SPEED};
-use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, Ui};
+use egui::{pos2, vec2, Align2, Color32, FontId, Pos2, Rect, Response, Sense, Stroke, Ui};
 
 const LO: f32 = 20.0;
 const HI: f32 = 20_000.0;
 /// The equaliser graph shows this many dB up and down.
 const SPAN_DB: f32 = 15.0;
 /// How close (points) the pointer must be to a handle to grab it.
-const GRAB: f32 = 16.0;
+fn grab(ui: &Ui) -> f32 {
+    if widgets::touch(ui.ctx()) {
+        26.0
+    } else {
+        16.0
+    }
+}
+
+/// A finger that goes up or down beside the points is on its way through the
+/// page, not drawing. Scrolls the page and returns whether it is.
+fn passes(ui: &Ui, resp: &Response, on_point: impl Fn(Pos2) -> bool) -> bool {
+    let key = resp.id.with("passes");
+    if resp.drag_started() {
+        let way = resp.total_drag_delta().unwrap_or_default();
+        let beside = !ui.input(|i| i.pointer.press_origin()).is_some_and(on_point);
+        let passes = widgets::touch(ui.ctx()) && beside && way.y.abs() > way.x.abs();
+        ui.data_mut(|m| m.insert_temp(key, passes));
+    }
+    let passes = resp.dragged() && ui.data(|m| m.get_temp(key)).unwrap_or(false);
+    if passes {
+        ui.scroll_with_delta_animation(vec2(0.0, resp.drag_delta().y), egui::style::ScrollAnimation::none());
+    }
+    passes
+}
 
 fn freq_x(rect: Rect, f: f32) -> f32 {
     let t = (f.max(LO).log10() - LO.log10()) / (HI.log10() - LO.log10());
@@ -83,9 +106,11 @@ pub(crate) fn eq_editor(ui: &mut Ui, eq: &mut [f32; 5], drag: &mut Option<usize>
     let handle = |gains: &[f32; 5], i: usize| pos2(freq_x(rect, EQ_BANDS[i]), db_y(rect, gains[i]));
     let before = *eq;
     let pointer = ui.input(|i| i.pointer.interact_pos());
+    let reach = grab(ui);
     let nearest =
-        |pos: Pos2| (0..5).map(|i| (i, (handle(&before, i) - pos).length())).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
-    if resp.drag_started() {
+        |pos: Pos2| (0..5).map(|i| (i, (handle(&before, i) - pos).length())).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+    let passing = passes(ui, &resp, |at| nearest(at).is_some());
+    if resp.drag_started() && !passing {
         *drag = ui.input(|i| i.pointer.press_origin()).and_then(nearest).or_else(|| {
             // Pressing anywhere in a band's column grabs that band.
             let x = ui.input(|i| i.pointer.press_origin()).map(|p| p.x)?;
@@ -189,9 +214,11 @@ pub(crate) fn curve_editor(
     p.add(egui::Shape::line(line, Stroke::new(2.0, ACCENT)));
 
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    let nearest = |pos: Pos2| points.iter().enumerate().map(|(i, c)| (i, (*c - pos).length())).filter(|(_, d)| *d <= GRAB).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
+    let reach = grab(ui);
+    let nearest = |pos: Pos2| points.iter().enumerate().map(|(i, c)| (i, (*c - pos).length())).filter(|(_, d)| *d <= reach).min_by(|a, b| a.1.total_cmp(&b.1)).map(|(i, _)| i);
     let mut changed = false;
-    if resp.drag_started() {
+    let passing = passes(ui, &resp, |at| nearest(at).is_some());
+    if resp.drag_started() && !passing {
         let origin = ui.input(|i| i.pointer.press_origin());
         *drag = match origin.and_then(&nearest) {
             Some(i) => Some(i),
@@ -286,12 +313,14 @@ pub(crate) fn speed_editor(ui: &mut Ui, points: &mut Vec<SpeedPoint>, range: (f6
         points.insert(i, SpeedPoint { t, speed: v_of(at.y) });
         i
     };
+    let reach = grab(ui);
     let nearest = |points: &[SpeedPoint], pos: Pos2| {
         let away = |p: &SpeedPoint| (pos2(x_of(p.t), y_of(p.speed)) - pos).length();
-        (0..points.len()).filter(|i| away(&points[*i]) <= GRAB).min_by(|a, b| away(&points[*a]).total_cmp(&away(&points[*b])))
+        (0..points.len()).filter(|i| away(&points[*i]) <= reach).min_by(|a, b| away(&points[*a]).total_cmp(&away(&points[*b])))
     };
     let pointer = ui.input(|i| i.pointer.interact_pos());
-    if resp.drag_started() {
+    let passing = passes(ui, &resp, |at| nearest(points, at).is_some());
+    if resp.drag_started() && !passing {
         let origin = ui.input(|i| i.pointer.press_origin());
         *drag = origin.and_then(|o| nearest(points, o).or_else(|| rect.expand(6.0).contains(o).then(|| add(points, o))));
     }

@@ -566,6 +566,25 @@ impl Finger<'_> {
         shown.textures_delta.clear();
     }
 
+    /// Two fingers, each `apart` from the middle, go to another place.
+    fn pinch(&mut self, editor: &mut Editor, from: egui::Pos2, apart: egui::Vec2, to: egui::Pos2, apart_then: egui::Vec2) {
+        let touch = |n: u64, phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(n), phase, pos, force: None };
+        let button = |pos, pressed| egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() };
+        // Only the first finger is the pointer.
+        self.step(editor, 0.02, vec![touch(1, egui::TouchPhase::Start, from - apart), egui::Event::PointerMoved(from - apart), button(from - apart, true)]);
+        self.step(editor, 0.02, vec![touch(2, egui::TouchPhase::Start, from + apart)]);
+        let (length, angle) = ((apart.length(), apart_then.length()), (apart.angle(), apart_then.angle()));
+        for k in 1..=20 {
+            let k = k as f32 / 20.0;
+            let middle = from + (to - from) * k;
+            let apart = egui::Vec2::angled(egui::lerp(angle.0..=angle.1, k)) * egui::lerp(length.0..=length.1, k);
+            self.step(editor, 0.02, vec![touch(1, egui::TouchPhase::Move, middle - apart), egui::Event::PointerMoved(middle - apart), touch(2, egui::TouchPhase::Move, middle + apart)]);
+        }
+        self.step(editor, 0.02, vec![touch(2, egui::TouchPhase::End, to + apart_then)]);
+        self.step(editor, 0.02, vec![touch(1, egui::TouchPhase::End, to - apart_then), button(to - apart_then, false), egui::Event::PointerGone]);
+        self.step(editor, 0.3, Vec::new());
+    }
+
     /// Goes down at the first place, rests there, then goes on to the others.
     fn draw(&mut self, editor: &mut Editor, rest: f64, way: &[egui::Pos2]) {
         let touch = |phase, pos| egui::Event::Touch { device_id: egui::TouchDeviceId(1), id: egui::TouchId(1), phase, pos, force: None };
@@ -705,6 +724,95 @@ fn timelines_follow_a_finger() {
         finger.draw(&mut editor, 0.0, &[edge, edge - vec2(zoom * 0.5, 0.0)]);
         let shorter = before - editor.project.texts[0].duration;
         assert!((0.3..0.7).contains(&shorter), "phone {phone}: shorter by {shorter}");
+        settle(&mut finger, &mut editor);
+
+        // Two fingers going apart make everything wider and move nothing.
+        let (before, zoom) = (editor.project.clone(), editor.zoom);
+        let from = rect(&editor, Item::Clip(ids[0])).center();
+        finger.pinch(&mut editor, from, vec2(25.0, 0.0), from, vec2(50.0, 0.0));
+        assert!((editor.zoom / zoom - 2.0).abs() < 0.2, "phone {phone}: {} times as wide", editor.zoom / zoom);
+        assert!(editor.project == before, "phone {phone}: the pinch changed the video");
     }
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Two fingers on the picture size, turn and move what is selected, about
+/// the middle between them.
+#[test]
+fn two_fingers_size_and_turn() {
+    let (shared, backend, tmp) = shared("pinch");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    p.add_clip(PathBuf::from("0.jpg"), ClipKind::Image, &photo, None);
+    let text = p.add_text("Hello", 0.0);
+    let path = shared.dirs.projects.join("pinch.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    editor.select(Selection::Text(text));
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size: (412.0, 915.0), now: 1.0 };
+    (0..30).for_each(|_| finger.step(&mut editor, 0.02, Vec::new()));
+    let before = editor.project.texts[0].clone();
+    let picture = editor.picture;
+    let middle = pos2(picture.left() + picture.width() * before.x as f32, picture.top() + picture.height() * before.y as f32);
+
+    // Both fingers go apart by the same way, a quarter turn on.
+    finger.pinch(&mut editor, middle, vec2(30.0, 0.0), middle, vec2(0.0, 60.0));
+    let after = editor.project.texts[0].clone();
+    assert!((after.size / before.size - 2.0).abs() < 0.1, "{} times as large", after.size / before.size);
+    assert!((after.rotation - before.rotation - 90.0).abs() < 4.0, "turned by {}", after.rotation - before.rotation);
+    assert!((after.x - before.x).abs() < 0.02 && (after.y - before.y).abs() < 0.02, "from {} {} to {} {}", before.x, before.y, after.x, after.y);
+
+    // Both go up together.
+    let before = after;
+    finger.pinch(&mut editor, middle, vec2(40.0, 0.0), middle - vec2(0.0, 80.0), vec2(40.0, 0.0));
+    let after = editor.project.texts[0].clone();
+    let up = (before.y - after.y) as f32 * picture.height();
+    assert!((after.size / before.size - 1.0).abs() < 0.05 && (up - 80.0).abs() < 12.0, "went up by {up}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// Going through the tools' pages with a finger never changes the video,
+/// whatever the swipe starts on.
+#[test]
+fn a_swipe_only_scrolls() {
+    let (shared, backend, tmp) = shared("swipe");
+    let path = shared.dirs.projects.join("swipe.json");
+    std::fs::write(&path, project(Orientation::Portrait).to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let size = (360.0, 640.0);
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size, now: 1.0 };
+    finger.step(&mut editor, 0.02, Vec::new());
+    let mut changed = std::collections::BTreeSet::new();
+    let mut pages = 0;
+    for selection in selections(&editor.project) {
+        editor.select(selection);
+        let mut all = sheets(&mut editor);
+        all.insert(0, Sheet::None);
+        for (sheet, tab) in all.into_iter().flat_map(|s| (0..parts(s)).map(move |t| (s, t))) {
+            pages += 1;
+            for x in [30.0, 180.0, 330.0] {
+                for y in [400.0, 450.0, 500.0, 550.0, 600.0] {
+                    editor.select(selection);
+                    (editor.sheet, editor.text_tab, editor.background_tab) = (sheet, tab, tab);
+                    (0..3).for_each(|_| finger.step(&mut editor, 0.02, Vec::new()));
+                    let before = editor.project.clone();
+                    let from = pos2(x, y);
+                    finger.draw(&mut editor, 0.0, &[from, from - vec2(3.0, 130.0)]);
+                    if editor.project != before {
+                        changed.insert(format!("{} / {sheet:?} {tab} at {x} {y}", editor.selection_title().0));
+                        editor.project = before;
+                    }
+                }
+            }
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+    assert!(pages > 60, "only {pages} pages");
+    assert!(changed.is_empty(), "swiping changed something:\n{}", changed.into_iter().collect::<Vec<_>>().join("\n"));
 }
