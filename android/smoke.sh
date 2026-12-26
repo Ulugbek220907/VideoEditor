@@ -226,11 +226,13 @@ alive "picking"
 shot 4-editor
 
 echo "--- playing"
+# Stopped again before anything is looked at, which takes seconds on a slow
+# emulator: the video is short, and a tap after its end would start it anew.
 tap 206 -282 2
-alive "playing"
-shot 5-playing
 tap 206 -282
 wait_for_play ""
+alive "playing"
+shot 5-played
 
 echo "--- text"
 tap 158 -32 3

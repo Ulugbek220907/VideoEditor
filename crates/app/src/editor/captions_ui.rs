@@ -76,7 +76,7 @@ impl Editor {
     /// A new line at the playhead, or after the line that is there.
     fn add_caption(&mut self) {
         let look = self.caption_look();
-        let mut start = self.time;
+        let mut start = self.start_new(2.5);
         let mut end = f64::MAX;
         for c in self.project.captions() {
             if c.start + c.duration > start + 0.05 && c.start <= start + 0.05 {

@@ -6,7 +6,7 @@ use super::{Editor, LibraryDrag, Selection, Sheet};
 use crate::lang::t;
 use crate::widgets::{self, gap, Slide, ACCENT, PANEL, RAISED, TEXT};
 use editor_core::effects::EffectGroup;
-use editor_core::{Effect, Frame, MediaBackend, Moment, EFFECT_SPEED, MIN_CLIP};
+use editor_core::{Effect, Frame, MediaBackend, Moment, EFFECT_SPEED, FILTER_DURATION, MIN_CLIP};
 use egui::{pos2, vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -227,7 +227,10 @@ impl Editor {
         let Some(e) = choice else { return };
         let id = match current {
             Some((id, _)) => id,
-            None => self.add_effect(e, self.time),
+            None => {
+                let at = self.start_new(FILTER_DURATION);
+                self.add_effect(e, at)
+            }
         };
         if let Some(f) = self.project.filter_item_mut(id) {
             f.effect = Some(e);

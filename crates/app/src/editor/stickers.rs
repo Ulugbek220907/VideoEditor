@@ -3,7 +3,7 @@
 
 use super::{Editor, Selection, Sheet};
 use crate::widgets;
-use editor_core::{Anim, Anims, Frame};
+use editor_core::{Anim, Anims, Frame, TextOverlay};
 use egui::{pos2, Color32, Rect, Sense, Ui, Vec2};
 use std::sync::OnceLock;
 
@@ -123,7 +123,8 @@ impl Editor {
     pub(crate) fn add_sticker(&mut self, sticker: &str) {
         self.playing = false;
         log::info!("sticker: {sticker}");
-        let id = self.project.add_text(sticker, self.time);
+        let at = self.start_new(TextOverlay::default().duration);
+        let id = self.project.add_text(sticker, at);
         if let Some(t) = self.project.text_mut(id) {
             (t.size, t.x, t.y) = (0.13, 0.5, 0.4);
             t.anim = Anims { enter: Anim::Pop, exit: Anim::None, seconds: 0.4 };

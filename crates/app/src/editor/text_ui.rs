@@ -484,7 +484,8 @@ impl Editor {
     }
 
     pub(crate) fn add_text(&mut self) {
-        let id = self.project.add_text(t("Your text"), self.time);
+        let at = self.start_new(TextOverlay::default().duration);
+        let id = self.project.add_text(t("Your text"), at);
         self.selection = Selection::Text(id);
         self.sheet = Sheet::Text;
         self.text_tab = 0;
@@ -493,7 +494,8 @@ impl Editor {
 
     /// Adds a text in one of the ready-made styles at the playhead.
     pub(crate) fn add_styled_text(&mut self, style: TextStyle) {
-        let id = self.project.add_text(t(style.sample()), self.time);
+        let at = self.start_new(TextOverlay::default().duration);
+        let id = self.project.add_text(t(style.sample()), at);
         if let Some(t) = self.project.text_mut(id) {
             style.apply(t);
         }

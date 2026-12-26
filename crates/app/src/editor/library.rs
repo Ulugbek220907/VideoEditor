@@ -477,7 +477,7 @@ impl Editor {
                 }
             }
             (LibraryDrag::Filter(filter, strength, adjust), drop) => {
-                let t = drop_time(drop, self.time);
+                let t = self.drop_time(drop);
                 let id = self.add_filter_item(*filter, t);
                 if let Some(item) = self.project.filter_item_mut(id) {
                     item.strength = *strength;
@@ -487,16 +487,17 @@ impl Editor {
                 }
             }
             (LibraryDrag::Effect(effect), drop) => {
-                self.add_effect(*effect, drop_time(drop, self.time));
+                let t = self.drop_time(drop);
+                self.add_effect(*effect, t);
             }
             (LibraryDrag::Shape(kind), drop) => {
-                let t = drop_time(drop, self.time);
+                let t = self.drop_time(drop);
                 let id = self.project.add_shape(*kind, t);
                 self.selection = Selection::Shape(id);
                 self.sheet = Sheet::Shape;
             }
             (LibraryDrag::Text(style), drop) => {
-                let t = drop_time(drop, self.time);
+                let t = self.drop_time(drop);
                 let saved = self.time;
                 self.time = t;
                 self.add_styled_text(*style);
@@ -542,6 +543,15 @@ impl Editor {
         }
     }
 
+    /// The timeline time a drop happened at. What is dropped into the main
+    /// track or onto a clip goes to the playhead.
+    fn drop_time(&mut self, drop: LibraryDrop) -> f64 {
+        match drop {
+            LibraryDrop::Graphics(t) | LibraryDrop::Audio(t) | LibraryDrop::Layer(_, t) | LibraryDrop::FilterRow(t) => t,
+            LibraryDrop::Main(_) | LibraryDrop::OnClip(_) => self.start_new(3.0),
+        }
+    }
+
     /// Adds a file on a layer or the audio rows at timeline time `t`.
     fn add_at(&mut self, ctx: &egui::Context, path: PathBuf, pick: Pick, t: f64) {
         let saved = self.time;
@@ -561,15 +571,6 @@ fn remove_button(ui: &Ui, at: egui::Pos2, item: &egui::Response) -> bool {
 }
 
 /// The name of what is being dragged, following the pointer.
-/// The timeline time a drop happened at (the playhead for drops into the
-/// main track or onto a clip).
-fn drop_time(drop: LibraryDrop, playhead: f64) -> f64 {
-    match drop {
-        LibraryDrop::Graphics(t) | LibraryDrop::Audio(t) | LibraryDrop::Layer(_, t) | LibraryDrop::FilterRow(t) => t,
-        LibraryDrop::Main(_) | LibraryDrop::OnClip(_) => playhead,
-    }
-}
-
 pub(crate) fn drag_preview(ctx: &egui::Context, name: &str) {
     let Some(pos) = ctx.pointer_hover_pos() else { return };
     let painter = ctx.layer_painter(egui::LayerId::new(egui::Order::Tooltip, egui::Id::NULL.with("library-drag")));

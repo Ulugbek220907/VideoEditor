@@ -7,7 +7,7 @@ use crate::lang::{t, tf};
 use crate::browser::Pick;
 use crate::widgets::{Hint, self, icon_button, seconds, tool_button, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
 use crate::Shared;
-use editor_core::ClipKind;
+use editor_core::{ClipKind, FILTER_DURATION};
 use egui::{Align, Layout, Sense, Stroke, Ui, Vec2};
 
 /// Something a tool button does right away.
@@ -244,10 +244,12 @@ impl Editor {
         match a {
             Act::AddMedia => self.open_browser(Pick::Media, shared),
             Act::AddFilter => {
-                self.add_filter_item(editor_core::Filter::Film, self.time);
+                let at = self.start_new(FILTER_DURATION);
+                self.add_filter_item(editor_core::Filter::Film, at);
             }
             Act::AddEffect => {
-                self.add_effect(editor_core::Effect::Glitch, self.time);
+                let at = self.start_new(FILTER_DURATION);
+                self.add_effect(editor_core::Effect::Glitch, at);
             }
             Act::AddLayer => self.open_browser(Pick::Overlay, shared),
             Act::AddAudio => self.open_browser(Pick::Audio, shared),

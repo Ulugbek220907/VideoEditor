@@ -161,7 +161,8 @@ impl Editor {
             Ok(path) => {
                 self.stop_hearing();
                 self.playing = false;
-                let id = self.project.add_audio(path, seconds, self.time);
+                let at = self.start_new(seconds);
+                let id = self.project.add_audio(path, seconds, at);
                 self.select(Selection::Audio(id));
                 if !self.wide {
                     self.sheet = Sheet::None;

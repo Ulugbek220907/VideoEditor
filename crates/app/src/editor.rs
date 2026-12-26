@@ -431,6 +431,18 @@ impl Editor {
 
     /// Puts a filter on its own row of the timeline from `at`, selects it
     /// and opens its settings. Returns its id.
+    /// Where something new that lasts `length` seconds goes: to the playhead.
+    /// After the last picture nobody would ever see or hear it, and there the
+    /// playhead is whenever the video was watched to its end. So there it
+    /// ends with the video, and the playhead goes to where it starts.
+    pub(crate) fn start_new(&mut self, length: f64) -> f64 {
+        let end = self.project.video_duration();
+        if end > 0.0 && (end - 0.25..end + 1e-3).contains(&self.time) {
+            self.time = (end - length).max(0.0);
+        }
+        self.time
+    }
+
     pub(crate) fn add_filter_item(&mut self, filter: editor_core::Filter, at: f64) -> u64 {
         let id = self.project.add_filter(filter, at.max(0.0));
         self.select(Selection::Filter(id));
@@ -809,7 +821,14 @@ impl Editor {
             return;
         };
         self.playing = false;
-        let t = self.time;
+        let t = match &item {
+            Clipboard::Clip(_) => self.time,
+            Clipboard::Layer(clip, _) => self.start_new(clip.duration()),
+            Clipboard::Text(text) => self.start_new(text.duration),
+            Clipboard::Audio(audio) => self.start_new(audio.duration()),
+            Clipboard::Shape(shape) => self.start_new(shape.duration),
+            Clipboard::Filter(f) => self.start_new(f.duration),
+        };
         let p = &mut self.project;
         self.selection = match item {
             Clipboard::Clip(clip) => {
@@ -1032,8 +1051,8 @@ impl Editor {
         let total = paths.len();
         let mut added = 0;
         let mut problem = None;
-        let mut audio_at = self.time;
-        let mut layer_at = self.time;
+        // Where the next one goes; the first one to the playhead.
+        let mut at = None;
         let mut layer = None;
         for path in paths {
             let info = match self.backend.probe(&path) {
@@ -1059,6 +1078,8 @@ impl Editor {
                     self.insert_at = self.insert_at.map(|i| i + 1);
                 }
                 Pick::Overlay => {
+                    let length = if kind == ClipKind::Image { editor_core::IMAGE_DURATION } else { info.duration };
+                    let layer_at = at.unwrap_or_else(|| self.start_new(length * total as f64));
                     let id = self.project.add_overlay(path, kind, &info, layer_at);
                     let p = &mut self.project;
                     let (end, own) = p.overlay(id).map_or((layer_at, 0), |o| (o.end(), o.layer));
@@ -1072,7 +1093,7 @@ impl Editor {
                         _ => layer = Some(own),
                     }
                     p.tidy_layers();
-                    layer_at = end;
+                    at = Some(end);
                     self.selection = Selection::Overlay(id);
                     self.sheet = Sheet::None;
                 }
@@ -1081,8 +1102,9 @@ impl Editor {
                         problem = Some(tf!("{file} has no sound", file = file_label(&path)));
                         continue;
                     }
+                    let audio_at = at.unwrap_or_else(|| self.start_new(info.duration * total as f64));
                     self.project.add_audio(path, info.duration, audio_at);
-                    audio_at += info.duration;
+                    at = Some(audio_at + info.duration);
                 }
             }
             added += 1;
@@ -1472,7 +1494,8 @@ impl Editor {
     /// Adds a shape at the playhead and opens its settings.
     pub(crate) fn add_shape(&mut self, kind: ShapeKind) {
         self.playing = false;
-        let id = self.project.add_shape(kind, self.time);
+        let at = self.start_new(ShapeItem::new(kind, 0.0).duration);
+        let id = self.project.add_shape(kind, at);
         self.selection = Selection::Shape(id);
         self.sheet = Sheet::Shape;
     }

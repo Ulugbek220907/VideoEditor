@@ -6,7 +6,7 @@ use crate::browser::Pick;
 use crate::tracks::{MAX_ZOOM, MIN_ZOOM};
 use crate::widgets::{DIM, TEXT};
 use crate::Shared;
-use editor_core::{ClipKind, ShapeKind};
+use editor_core::{ClipKind, ShapeKind, FILTER_DURATION};
 use egui::Ui;
 
 /// Shortcut keys and what they do, for the shortcuts window.
@@ -135,11 +135,13 @@ impl Editor {
                     }
                 });
                 if item(ui, true, "Filter on the timeline", "") {
-                    self.add_filter_item(editor_core::Filter::Film, self.time);
+                    let at = self.start_new(FILTER_DURATION);
+                    self.add_filter_item(editor_core::Filter::Film, at);
                     ui.close();
                 }
                 if item(ui, true, "Effect on the timeline", "") {
-                    self.add_effect(editor_core::Effect::Glitch, self.time);
+                    let at = self.start_new(FILTER_DURATION);
+                    self.add_effect(editor_core::Effect::Glitch, at);
                     ui.close();
                 }
                 if item(ui, true, "Music or sound…", "") {

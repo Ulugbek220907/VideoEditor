@@ -547,6 +547,45 @@ fn every_word_can_be_translated() {
     assert!(missing.is_empty(), "{} texts have no translations:\n{missing:#?}", missing.len());
 }
 
+/// Who watched the video to its end and adds something then sees and hears
+/// it: it goes into the video, not after it.
+#[test]
+fn nothing_new_goes_after_the_end() {
+    let (shared, backend, tmp) = shared("at-the-end");
+    let path = shared.dirs.projects.join("end.json");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let video = MediaInfo { duration: 8.0, width: 1080, height: 1920, has_video: true, has_audio: true };
+    p.add_clip(PathBuf::from("one.mp4"), ClipKind::Video, &video, None);
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    type Add = fn(&mut Editor, &egui::Context, &Shared);
+    let adds: [(&str, Add); 7] = [
+        ("text", |e, _, _| e.add_text()),
+        ("styled text", |e, _, _| e.add_styled_text(super::text_ui::TextStyle::Title)),
+        ("sticker", |e, _, _| e.add_sticker("😍")),
+        ("shape", |e, _, _| e.add_shape(editor_core::ShapeKind::Arrow)),
+        ("filter", |e, c, s| e.run_act(c, s, super::tools::Act::AddFilter)),
+        ("effect", |e, c, s| e.run_act(c, s, super::tools::Act::AddEffect)),
+        ("copy", |e, c, _| {
+            e.clipboard = Some(super::Clipboard::Text(editor_core::TextOverlay { duration: 2.0, ..Default::default() }));
+            e.paste(c);
+        }),
+    ];
+    for (what, add) in adds {
+        // Where the video ended; and elsewhere it goes where the playhead is.
+        for (from, to) in [(8.0, if what == "copy" { 6.0 } else { 5.0 }), (7.9, if what == "copy" { 6.0 } else { 5.0 }), (7.5, 7.5), (0.0, 0.0), (2.25, 2.25)] {
+            let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+            editor.time = from;
+            add(&mut editor, &ctx, &shared);
+            let p = &editor.project;
+            let starts: Vec<f64> = p.texts.iter().map(|t| t.start).chain(p.shapes.iter().map(|s| s.start)).chain(p.filters.iter().map(|f| f.start)).collect();
+            assert_eq!((starts, editor.time), (vec![to], to), "{what} added at {from}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// Where playback is stopped, the picture that is seen stays: neither it nor
 /// the playhead goes back, and the decoder need not start again.
 #[test]
