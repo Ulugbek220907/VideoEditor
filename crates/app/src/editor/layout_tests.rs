@@ -836,20 +836,15 @@ fn a_phone_timeline_is_easy_to_use() {
     finger.draw(&mut editor, 0.0, &[pos2(385.0, map)]);
     assert_eq!(editor.project.clips.len(), clips + 1, "nothing was split");
 
-    // One finger is enough to look closer.
-    let zoom = editor.zoom;
-    let closer = 412.0 - 4.0 - 24.0;
-    let mut x = closer;
-    while editor.zoom == zoom && x > 200.0 {
-        x -= 24.0;
-        let count = editor.project.clips.len();
-        finger.draw(&mut editor, 0.0, &[pos2(x, map)]);
-        settle(&mut finger, &mut editor);
-        if editor.project.clips.len() != count {
-            editor.step_history(true);
-        }
+    // Two fingers look closer, also on the row with the whole video, and
+    // that neither goes elsewhere nor changes anything.
+    for y in [915.0 - 64.0 - editor.timeline_height() * 0.6, map] {
+        let (zoom, time, before) = (editor.zoom, editor.time, editor.project.clone());
+        finger.pinch(&mut editor, pos2(180.0, y), vec2(30.0, 4.0), pos2(180.0, y), vec2(60.0, 8.0));
+        assert!((editor.zoom / zoom - 2.0).abs() < 0.25, "{} times as wide at {y}", editor.zoom / zoom);
+        assert!((editor.time - time).abs() < 0.05 && editor.project == before, "went from {time} to {} at {y}", editor.time);
+        finger.pinch(&mut editor, pos2(180.0, y), vec2(60.0, 8.0), pos2(180.0, y), vec2(30.0, 4.0));
     }
-    assert!(editor.zoom > zoom * 1.5, "no closer: {} after {zoom}", editor.zoom);
 
     // The bar over the timeline gives it more room.
     let (before, bar) = (editor.timeline_height(), 915.0 - 64.0 - editor.timeline_height() - 24.0);
@@ -982,4 +977,118 @@ fn split_screens_keep_their_places() {
     finger.draw(&mut editor, 0.0, &[lower]);
     assert_eq!((editor.selection, editor.sheet), (Selection::Overlay(other), Sheet::Split));
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// A small, repeatable source of chance.
+struct Dice(u64);
+
+impl Dice {
+    /// A number below `n`.
+    fn below(&mut self, n: usize) -> usize {
+        self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        ((self.0 >> 33) as usize) % n.max(1)
+    }
+
+    fn part(&mut self) -> f32 {
+        self.below(10_000) as f32 / 10_000.0
+    }
+}
+
+/// Everything there is to tap at the moment.
+fn tappable(ctx: &egui::Context) -> Vec<Rect> {
+    ctx.viewport(|v| v.prev_pass.widgets.layers().flat_map(|(_, all)| all.iter().filter(|w| w.enabled && w.visible && w.sense.interactive()).map(|w| w.interact_rect)).filter(|r| r.is_positive()).collect())
+}
+
+/// Whatever is tapped, held, dragged and pinched, in whatever order and on
+/// whatever phone, the app goes on. `MONKEY=<rounds>` looks for longer.
+#[test]
+fn nothing_one_does_ends_the_app() {
+    let rounds: u64 = std::env::var("MONKEY").ok().and_then(|n| n.parse().ok()).unwrap_or(24);
+    let first: u64 = std::env::var("MONKEY_FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
+    let next = std::sync::atomic::AtomicU64::new(first);
+    let failed = std::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for worker in 0..4 {
+            let (next, failed) = (&next, &failed);
+            s.spawn(move || {
+                let (shared, backend, tmp) = shared(&format!("monkey{worker}"));
+                loop {
+                    let round = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if round >= first + rounds {
+                        break;
+                    }
+                    let log = std::cell::RefCell::new(Vec::new());
+                    let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| monkey(round, &shared, &backend, &log)));
+                    if done.is_err() {
+                        let log = log.borrow();
+                        failed.lock().unwrap().push(format!("round {round}: {}", log[log.len().saturating_sub(6)..].join(" > ")));
+                    }
+                }
+                let _ = std::fs::remove_dir_all(&tmp);
+            });
+        }
+    });
+    let failed = failed.into_inner().unwrap();
+    assert!(failed.is_empty(), "{} rounds ended the app:\n{}", failed.len(), failed.join("\n"));
+}
+
+fn monkey(round: u64, shared: &Shared, backend: &Arc<dyn MediaBackend>, log: &std::cell::RefCell<Vec<String>>) {
+    let mut dice = Dice(round.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0x5DEECE66D);
+    let size = ((320 + dice.below(130)) as f32 + dice.part(), (520 + dice.below(440)) as f32 + dice.part());
+    let mut p = match dice.below(4) {
+        0 => Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait)),
+        1 => {
+            let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+            let length = [0.04, 0.5, 6.0, 900.0][dice.below(4)];
+            let video = MediaInfo { duration: length, width: 1080, height: 1920, has_video: true, has_audio: true };
+            p.add_clip(PathBuf::from("one.mp4"), ClipKind::Video, &video, None);
+            p
+        }
+        2 => project(Orientation::Landscape),
+        _ => project(Orientation::Portrait),
+    };
+    if dice.below(3) == 0 {
+        p.add_text("😍", p.duration());
+    }
+    log.borrow_mut().push(format!("{}x{}, {:.2} s", size.0, size.1, p.duration()));
+    let path = shared.dirs.projects.join("monkey.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+    editor.time = [0.0, editor.project.duration(), editor.project.duration() * 0.5][dice.below(3)];
+    let mut finger = Finger { ctx: &ctx, shared, size, now: 1.0 };
+    (0..4).for_each(|_| finger.step(&mut editor, 0.02, Vec::new()));
+    for _ in 0..60 {
+        // Now and then straight to some page: many are far to scroll to.
+        if dice.below(6) == 0 {
+            let all = selections(&editor.project);
+            let one = all[dice.below(all.len())];
+            editor.select(one);
+            let pages = sheets(&mut editor);
+            if !pages.is_empty() {
+                editor.sheet = pages[dice.below(pages.len())];
+                log.borrow_mut().push(format!("{:?} {:?}", editor.selection_title().0, editor.sheet));
+                finger.step(&mut editor, 0.02, Vec::new());
+            }
+        }
+        let all = tappable(&ctx);
+        let at = if all.is_empty() || dice.below(8) == 0 {
+            pos2(dice.part() * size.0, dice.part() * size.1)
+        } else {
+            let r = all[dice.below(all.len())];
+            r.lerp_inside(vec2(0.1 + 0.8 * dice.part(), 0.1 + 0.8 * dice.part()))
+        };
+        let to = pos2(dice.part() * size.0, dice.part() * size.1);
+        let what = dice.below(20);
+        log.borrow_mut().push(format!("{:?} at {:.0},{:.0} to {:.0},{:.0} in {:?}", ["tap", "hold", "swipe", "hold and drag", "pinch"][match what { 0..=11 => 0, 12 => 1, 13..=15 => 2, 16..=17 => 3, _ => 4 }], at.x, at.y, to.x, to.y, editor.sheet));
+        match what {
+            0..=11 => finger.draw(&mut editor, 0.0, &[at]),
+            12 => finger.draw(&mut editor, 0.6, &[at]),
+            13..=15 => finger.draw(&mut editor, 0.0, &[at, to]),
+            16..=17 => finger.draw(&mut editor, 0.5, &[at, to]),
+            _ => finger.pinch(&mut editor, at, vec2(20.0 + 40.0 * dice.part(), 5.0), at, vec2(10.0 + 90.0 * dice.part(), 40.0 * dice.part())),
+        }
+    }
 }

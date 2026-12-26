@@ -61,8 +61,8 @@ inspector for wide ones).
   a swipe only ever goes along the video. Press and hold picks something up:
   a clip to put it elsewhere (clips shrink to tiles meanwhile), a layer, text
   or sound to move it in time or onto another row. Handles trim, and the
-  picture shows the cut. The row under it has the whole video in small, to go
-  anywhere at once, and buttons to look closer, see more, and split. Arrows
+  picture shows the cut. Two fingers zoom. The row under it has the whole
+  video in small, to go anywhere at once, and a button to split. Arrows
   reach the ends of long items, the bar above gives the timeline more room,
   and one switch silences all clips
 - **Magnet** (transport bar): moved and trimmed edges snap to the playhead,

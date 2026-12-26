@@ -453,6 +453,15 @@ impl Editor {
         }
     }
 
+    /// Puts everything away that was open, after a mistake in it.
+    pub(crate) fn settle(&mut self) {
+        (self.sheet, self.selection, self.playing) = (Sheet::None, Selection::None, false);
+        (self.browser, self.renaming) = (None, None);
+        self.tl = Default::default();
+        self.save();
+        self.tip = Some("Something went wrong. Your video is saved.".into());
+    }
+
     /// Drops a selection whose item no longer exists.
     fn fix_selection(&mut self) {
         let p = &self.project;

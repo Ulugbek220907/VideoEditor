@@ -49,6 +49,8 @@ pub struct EditorApp {
     /// The phone's languages, which can change while the app is open.
     #[cfg(target_os = "android")]
     languages: Vec<String>,
+    /// When something last went wrong while a page was drawn.
+    failed: Option<std::time::Instant>,
 }
 
 /// How much larger everything gets on a phone set to large texts, `short`
@@ -93,6 +95,68 @@ impl EditorApp {
             screen,
             #[cfg(target_os = "android")]
             languages: platform::languages(),
+            failed: None,
+        }
+    }
+
+    /// The page of the moment.
+    fn page(&mut self, ui: &mut egui::Ui) {
+        match &mut self.screen {
+            Screen::Home(home) => {
+                let mut open = home.ui(ui, &self.shared);
+                // Files dropped on the start screen (or picked with "Start
+                // with media") begin a new video.
+                let mut dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
+                dropped.extend(std::mem::take(&mut home.files));
+                if let Some(i) = dropped.iter().position(|f| transfer::is_project(f)) {
+                    home.open_file(ui.ctx(), &self.shared, dropped.swap_remove(i));
+                    dropped.clear();
+                }
+                if open.is_none() && !dropped.is_empty() && self.shared.backend.is_ok() {
+                    open = home.create(&self.shared);
+                }
+                if let (Some(path), Ok(backend)) = (open, &self.shared.backend) {
+                    match editor::Editor::open(&path, backend.clone(), ui.ctx(), &self.shared.dirs) {
+                        Ok(mut e) => {
+                            if std::mem::take(&mut home.created) {
+                                // Phones go straight to picking videos.
+                                let pick = dropped.is_empty() && widgets::touch(ui.ctx());
+                                e.begin(&self.shared, pick, !home.shape_chosen, home.goal.take());
+                            }
+                            if !dropped.is_empty() {
+                                e.add_files(ui.ctx(), dropped);
+                            }
+                            self.screen = Screen::Editor(Box::new(e));
+                        }
+                        Err(e) => home.error = Some(e),
+                    }
+                }
+            }
+            Screen::Editor(editor) => {
+                if editor.ui(ui, &self.shared) {
+                    // A new project nothing was put into leaves no trace.
+                    if editor.unused() {
+                        let _ = std::fs::remove_file(editor.file());
+                    }
+                    platform::keep_awake(false);
+                    self.screen = Screen::Home(home::Home::new(&self.shared));
+                }
+            }
+        }
+    }
+
+    /// After a mistake in a page: the video goes on without what was open.
+    /// When that does not help, it is closed; it is saved after every change.
+    fn recover(&mut self) {
+        let again = self.failed.replace(std::time::Instant::now()).is_some_and(|at| at.elapsed().as_secs_f32() < 3.0);
+        match &mut self.screen {
+            Screen::Editor(editor) if !again => editor.settle(),
+            _ => {
+                platform::keep_awake(false);
+                let mut home = home::Home::new(&self.shared);
+                home.error = Some(lang::t("Something went wrong. Your video is saved.").to_owned());
+                self.screen = Screen::Home(home);
+            }
         }
     }
 }
@@ -127,46 +191,11 @@ impl eframe::App for EditorApp {
         ui.painter().rect_filled(full, 0, widgets::BG);
         let safe = full - platform::safe_insets(ui.ctx());
         ui.scope_builder(egui::UiBuilder::new().max_rect(safe), |ui| {
-            egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| match &mut self.screen {
-                Screen::Home(home) => {
-                    let mut open = home.ui(ui, &self.shared);
-                    // Files dropped on the start screen (or picked with "Start
-                    // with media") begin a new video.
-                    let mut dropped = widgets::dropped_files(ui.ctx(), "Drop to start a new video with these files").unwrap_or_default();
-                    dropped.extend(std::mem::take(&mut home.files));
-                    if let Some(i) = dropped.iter().position(|f| transfer::is_project(f)) {
-                        home.open_file(ui.ctx(), &self.shared, dropped.swap_remove(i));
-                        dropped.clear();
-                    }
-                    if open.is_none() && !dropped.is_empty() && self.shared.backend.is_ok() {
-                        open = home.create(&self.shared);
-                    }
-                    if let (Some(path), Ok(backend)) = (open, &self.shared.backend) {
-                        match editor::Editor::open(&path, backend.clone(), ui.ctx(), &self.shared.dirs) {
-                            Ok(mut e) => {
-                                if std::mem::take(&mut home.created) {
-                                    // Phones go straight to picking videos.
-                                    let pick = dropped.is_empty() && widgets::touch(ui.ctx());
-                                    e.begin(&self.shared, pick, !home.shape_chosen, home.goal.take());
-                                }
-                                if !dropped.is_empty() {
-                                    e.add_files(ui.ctx(), dropped);
-                                }
-                                self.screen = Screen::Editor(Box::new(e));
-                            }
-                            Err(e) => home.error = Some(e),
-                        }
-                    }
-                }
-                Screen::Editor(editor) => {
-                    if editor.ui(ui, &self.shared) {
-                        // A new project nothing was put into leaves no trace.
-                        if editor.unused() {
-                            let _ = std::fs::remove_file(editor.file());
-                        }
-                        platform::keep_awake(false);
-                        self.screen = Screen::Home(home::Home::new(&self.shared));
-                    }
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(widgets::BG)).show(ui, |ui| {
+                // A mistake in one page must not take the whole app with it.
+                if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.page(ui))).is_err() {
+                    self.recover();
+                    ui.ctx().request_repaint();
                 }
             });
         });

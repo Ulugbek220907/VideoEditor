@@ -420,6 +420,19 @@ fi
 alive "reading aloud"
 shot 22-read
 
+echo "--- a sticker"
+adb shell input keyevent KEYCODE_BACK
+sleep 1
+row=$((H - $(px "$bar") - $(px 32)))
+adb shell input swipe "$(px 380)" "$row" "$(px 180)" "$row" 1500
+sleep 1
+tap 210 -32 3
+shot 22-stickers
+tap 43 -203 2
+[ -n "$(in_log "sticker: ")" ] || fail "no sticker was added"
+alive "adding a sticker"
+shot 22-sticker
+
 if [ "$sdk" -ge 33 ]; then
   echo "--- another language, chosen in the system's settings"
   adb shell cmd locale set-app-locales "$id" --user current --locales ru

@@ -239,8 +239,6 @@ pub struct TimelineState {
     rows: Rows,
     /// On the way to a time: from, to, and since when.
     go: Option<(f64, f64, f64)>,
-    /// The scale the zoom buttons are on the way to.
-    pub(crate) zoom_to: Option<f32>,
     /// Whether the first pictures were asked for.
     primed: bool,
     /// What was selected last frame, to bring its lane into sight.
@@ -265,7 +263,6 @@ impl Default for TimelineState {
             room: 600.0,
             rows: Rows::small(false),
             go: None,
-            zoom_to: None,
             primed: false,
             seen: None,
             fling: 0.0,
@@ -427,7 +424,6 @@ impl Editor {
         if resp.hovered() || matches!(self.tl.drag, Drag::Pinch) {
             let zoom = ui.input(|i| i.zoom_delta());
             if zoom != 1.0 {
-                self.tl.zoom_to = None;
                 self.zoom = (self.zoom * zoom).clamp(self.least_zoom(rect.width()), MAX_ZOOM);
             } else if resp.hovered() {
                 let scroll = ui.input(|i| i.smooth_scroll_delta);
@@ -457,8 +453,17 @@ impl Editor {
             let target = self.hit(&before, origin, false);
             self.tl.drag = Drag::Pending { origin, at: now, time: self.time, target };
         }
-        if touches >= 2 && self.tl.drag != Drag::None {
+        // Two fingers zoom wherever the first one came down: also on the row
+        // with the whole video, and when it was about to do something else.
+        let below = if self.tl.rows.map { MAP_H } else { 0.0 };
+        let on_it = |i: &egui::InputState| i.multi_touch().is_some_and(|m| Rect::from_min_max(rect.min, rect.max + vec2(0.0, below)).contains(m.start_pos));
+        if touches >= 2 && self.tl.drag != Drag::Pinch && (self.tl.drag != Drag::None || ui.input(on_it)) {
             self.tl.drag = Drag::Pinch;
+            self.playing = false;
+            if self.prefs.zoom_tip {
+                self.prefs.zoom_tip = false;
+                self.save_prefs();
+            }
         }
         let mut action = None;
         let mut tap = None;
@@ -623,7 +628,9 @@ impl Editor {
         if let Some(lane) = self.selected_lane() {
             let rows = self.tl.rows;
             let top = lane as f32 * rows.pitch();
-            self.tl.lane_scroll = self.tl.lane_scroll.clamp((top + rows.pitch() - rows.lanes).max(0.0), top);
+            // Where not even one lane fits, its top is what shows.
+            let least = (top + rows.pitch() - rows.lanes).clamp(0.0, top);
+            self.tl.lane_scroll = self.tl.lane_scroll.clamp(least, top);
         }
     }
 
@@ -663,21 +670,13 @@ impl Editor {
         (width * 0.45 / self.project.duration().max(1.0) as f32).clamp(0.5, MIN_ZOOM)
     }
 
-    /// Steps closer or further away, about the playhead.
-    pub(crate) fn zoom_by(&mut self, ctx: &egui::Context, factor: f32) {
-        let width = ctx.content_rect().width();
-        self.tl.zoom_to = Some((self.tl.zoom_to.unwrap_or(self.zoom) * factor).clamp(self.least_zoom(width), MAX_ZOOM));
-        ctx.request_repaint();
+    /// Whether two fingers are zooming.
+    pub(crate) fn pinching(&self) -> bool {
+        self.tl.drag == Drag::Pinch
     }
 
     /// Continues a flick after the finger left, and what a tap began.
     fn glide(&mut self, ctx: &egui::Context, now: f64, dt: f64, duration: f64) {
-        if let Some(to) = self.tl.zoom_to {
-            let rest = to / self.zoom;
-            self.zoom = if (rest - 1.0).abs() < 0.01 { to } else { self.zoom * rest.powf((dt as f32 * 14.0).min(1.0)) };
-            self.tl.zoom_to = (self.zoom != to).then_some(to);
-            ctx.request_repaint();
-        }
         if let Some((from, to, since)) = self.tl.go {
             let k = ((now - since) / 0.22).clamp(0.0, 1.0);
             self.time = from + (to - from) * (1.0 - (1.0 - k).powi(3));
@@ -991,6 +990,13 @@ impl Editor {
                 if vertical && g.lanes.contains(origin) && g.lanes_all > g.lanes.height() + 1.0 {
                     Drag::Lanes { y0: origin.y, scroll0: self.tl.lane_scroll }
                 } else {
+                    // Who never zoomed is told how, once there is something
+                    // to look at more closely.
+                    if self.prefs.zoom_tip && self.tip.is_none() && self.project.duration() > 8.0 {
+                        self.prefs.zoom_tip = false;
+                        self.save_prefs();
+                        self.tip = Some("Two fingers on the timeline make it wider or narrower".into());
+                    }
                     self.tl.trail.clear();
                     Drag::Scrub { x0: origin.x, time0: time, zoom0: self.zoom }
                 }

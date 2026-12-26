@@ -102,6 +102,8 @@ pub struct Prefs {
     pub tip_shown: bool,
     /// How often was told that things are held before they are moved.
     pub hold_tips: u8,
+    /// Whether to say once that two fingers zoom the timeline.
+    pub zoom_tip: bool,
     /// The share of the room under the picture chosen for the timeline on
     /// phones; `None`: what it needs.
     pub timeline: Option<f32>,
@@ -120,7 +122,7 @@ pub struct Prefs {
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, hold_tips: 0, timeline: None, export: ExportPrefs::default(), hear_recording: false, show_library: true, safe_zones: false, captions: CaptionPrefs::default(), voice: None, reading_speed: 1.0 }
+        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, hold_tips: 0, zoom_tip: true, timeline: None, export: ExportPrefs::default(), hear_recording: false, show_library: true, safe_zones: false, captions: CaptionPrefs::default(), voice: None, reading_speed: 1.0 }
     }
 }
 

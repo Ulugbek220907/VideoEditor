@@ -1,12 +1,11 @@
 //! The row under the phone's timeline: the whole video in small, to go to
-//! any moment of it at once, with a button on either side to see more or
-//! less of it, and one that splits. All of it works with one thumb.
+//! any moment of it at once, and a button that splits.
 
 use super::{Editor, Selection};
 use crate::lang::t;
 use crate::timeline::{Item, Track, MAP_H};
 use crate::widgets::{self, gap, strong, Icon, ACCENT, DIM, FINGER, RAISED, TEXT};
-use egui::{pos2, vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
+use egui::{pos2, vec2, Color32, Rect, Sense, Stroke, StrokeKind, Ui};
 
 /// How tall the video is drawn.
 const STRIP: f32 = 30.0;
@@ -41,27 +40,7 @@ impl Editor {
             }
         }
 
-        let away = Rect::from_min_size(row.left_top(), Vec2::splat(FINGER));
-        let closer = Rect::from_min_size(pos2(split.left() - FINGER, row.top()), Vec2::splat(FINGER));
-        for (r, icon, name, factor) in [(away, Icon::ZoomOut, "Zoom out", 1.0 / 1.7), (closer, Icon::ZoomIn, "Zoom in", 1.7f32)] {
-            let resp = ui.interact(r, ui.scope_id().with(name), if some { Sense::click() } else { Sense::hover() });
-            let held = some && resp.is_pointer_button_down_on();
-            if held {
-                ui.painter().circle_filled(r.center(), 20.0, RAISED);
-                // Held, it goes on.
-                let (since, dt) = ctx.input(|i| (i.pointer.press_start_time().map_or(0.0, |s| i.time - s), i.stable_dt.min(0.05)));
-                if since > 0.35 {
-                    self.zoom_by(&ctx, factor.powf(dt * 4.0));
-                }
-                ctx.request_repaint();
-            }
-            icon.paint(ui.painter(), r.center(), ink);
-            if resp.clicked() {
-                self.zoom_by(&ctx, factor);
-            }
-        }
-
-        let area = Rect::from_min_max(pos2(away.right(), row.top()), pos2(closer.left(), row.bottom()));
+        let area = Rect::from_min_max(pos2(row.left() + gap::S, row.top()), pos2(split.left() - gap::XS, row.bottom()));
         self.strip_ui(ui, area.shrink2(vec2(2.0, 0.0)), row.width());
     }
 
@@ -76,9 +55,11 @@ impl Editor {
             return;
         }
         let resp = ui.interact(area, ui.scope_id().with("whole video"), Sense::click_and_drag());
+        // Two fingers zoom the timeline, here as well.
+        let two = self.pinching() || ui.input(|i| i.multi_touch().is_some());
         let inner = strip.shrink2(vec2(5.0, 4.0));
         let x_of = |t: f64| inner.left() + (t / duration) as f32 * inner.width();
-        if let Some(at) = resp.interact_pointer_pos().filter(|_| resp.clicked() || resp.dragged()) {
+        if let Some(at) = resp.interact_pointer_pos().filter(|_| (resp.clicked() || resp.dragged()) && !two) {
             let to = ((at.x - inner.left()) / inner.width()).clamp(0.0, 1.0) as f64 * duration;
             let ctx = ui.ctx().clone();
             if resp.clicked() {

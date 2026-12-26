@@ -986,8 +986,6 @@ pub enum Icon {
     More,
     /// A pencil.
     Edit,
-    ZoomIn,
-    ZoomOut,
     /// Cut away what is before (after) the playhead.
     TrimLeft,
     TrimRight,
@@ -1090,14 +1088,6 @@ impl Icon {
                 line((2.0, 8.0), (-4.0, 3.0));
                 line((5.5, -3.0), (10.5, 3.0));
                 line((10.5, -3.0), (5.5, 3.0));
-            }
-            Icon::ZoomIn | Icon::ZoomOut => {
-                p.circle_stroke(v(-1.5, -1.5), 6.8 * k, s);
-                line((3.6, 3.6), (8.8, 8.8));
-                line((-4.5, -1.5), (1.5, -1.5));
-                if self == Icon::ZoomIn {
-                    line((-1.5, -4.5), (-1.5, 1.5));
-                }
             }
             Icon::Fit => {
                 rect(-9.0, -9.0, 9.0, 9.0);

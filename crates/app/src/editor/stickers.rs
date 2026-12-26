@@ -122,6 +122,7 @@ impl Editor {
 
     pub(crate) fn add_sticker(&mut self, sticker: &str) {
         self.playing = false;
+        log::info!("sticker: {sticker}");
         let id = self.project.add_text(sticker, self.time);
         if let Some(t) = self.project.text_mut(id) {
             (t.size, t.x, t.y) = (0.13, 0.5, 0.4);

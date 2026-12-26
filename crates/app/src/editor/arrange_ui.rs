@@ -38,6 +38,11 @@ impl Editor {
         }
         self.arrange.pass = pass;
         let clips = &self.project.clips;
+        if clips.is_empty() {
+            // The last one was deleted here.
+            self.sheet = super::Sheet::None;
+            return;
+        }
         self.arrange.chosen.retain(|id| clips.iter().any(|c| c.id == *id));
         self.arrange_actions(ui);
         note(ui, if touch { "Tap clips to choose them. Hold one and move it to change the order." } else { "Click clips to choose them. Drag them to change the order." });
