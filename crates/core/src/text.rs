@@ -419,10 +419,6 @@ impl TextPainter {
                         }
                     }
                 }
-                // Over the shadow, so that it stays clean.
-                for (mid, half) in boxes {
-                    round_box(&mut data, mid, half, text.spoken_color, 1.0);
-                }
                 let body = |i: usize| if edge > 0.0 { (edge + 0.5 - away[i]).clamp(0.0, 1.0) } else { all[i] };
                 if depth > 0.0 {
                     // Its sides: the letters drawn along to the lower right.
@@ -440,6 +436,11 @@ impl TextPainter {
                 }
                 if edge > 0.0 {
                     data.par_iter_mut().zip(&away).for_each(|(p, d)| over(p, text.outline_color, (edge + 0.5 - d).clamp(0.0, 1.0)));
+                }
+                // Over the shadow and the outline, so that the word in it stays
+                // clean.
+                for (mid, half) in boxes {
+                    round_box(&mut data, mid, half, text.spoken_color, 1.0);
                 }
             }
             for (g, mask) in groups.iter().zip(&masks) {
@@ -734,6 +735,14 @@ mod tests {
         assert!(lit(&look(&t, 0.5)) * 2 < lit(&look(&t, 2.5)));
         t.spoken = Spoken::Box;
         assert!(count(&look(&t, 0.5), true).0 > first.0 * 2);
+        // An outline does not run into the box: captions have a black one, and
+        // black letters in it could not be read.
+        let boxed = |outline: f32| {
+            let t = TextOverlay { outline, outline_color: [0, 0, 0], spoken_color: [250, 204, 21], ..t.clone() };
+            look(&t, 0.5).data.chunks_exact(4).filter(|p| p[0] > 200 && p[1] > 160 && p[2] < 90).count()
+        };
+        let (with, without) = (boxed(0.45), boxed(0.0));
+        assert!(without > 100 && with * 20 > without * 19, "{with} of {without}");
         t.spoken = Spoken::Pop;
         assert!(count(&look(&t, 0.5), true).0 > first.0 * 5 / 4);
         t.spoken = Spoken::Single;

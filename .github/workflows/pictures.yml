@@ -1,0 +1,64 @@
+name: Pictures for Google Play
+
+# Only when they change, or by hand after the app looks different.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - packaging/play/pictures/**
+      - .github/workflows/pictures.yml
+
+concurrency:
+  group: pictures-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  pictures:
+    name: Pictures and recording
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RELEASE: apk-${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      # The other workflow builds the app and puts it on the release page. The
+      # one that is there will do if nothing of the app changed since.
+      - name: Get the app
+        run: |
+          same() { git diff --quiet "$1" HEAD -- crates android/app android/gradle.properties Cargo.toml Cargo.lock; }
+          for _ in $(seq 80); do
+            built=$(gh release view "$RELEASE" --json body --jq .body | grep -oE '[0-9a-f]{40}' | head -1 || true)
+            # It can be from a commit that is newer than this one.
+            if [ -n "$built" ] && git fetch -q origin "$built" && same "$built"; then break; fi
+            sleep 15
+          done
+          echo "The app is built from $built"
+          same "$built"
+          gh release download "$RELEASE" --pattern video-editor.apk
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+      - name: Let the emulator use the processor directly
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Take the pictures
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 35
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          disable-animations: true
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
+          script: packaging/play/pictures/pictures.sh video-editor.apk pictures
+      - name: Put them on the release page
+        if: always()
+        run: |
+          [ -d pictures ] || exit 0
+          zip -qr kadr-pictures.zip pictures
+          gh release upload "$RELEASE" kadr-pictures.zip --clobber

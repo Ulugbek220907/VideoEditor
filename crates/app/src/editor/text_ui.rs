@@ -521,5 +521,6 @@ fn style_tile(ui: &mut Ui, size: Vec2, on: bool, name: &str, draw: impl FnOnce(&
     if on {
         p.rect_stroke(rect, 12, Stroke::new(2.0, ACCENT), StrokeKind::Inside);
     }
+    widgets::named(&resp, ui, on, t(name));
     resp
 }

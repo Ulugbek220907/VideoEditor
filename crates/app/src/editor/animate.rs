@@ -2,7 +2,7 @@
 //! and the pictures of the transitions. Every tile shows what it does.
 
 use super::{Editor, Selection};
-use crate::lang::{decimal, tf};
+use crate::lang::{decimal, t, tf};
 use crate::widgets::{self, chip, seconds, Slide, ACCENT, RAISED, TEXT};
 use editor_core::compose::transition_frame;
 use editor_core::motion::Pose;
@@ -36,6 +36,7 @@ fn moving_tile(ui: &mut Ui, on: bool, label: &str, none: bool, pose: Pose) -> eg
     if on {
         p.rect_stroke(rect, 12, Stroke::new(1.5, ACCENT), StrokeKind::Inside);
     }
+    widgets::named(&resp, ui, on, t(label));
     resp
 }
 
@@ -235,6 +236,7 @@ fn transition_tile(ui: &mut Ui, picture: Option<&egui::TextureHandle>, on: bool,
         let stroke = if on { Stroke::new(2.5, ACCENT) } else { Stroke::new(1.5, Color32::from_white_alpha(120)) };
         p.rect_stroke(pic, 12, stroke, StrokeKind::Inside);
     }
+    widgets::named(&resp, ui, on, t(kind.label()));
     resp
 }
 

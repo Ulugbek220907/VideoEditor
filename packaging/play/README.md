@@ -58,9 +58,15 @@ people for 14 days in a row** before the app can go public. Start it early.
 | Photo and video permissions | Nothing to declare: the app uses Android's picker |
 | Foreground service permissions | *Media processing* and *Data sync* (the same thing before Android 15). See below |
 
-**Foreground services.** Google asks what they are for and may want a short
-screen recording of it. Describe it like this, and record: tap Export, go to
-the home screen, pull down the notifications, wait for "Your video is ready".
+**Pictures and the recording.** `pictures/pictures.sh` makes them on an
+emulator: eight screens of the app with a project of our own, and a recording
+of an export that goes on behind other apps. The workflow "Pictures for Google
+Play" runs it when something in that folder changes, or by hand (*Actions →
+Run workflow*), and puts `kadr-pictures.zip` on the release page.
+
+**Foreground services.** Google asks what they are for and wants a link to a
+short recording of it, which is `export.mp4` in that zip. Describe it like
+this:
 
 > The user taps Export to turn an edited project into a video file. That takes
 > minutes and happens on the phone, without the internet. The service lets it
@@ -69,18 +75,21 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 
 ## Store text
 
+Google does not want prices ("Free"), rankings ("Best") or "Install now" in the
+name, the short description or the pictures.
+
 **Name** (up to 30 characters)
 
 > Kadr: Video Editor & Captions
 
 **Short description** (up to 80 characters)
 
-> Cut, captions, music, text and effects. Free: no watermark, ads or account.
+> Cut clips, add captions, music, text and effects. No watermark, no account.
 
 **Full description**
 
-> Make videos on your phone, free, with nothing in the way: no watermark, no
-> ads, no account, and no feature that turns out to cost money when you export.
+> Make videos on your phone with nothing in the way: no watermark, no ads, no
+> account, and no feature that turns out to cost money when you export.
 >
 > CUT AND ARRANGE
 > • A finished video from your photos and clips in one tap, cut to the beat of your music
