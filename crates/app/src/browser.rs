@@ -6,9 +6,11 @@
 //! "Add" then adds them all at once. "Recent" gathers media from the usual
 //! folders, newest first; the other chips browse folders.
 
+use crate::lang::{t, tf};
 use crate::thumbs::{self, Thumbs};
-use crate::widgets::{self, chip, icon_button, primary_button, rounded_image, Icon, ACCENT, DIM, PANEL, RAISED, TEXT};
+use crate::widgets::{Hint, self, chip, icon_button, primary_button, rounded_image, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
+use editor_core::animated::is_gif;
 use editor_core::media::{is_audio, is_image, is_video};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashSet;
@@ -60,6 +62,10 @@ enum Source {
 
 pub struct Browser {
     pub pick: Pick,
+    /// One file is wanted, to go in another's place: a tap picks it.
+    pub single: bool,
+    /// The sound that is being listened to.
+    pub heard: Option<PathBuf>,
     source: Source,
     entries: Vec<Entry>,
     error: Option<String>,
@@ -76,6 +82,8 @@ pub enum BrowserEvent {
     Close,
     /// Add these, in this order.
     Add(Vec<PathBuf>),
+    /// Play this sound (or stop it), so many seconds long.
+    Hear(PathBuf, f64),
 }
 
 /// Most files the "Recent" view lists.
@@ -95,7 +103,7 @@ fn kind_of(path: &Path, pick: Pick) -> Option<Kind> {
         Pick::Media | Pick::Overlay if is_video(path) => Some(Kind::Video),
         Pick::Media | Pick::Overlay if is_image(path) => Some(Kind::Photo),
         Pick::Audio if is_audio(path) => Some(Kind::Audio),
-        Pick::Audio if is_video(path) => Some(Kind::Video),
+        Pick::Audio if is_video(path) && !is_gif(path) => Some(Kind::Video),
         _ => None,
     }
 }
@@ -159,6 +167,8 @@ impl Browser {
     pub fn new(pick: Pick, shared: &Shared) -> Self {
         let mut b = Browser {
             pick,
+            single: false,
+            heard: None,
             source: Source::Recent,
             entries: Vec::new(),
             error: None,
@@ -224,7 +234,7 @@ impl Browser {
                 self.error = Some(if e.kind() == std::io::ErrorKind::PermissionDenied {
                     "No access to this folder. Allow access to photos, videos and music for this app in the phone's settings.".into()
                 } else {
-                    format!("Can't open this folder: {e}")
+                    tf!("Can't open this folder: {e}", e = e)
                 });
                 return;
             }
@@ -271,6 +281,7 @@ impl Browser {
 
     pub fn ui(&mut self, ui: &mut Ui, shared: &Shared, thumbs: &mut Thumbs) -> BrowserEvent {
         let ctx = ui.ctx().clone();
+        let touch = widgets::touch(&ctx);
         let mut event = BrowserEvent::None;
         let mut go: Option<Source> = None;
         if let Some(rx) = &self.scan {
@@ -287,24 +298,26 @@ impl Browser {
         }
 
         ui.horizontal(|ui| {
-            if icon_button(ui, Icon::Close, 40.0).clicked() {
+            if icon_button(ui, Icon::Close, widgets::hit(ui)).clicked() {
                 event = BrowserEvent::Close;
             }
             let pictures = self.pick != Pick::Audio;
             let title = match self.pick {
-                _ if pictures && ui.available_width() < 560.0 => "Add media",
-                Pick::Audio => "Add music & sounds",
-                _ => "Add videos & photos",
+                _ if self.single => "Replace with",
+                Pick::Audio => "Add music or sounds",
+                Pick::Overlay if touch => "Add an overlay",
+                _ => "Add videos and photos",
             };
-            ui.heading(title);
-            if pictures {
+            ui.heading(t(title));
+            // Phones have a button of its own for each.
+            if pictures && !self.single && !touch {
                 // Where the pictures go: into the main track, or on a layer
                 // above it (picture in picture, logos, stickers).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if chip(ui, self.pick == Pick::Overlay, "New layer").on_hover_text("On a layer above the main track, at the playhead").clicked() {
+                    if chip(ui, self.pick == Pick::Overlay, "New layer").hint("On a layer above the main track, at the playhead").clicked() {
                         self.pick = Pick::Overlay;
                     }
-                    if chip(ui, self.pick == Pick::Media, "Main track").on_hover_text("Into the main track, after the clip at the playhead").clicked() {
+                    if chip(ui, self.pick == Pick::Media, "Main track").hint("Into the main track, after the clip at the playhead").clicked() {
                         self.pick = Pick::Media;
                     }
                 });
@@ -328,32 +341,30 @@ impl Browser {
                 go = Some(Source::Drives);
             }
         };
-        if cfg!(target_os = "android") {
-            egui::ScrollArea::horizontal().id_salt("sources").show(ui, |ui| ui.horizontal(&mut sources));
+        if touch {
+            widgets::swipe_row(ui, "sources", widgets::BG, &mut sources);
         } else {
             ui.horizontal_wrapped(&mut sources);
         }
 
-        ui.horizontal(|ui| {
+        // Sounds from everywhere have nothing to choose here.
+        let choices = !self.audio() || self.source != Source::Recent;
+        let show = |ui: &mut Ui| {
             if !self.audio() {
-                for (show, label) in [(Show::All, "All"), (Show::Videos, "Videos"), (Show::Photos, "Photos")] {
-                    let on = self.show == show;
-                    let text = egui::RichText::new(label).color(if on { TEXT } else { DIM }).strong();
-                    let r = ui.add(egui::Button::new(text).frame(false).min_size(vec2(60.0, 32.0)));
-                    if on {
-                        let r = r.rect;
-                        ui.painter().line_segment([r.left_bottom() + vec2(14.0, -3.0), r.right_bottom() + vec2(-14.0, -3.0)], Stroke::new(2.5, ACCENT));
+                const SHOW: [(Show, &str); 3] = [(Show::All, "All"), (Show::Videos, "Videos"), (Show::Photos, "Photos")];
+                let open = SHOW.iter().position(|(s, _)| *s == self.show).unwrap_or(0);
+                ui.scope(|ui| {
+                    ui.set_max_width(200.0);
+                    if let Some(i) = widgets::tabs(ui, "show", widgets::BG, &SHOW.map(|(_, name)| name), open) {
+                        self.show = SHOW[i].0;
                     }
-                    if r.clicked() {
-                        self.show = show;
-                    }
-                }
+                });
             }
             if let Source::Folder(dir) = &self.source {
                 let is_root = shared.dirs.roots.iter().any(|(_, r)| r == dir);
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if let Some(parent) = dir.parent().filter(|_| !is_root) {
-                        if ui.button("Up").clicked() {
+                        if ui.button(t("Up")).clicked() {
                             go = Some(Source::Folder(parent.to_owned()));
                         }
                     }
@@ -361,41 +372,48 @@ impl Browser {
                     ui.add(egui::Label::new(egui::RichText::new(name).color(DIM).small()).truncate());
                 });
             }
-        });
-        ui.add_space(2.0);
+        };
+        if choices {
+            ui.horizontal(show);
+            ui.add_space(2.0);
+        }
 
-        let tray_h = if self.picked.is_empty() { 56.0 } else { 78.0 };
+        let tray_h = if self.single {
+            0.0
+        } else if self.picked.is_empty() { 56.0 } else { 78.0 };
         let list_h = (ui.available_height() - tray_h - 8.0).max(60.0);
         let visible = self.visible().into_iter().cloned().collect::<Vec<_>>();
         if let Some(e) = &self.error {
             ui.add_space(16.0);
-            ui.colored_label(widgets::DANGER, e);
+            ui.colored_label(widgets::DANGER, t(e));
         } else if visible.is_empty() {
             ui.add_space(32.0);
             ui.vertical_centered(|ui| {
                 if self.scan.is_some() {
                     ui.spinner();
-                    ui.colored_label(DIM, if self.audio() { "Looking for music…" } else { "Looking for videos and photos…" });
+                    ui.colored_label(DIM, t(if self.audio() { "Looking for music…" } else { "Looking for videos and photos…" }));
                 } else if self.source == Source::Recent {
-                    ui.colored_label(DIM, if self.audio() { "No music found." } else { "No videos or photos found." });
+                    ui.colored_label(DIM, t(if self.audio() { "No music found." } else { "No videos or photos found." }));
                     ui.add_space(4.0);
                     let hint = if cfg!(target_os = "android") {
                         "If you have some, allow this app to access them in your phone's settings, or open a folder above."
                     } else {
                         "Recent looks in your Videos, Pictures, Downloads and Desktop folders. Open another folder above, or drop files onto the window."
                     };
-                    ui.label(egui::RichText::new(hint).color(DIM).small());
+                    ui.label(egui::RichText::new(t(hint)).color(DIM).small());
                 } else {
-                    ui.colored_label(DIM, "Nothing to add here. Try another folder above.");
+                    ui.colored_label(DIM, t("Nothing to add here. Try another folder above."));
                 }
             });
         }
         let used = if visible.is_empty() { 0.0 } else { list_h };
         if !visible.is_empty() {
-            let clicked = if self.audio() { self.rows(ui, &ctx, thumbs, &visible, list_h) } else { self.grid(ui, &ctx, thumbs, &visible, list_h) };
+            let clicked = if self.audio() { self.rows(ui, &ctx, thumbs, &visible, list_h, &mut event) } else { self.grid(ui, &ctx, thumbs, &visible, list_h) };
             if let Some(e) = clicked {
                 if e.kind == Kind::Folder {
                     go = Some(Source::Folder(e.path.clone()));
+                } else if self.single {
+                    return BrowserEvent::Add(vec![e.path]);
                 } else {
                     self.toggle(&e.path);
                 }
@@ -406,7 +424,9 @@ impl Browser {
         if used == 0.0 {
             ui.add_space(gap);
         }
-        if let Some(e) = self.tray(ui, &ctx, thumbs, tray_h) {
+        if self.single {
+            // Nothing to gather: the tap was all.
+        } else if let Some(e) = self.tray(ui, &ctx, thumbs, tray_h) {
             event = e;
         }
 
@@ -425,7 +445,7 @@ impl Browser {
         let rows = entries.len().div_ceil(cols);
         let mut tapped = None;
         ui.spacing_mut().item_spacing = vec2(gap, gap);
-        egui::ScrollArea::vertical().id_salt(("grid", self.pick == Pick::Audio)).max_height(height).auto_shrink(false).show_rows(
+        widgets::scroll_down(ui).id_salt(("grid", self.pick == Pick::Audio)).max_height(height).auto_shrink(false).show_rows(
             ui,
             tile,
             rows,
@@ -464,7 +484,7 @@ impl Browser {
                 if let Some(tex) = thumbs.get(ctx, &e.path, 0.0, thumbs::LARGE) {
                     rounded_image(&painter, tex, rect, 6);
                 } else if thumbs.failed(&e.path, 0.0, thumbs::LARGE) {
-                    painter.text(rect.center(), Align2::CENTER_CENTER, "Can't read", FontId::proportional(11.0), DIM);
+                    painter.text(rect.center(), Align2::CENTER_CENTER, t("Can't read"), FontId::proportional(11.0), DIM);
                 }
             }
         }
@@ -484,7 +504,7 @@ impl Browser {
                 painter.rect_stroke(rect, 6, Stroke::new(3.0, ACCENT), StrokeKind::Inside);
                 painter.circle_filled(badge, 12.0, ACCENT);
                 painter.circle_stroke(badge, 12.0, Stroke::new(1.5, Color32::WHITE));
-                painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(13.0), Color32::BLACK);
+                painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), strong(13.0), ON_ACCENT);
             }
             None => {
                 painter.circle_filled(badge, 11.0, Color32::from_black_alpha(70));
@@ -494,10 +514,10 @@ impl Browser {
     }
 
     /// Music as a list. Returns the entry tapped, if any.
-    fn rows(&mut self, ui: &mut Ui, ctx: &egui::Context, thumbs: &mut Thumbs, entries: &[Entry], height: f32) -> Option<Entry> {
+    fn rows(&mut self, ui: &mut Ui, ctx: &egui::Context, thumbs: &mut Thumbs, entries: &[Entry], height: f32, event: &mut BrowserEvent) -> Option<Entry> {
         let row_h = 58.0;
         let mut tapped = None;
-        egui::ScrollArea::vertical().id_salt("rows").max_height(height).auto_shrink(false).show_rows(ui, row_h, entries.len(), |ui, range| {
+        widgets::scroll_down(ui).id_salt("rows").max_height(height).auto_shrink(false).show_rows(ui, row_h, entries.len(), |ui, range| {
             for e in &entries[range] {
                 let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), row_h), Sense::click());
                 let painter = ui.painter();
@@ -507,12 +527,14 @@ impl Browser {
                 }
                 let icon = egui::Rect::from_min_size(rect.min + vec2(4.0, 5.0), Vec2::splat(row_h - 10.0));
                 painter.rect_filled(icon, 8, RAISED);
+                let heard = self.heard.as_deref() == Some(e.path.as_path());
                 let glyph = match e.kind {
                     Kind::Folder => Icon::Folder,
                     Kind::Video => Icon::Open,
-                    _ => Icon::Music,
+                    _ if heard => Icon::Pause,
+                    _ => Icon::Play,
                 };
-                glyph.paint(painter, icon.center(), if e.kind == Kind::Folder { ACCENT } else { TEXT });
+                glyph.paint(painter, icon.center(), if heard || e.kind == Kind::Folder { ACCENT } else { TEXT });
                 let clip = painter.with_clip_rect(rect.shrink2(vec2(8.0, 0.0)));
                 let text_x = icon.right() + 12.0;
                 clip.text(pos2(text_x, rect.center().y - 8.0), Align2::LEFT_CENTER, &e.name, FontId::proportional(15.0), TEXT);
@@ -525,7 +547,7 @@ impl Browser {
                     match picked {
                         Some(i) => {
                             painter.circle_filled(badge, 12.0, ACCENT);
-                            painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), FontId::proportional(13.0), Color32::BLACK);
+                            painter.text(badge, Align2::CENTER_CENTER, (i + 1).to_string(), strong(13.0), ON_ACCENT);
                         }
                         None => {
                             painter.circle_stroke(badge, 11.0, Stroke::new(1.5, DIM));
@@ -533,7 +555,12 @@ impl Browser {
                     }
                 }
                 if resp.clicked() {
-                    tapped = Some(e.clone());
+                    // The picture on the left plays it, the rest selects it.
+                    let on_icon = resp.interact_pointer_pos().is_some_and(|p| p.x < icon.right() + 4.0);
+                    match (e.kind, thumbs.duration(&e.path)) {
+                        (Kind::Audio, Some(d)) if on_icon => *event = BrowserEvent::Hear(e.path.clone(), d),
+                        _ => tapped = Some(e.clone()),
+                    }
                 }
             }
         });
@@ -545,27 +572,31 @@ impl Browser {
         let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         ui.painter().rect_filled(rect, 14, PANEL);
         let n = self.picked.len();
-        let add = Rect::from_min_size(pos2(rect.right() - 112.0, rect.center().y - 22.0), vec2(104.0, 44.0));
-        let label = if n > 0 { format!("Add ({n})") } else { "Add".to_owned() };
-        let resp = ui.place(add, |ui: &mut Ui| ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner);
+        let add = Rect::from_center_size(pos2(rect.right() - 60.0, rect.center().y), vec2(96.0, widgets::hit(ui)));
+        let label = if n > 0 { tf!("Add ({n})", n = n) } else { "Add".to_owned() };
+        let resp = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(add).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
+                ui.add_enabled_ui(n > 0, |ui| primary_button(ui, &label)).inner
+            })
+            .inner;
         if resp.clicked() && n > 0 {
             return Some(BrowserEvent::Add(self.picked.clone()));
         }
-        let strip = Rect::from_min_max(rect.min + vec2(8.0, 0.0), pos2(add.left() - 8.0, rect.bottom()));
+        let strip = Rect::from_min_max(rect.min + vec2(12.0, 0.0), pos2(add.left() - 8.0, rect.bottom()));
         if n == 0 {
             let hint = match self.pick {
                 Pick::Audio => "Tap sounds to select them",
                 _ => "Tap to select · they're added in the order you pick",
             };
             let p = ui.painter().with_clip_rect(strip);
-            let galley = p.layout(hint.to_owned(), FontId::proportional(13.0), DIM, strip.width());
+            let galley = p.layout(t(hint).to_owned(), FontId::proportional(13.0), DIM, strip.width());
             p.galley(pos2(strip.left(), strip.center().y - galley.size().y / 2.0), galley, DIM);
             return None;
         }
         // Small pictures of what is selected; tap one to unselect it.
         let mut remove = None;
         ui.scope_builder(egui::UiBuilder::new().max_rect(strip).layout(egui::Layout::left_to_right(egui::Align::Center)), |ui| {
-            egui::ScrollArea::horizontal().id_salt("tray").stick_to_right(true).show(ui, |ui| {
+            widgets::scroll_across(ui).id_salt("tray").stick_to_right(true).show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for (i, path) in self.picked.iter().enumerate() {
                         let (r, resp) = ui.allocate_exact_size(Vec2::splat(52.0), Sense::click());

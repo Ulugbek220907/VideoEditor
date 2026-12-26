@@ -18,6 +18,35 @@ pub enum SaveTo {
 pub enum ExportKind {
     Video,
     Sound(AudioFormat),
+    /// A silent moving picture that starts over and over.
+    Gif,
+    /// The one picture at the playhead.
+    Picture,
+}
+
+impl ExportKind {
+    pub fn is_sound(self) -> bool {
+        matches!(self, ExportKind::Sound(_))
+    }
+
+    pub fn extension(self) -> &'static str {
+        match self {
+            ExportKind::Video => "mp4",
+            ExportKind::Sound(f) => f.extension(),
+            ExportKind::Gif => "gif",
+            ExportKind::Picture => "jpg",
+        }
+    }
+
+    pub fn mime(self) -> &'static str {
+        match self {
+            ExportKind::Video => "video/mp4",
+            ExportKind::Sound(AudioFormat::M4a) => "audio/mp4",
+            ExportKind::Sound(AudioFormat::Wav) => "audio/wav",
+            ExportKind::Gif => "image/gif",
+            ExportKind::Picture => "image/jpeg",
+        }
+    }
 }
 
 /// The export settings used last time.
@@ -30,32 +59,70 @@ pub struct ExportPrefs {
     pub fps: u32,
     pub quality: Quality,
     pub audio: bool,
+    /// Short side and pictures per second of GIFs.
+    pub gif: (u32, u32),
     /// Where videos are saved on a computer; `None`: the Videos folder.
     pub folder: Option<PathBuf>,
 }
 
 impl Default for ExportPrefs {
     fn default() -> Self {
-        ExportPrefs { kind: ExportKind::Video, short: None, fps: 30, quality: Quality::High, audio: true, folder: None }
+        ExportPrefs { kind: ExportKind::Video, short: None, fps: 30, quality: Quality::High, audio: true, gif: (360, 15), folder: None }
+    }
+}
+
+/// How captions are made from speech.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
+pub struct CaptionPrefs {
+    /// The language's short name; `None`: found out by listening.
+    pub language: Option<String>,
+    /// The languages chosen last.
+    pub recent: Vec<String>,
+    /// The most letters in a line.
+    pub letters: usize,
+    pub english: bool,
+}
+
+impl Default for CaptionPrefs {
+    fn default() -> Self {
+        CaptionPrefs { language: None, recent: Vec::new(), letters: 22, english: false }
     }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 #[serde(default)]
 pub struct Prefs {
+    /// The language of the app; `None`: the device's.
+    pub language: Option<String>,
     /// Snap moved and trimmed timeline items to nearby edges.
     pub snap: bool,
     pub save_to: SaveTo,
     /// The hint about dragging clips has been shown.
     pub tip_shown: bool,
+    /// How often was told that things are held before they are moved.
+    pub hold_tips: u8,
+    /// Whether to say once that two fingers zoom the timeline.
+    pub zoom_tip: bool,
+    /// The share of the room under the picture chosen for the timeline on
+    /// phones; `None`: what it needs.
+    pub timeline: Option<f32>,
     pub export: ExportPrefs,
+    /// Play the video's sound while a voice is recorded.
+    pub hear_recording: bool,
     /// The media library on the left of the desktop layout.
     pub show_library: bool,
+    /// Show on upright videos what the buttons of other apps will cover.
+    pub safe_zones: bool,
+    pub captions: CaptionPrefs,
+    /// The voice that reads texts aloud, and how fast.
+    pub voice: Option<String>,
+    pub reading_speed: f32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), show_library: true }
+        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, hold_tips: 0, zoom_tip: true, timeline: None, export: ExportPrefs::default(), hear_recording: false, show_library: true, safe_zones: false, captions: CaptionPrefs::default(), voice: None, reading_speed: 1.0 }
     }
 }
 

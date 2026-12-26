@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="done">Pronto</string>
+    <string name="channel_working">Exportação em andamento</string>
+    <string name="channel_ready">Exportações concluídas</string>
+    <string name="note_working">Exportando</string>
+    <string name="note_stopping">Parando…</string>
+    <string name="note_cancel">Cancelar</string>
+    <string name="note_open">Toque para abrir o app</string>
+</resources>

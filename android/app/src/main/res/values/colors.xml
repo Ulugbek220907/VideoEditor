@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The colours of crates/app/src/widgets.rs. -->
+<resources>
+    <color name="ground">#0D0E11</color>
+    <color name="panel">#181A1F</color>
+    <color name="raised">#282B33</color>
+    <color name="accent">#2DD4BF</color>
+    <color name="text">#F0F2F6</color>
+    <color name="dim">#9AA0AC</color>
+</resources>

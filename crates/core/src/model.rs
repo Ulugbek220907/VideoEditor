@@ -1,12 +1,20 @@
 //! Project data model and timeline editing operations.
 
+use crate::mix::Mix;
+use crate::effects::{Effect, Moment};
+use crate::steady::Steady;
+use crate::keys::{keyed, Keys};
+use crate::motion::{Anims, Motion};
+use crate::pace::{Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Shortest allowed clip length on the timeline, in seconds.
 pub const MIN_CLIP: f64 = 0.1;
 /// Default length of a still image clip, in seconds.
 pub const IMAGE_DURATION: f64 = 3.0;
+/// Longest side of a finished video, in pixels.
+const MAX_SIDE: f64 = 3840.0;
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Resolution {
@@ -31,29 +39,89 @@ impl Resolution {
 
     pub fn label(self) -> &'static str {
         match self {
-            Resolution::K1 => "1K",
+            Resolution::K1 => "1080p",
             Resolution::K2 => "2K",
             Resolution::K4 => "4K",
         }
     }
 }
 
+/// The shape of the video.
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Orientation {
     /// 9:16
     Portrait,
     /// 16:9
     Landscape,
+    /// 1:1
+    Square,
+    /// 4:5
+    Feed,
+    /// 3:4
+    Tall,
+    /// 4:3
+    Classic,
+    /// 21:9
+    Cinema,
 }
 
 impl Orientation {
-    pub const ALL: [Orientation; 2] = [Orientation::Portrait, Orientation::Landscape];
+    pub const ALL: [Orientation; 7] = [
+        Orientation::Portrait,
+        Orientation::Landscape,
+        Orientation::Square,
+        Orientation::Feed,
+        Orientation::Tall,
+        Orientation::Classic,
+        Orientation::Cinema,
+    ];
+
+    /// Width and height in small whole numbers.
+    pub fn ratio(self) -> (u32, u32) {
+        match self {
+            Orientation::Portrait => (9, 16),
+            Orientation::Landscape => (16, 9),
+            Orientation::Square => (1, 1),
+            Orientation::Feed => (4, 5),
+            Orientation::Tall => (3, 4),
+            Orientation::Classic => (4, 3),
+            Orientation::Cinema => (21, 9),
+        }
+    }
 
     pub fn label(self) -> &'static str {
         match self {
             Orientation::Portrait => "9:16",
             Orientation::Landscape => "16:9",
+            Orientation::Square => "1:1",
+            Orientation::Feed => "4:5",
+            Orientation::Tall => "3:4",
+            Orientation::Classic => "4:3",
+            Orientation::Cinema => "21:9",
         }
+    }
+
+    /// What the shape is mostly used for.
+    pub fn caption(self) -> &'static str {
+        match self {
+            Orientation::Portrait => "Reels, Shorts",
+            Orientation::Landscape => "YouTube, TV",
+            Orientation::Square => "Square post",
+            Orientation::Feed => "Feed post",
+            Orientation::Tall => "Tall photo",
+            Orientation::Classic => "Classic",
+            Orientation::Cinema => "Cinema",
+        }
+    }
+
+    /// The shape closest to a picture of the given size.
+    pub fn nearest(width: u32, height: u32) -> Self {
+        let want = (width.max(1) as f64 / height.max(1) as f64).ln();
+        let off = |o: &Orientation| {
+            let (w, h) = o.ratio();
+            ((w as f64 / h as f64).ln() - want).abs()
+        };
+        Orientation::ALL.into_iter().min_by(|a, b| off(a).total_cmp(&off(b))).unwrap_or(Orientation::Portrait)
     }
 }
 
@@ -71,11 +139,17 @@ impl Settings {
 
     /// Output size in pixels, `(width, height)`.
     pub fn size(&self) -> (u32, u32) {
+        let (rw, rh) = self.orientation.ratio();
         let short = self.resolution.short_side();
-        let long = short * 16 / 9;
-        match self.orientation {
-            Orientation::Landscape => (long, short),
-            Orientation::Portrait => (short, long),
+        let even = |v: f64| (v.round() as u32 / 2 * 2).max(2);
+        let long = short as f64 * rw.max(rh) as f64 / rw.min(rh) as f64;
+        // Phones' encoders stop at 4K: very wide shapes get lower instead.
+        let k = (MAX_SIDE / long).min(1.0);
+        let (short, long) = (even(short as f64 * k), even(long * k));
+        if rw >= rh {
+            (long, short)
+        } else {
+            (short, long)
         }
     }
 
@@ -384,6 +458,8 @@ pub struct SoundFx {
     pub echo: f32,
     /// Reverb amount, 0..1.
     pub reverb: f32,
+    /// How much of the noise behind a voice is taken out, 0..1.
+    pub clean: f32,
 }
 
 impl SoundFx {
@@ -501,7 +577,12 @@ pub struct ShapeItem {
     /// Outline thickness as a fraction of the frame's height; 0 for none.
     pub stroke: f32,
     pub stroke_color: [u8; 3],
+    /// The people in the main track's picture are in front of it.
+    pub behind: bool,
     pub opacity: f32,
+    pub anim: Anims,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    pub keys: Keys,
 }
 
 impl Default for ShapeItem {
@@ -520,7 +601,10 @@ impl Default for ShapeItem {
             fill: [250, 204, 21],
             stroke: 0.0,
             stroke_color: [255, 255, 255],
+            behind: false,
             opacity: 1.0,
+            anim: Anims::default(),
+            keys: Keys::default(),
         }
     }
 }
@@ -552,30 +636,60 @@ impl ShapeItem {
     }
 }
 
-#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum TransitionKind {
     None,
     CrossFade,
     DipToBlack,
+    DipToWhite,
     Slide,
+    SlideRight,
+    SlideUp,
+    SlideDown,
     Wipe,
+    WipeUp,
+    Circle,
+    Zoom,
+    Spin,
+    Blinds,
+    Pixels,
 }
 
 impl TransitionKind {
-    pub const ALL: [TransitionKind; 5] = [
+    pub const ALL: [TransitionKind; 15] = [
         TransitionKind::None,
         TransitionKind::CrossFade,
         TransitionKind::DipToBlack,
+        TransitionKind::DipToWhite,
         TransitionKind::Slide,
+        TransitionKind::SlideRight,
+        TransitionKind::SlideUp,
+        TransitionKind::SlideDown,
         TransitionKind::Wipe,
+        TransitionKind::WipeUp,
+        TransitionKind::Circle,
+        TransitionKind::Zoom,
+        TransitionKind::Spin,
+        TransitionKind::Blinds,
+        TransitionKind::Pixels,
     ];
     pub fn label(self) -> &'static str {
         match self {
             TransitionKind::None => "None",
             TransitionKind::CrossFade => "Fade",
-            TransitionKind::DipToBlack => "Dip",
-            TransitionKind::Slide => "Slide",
+            TransitionKind::DipToBlack => "Black",
+            TransitionKind::DipToWhite => "Flash",
+            TransitionKind::Slide => "Left",
+            TransitionKind::SlideRight => "Right",
+            TransitionKind::SlideUp => "Up",
+            TransitionKind::SlideDown => "Down",
             TransitionKind::Wipe => "Wipe",
+            TransitionKind::WipeUp => "Wipe up",
+            TransitionKind::Circle => "Circle",
+            TransitionKind::Zoom => "Zoom",
+            TransitionKind::Spin => "Spin",
+            TransitionKind::Blinds => "Blinds",
+            TransitionKind::Pixels => "Pixels",
         }
     }
 }
@@ -634,9 +748,37 @@ pub struct Adjust {
     pub tint: f32,
     pub highlights: f32,
     pub shadows: f32,
+    /// These four go from 0 to 1.
+    pub sharpness: f32,
+    /// Black becomes grey, as on old prints.
+    pub fade: f32,
+    /// Darker corners.
+    pub vignette: f32,
+    pub grain: f32,
+    /// Single colours, in the order of [`Adjust::COLORS`].
+    #[serde(skip_serializing_if = "no_shifts")]
+    pub colors: [Shift; 8],
+}
+
+/// What is done to one colour of a picture, each -1..1.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug, Default)]
+#[serde(default)]
+pub struct Shift {
+    /// Towards the colours next to it: red to pink or to orange.
+    pub hue: f32,
+    pub saturation: f32,
+    pub light: f32,
+}
+
+fn no_shifts(all: &[Shift; 8]) -> bool {
+    *all == [Shift::default(); 8]
 }
 
 impl Adjust {
+    /// The colours that can be changed on their own, with their place on the
+    /// colour wheel in degrees. Orange is where skin is.
+    pub const COLORS: [(&'static str, f32); 8] = [("Red", 0.0), ("Orange", 30.0), ("Yellow", 58.0), ("Green", 120.0), ("Aqua", 180.0), ("Blue", 220.0), ("Purple", 270.0), ("Pink", 318.0)];
+
     pub fn is_identity(&self) -> bool {
         *self == Adjust::default()
     }
@@ -649,6 +791,47 @@ pub struct ChromaKey {
     pub color: [u8; 3],
     /// How far from `color` a pixel may be and still vanish, 0..1.
     pub tolerance: f32,
+}
+
+/// What is done to everything behind the people in a picture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Behind {
+    /// It becomes see-through.
+    #[default]
+    Nothing,
+    Blur,
+    /// It loses its colours.
+    Grey,
+    /// It becomes one colour.
+    Color,
+    /// It stays; only the line around the people is new.
+    Same,
+}
+
+/// People told from their background, without a green screen.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+#[serde(default)]
+pub struct Person {
+    pub behind: Behind,
+    /// How strong the blur is, 0..1.
+    pub blur: f32,
+    pub color: [u8; 3],
+    /// How thick the line around them is, 0..1; 0 for none.
+    pub line: f32,
+    pub line_color: [u8; 3],
+}
+
+impl Default for Person {
+    fn default() -> Self {
+        Person { behind: Behind::Nothing, blur: 0.4, color: [255, 255, 255], line: 0.0, line_color: [255, 255, 255] }
+    }
+}
+
+impl Person {
+    /// Whether the picture looks any different with it.
+    pub fn changes(&self) -> bool {
+        self.behind != Behind::Same || self.line > 0.0
+    }
 }
 
 fn one() -> f32 {
@@ -685,9 +868,14 @@ pub struct Clip {
     /// Used by overlays: 0 is invisible, 1 solid.
     #[serde(default = "one")]
     pub opacity: f32,
+    /// Used by overlays: how its colours and those under it become one.
+    #[serde(default)]
+    pub mix: Mix,
     /// Used by overlays: background removal.
     #[serde(default)]
     pub key: Option<ChromaKey>,
+    #[serde(default)]
+    pub person: Option<Person>,
     /// How strongly the filter is applied, 0..1.
     #[serde(default = "one")]
     pub filter_strength: f32,
@@ -700,6 +888,75 @@ pub struct Clip {
     /// The clip's sound was moved to the audio track (and is silent here).
     #[serde(default)]
     pub detached: bool,
+    /// A slow movement of the picture for as long as the clip lasts.
+    #[serde(default)]
+    pub motion: Motion,
+    /// How the picture arrives and leaves.
+    #[serde(default)]
+    pub anim: Anims,
+    /// Keeps only part of the picture.
+    #[serde(default)]
+    pub crop: Option<Crop>,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    #[serde(default)]
+    pub keys: Keys,
+    /// How the speed changes along the clip. Empty: `speed` all the way.
+    #[serde(default)]
+    pub curve: Vec<SpeedPoint>,
+    /// Faster and slower sound keeps its pitch.
+    #[serde(default)]
+    pub keep_pitch: bool,
+    /// Set when `path` is a part of another video played backwards.
+    #[serde(default)]
+    pub forward: Option<Forward>,
+    /// The trembling of the camera is taken out.
+    #[serde(default)]
+    pub steady: Option<Steady>,
+}
+
+/// The video a reversed clip was made from, and the part it covers.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+pub struct Forward {
+    pub path: PathBuf,
+    pub src_duration: f64,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// The part of a picture that is kept: its top left corner and its size, as
+/// fractions of the picture.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Crop {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Crop {
+    /// The smallest part that can be kept.
+    pub const MIN: f32 = 0.05;
+    pub const FULL: Crop = Crop { x: 0.0, y: 0.0, w: 1.0, h: 1.0 };
+
+    /// Inside the picture, and not smaller than allowed.
+    pub fn tidy(self) -> Crop {
+        let (w, h) = (self.w.clamp(Crop::MIN, 1.0), self.h.clamp(Crop::MIN, 1.0));
+        Crop { x: self.x.clamp(0.0, 1.0 - w), y: self.y.clamp(0.0, 1.0 - h), w, h }
+    }
+
+    /// Whether it keeps everything.
+    pub fn is_full(&self) -> bool {
+        self.w > 0.9995 && self.h > 0.9995
+    }
+
+    /// The biggest part of a `width` x `height` picture with the shape
+    /// `aspect` (width over height), around the same middle.
+    pub fn shaped(self, width: u32, height: u32, aspect: f32) -> Crop {
+        // The wanted shape in fractions of the picture.
+        let k = aspect * height.max(1) as f32 / width.max(1) as f32;
+        let (w, h) = if k >= 1.0 { (1.0, 1.0 / k) } else { (k, 1.0) };
+        Crop { x: self.x + (self.w - w) / 2.0, y: self.y + (self.h - h) / 2.0, w, h }.tidy()
+    }
 }
 
 /// A picture or video on a layer above the main track.
@@ -726,9 +983,87 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 impl Clip {
+    /// The same without its sound.
+    pub fn silent(&self) -> Clip {
+        Clip { volume: 0.0, ..self.clone() }
+    }
+
+    /// Whether it was made from this file (also when it plays backwards).
+    pub fn comes_from(&self, path: &Path) -> bool {
+        self.path == path || self.forward.as_ref().is_some_and(|f| f.path == path)
+    }
+
     /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
-        (self.end - self.start) / self.speed
+        self.pace().lapse(self.start, self.end)
+    }
+
+    pub fn pace(&self) -> Pace<'_> {
+        Pace { speed: self.speed, curve: &self.curve }
+    }
+
+    /// The name of the file it came from.
+    pub fn name(&self) -> String {
+        crate::media::display_name(self.forward.as_ref().map_or(&self.path, |f| &f.path))
+    }
+
+    /// Source time shown `local` seconds after the clip starts.
+    pub fn source_at(&self, local: f64) -> f64 {
+        self.pace().travel(self.start, local)
+    }
+
+    /// The same, never outside of what the clip shows.
+    pub fn picture_at(&self, local: f64) -> f64 {
+        if self.kind == ClipKind::Image {
+            return 0.0;
+        }
+        self.source_at(local).min(self.end - 0.05).max(self.start)
+    }
+
+    /// Seconds after the clip starts at which source time `t` is shown.
+    pub fn local_at(&self, t: f64) -> f64 {
+        self.pace().lapse(self.start, t)
+    }
+
+    /// Source seconds between two pictures when `fps` are shown a second.
+    /// With a speed curve, small enough for all of its speeds.
+    pub fn frame_step(&self, fps: f64) -> f64 {
+        if self.curve.is_empty() {
+            self.speed / fps
+        } else {
+            1.0 / 60.0
+        }
+    }
+
+    /// Moves everything that is set at moments of the source.
+    fn shift_source(&mut self, by: f64) {
+        self.start += by;
+        self.end += by;
+        self.keys.shift(by);
+        self.curve.iter_mut().for_each(|p| p.t += by);
+        self.sound.envelope.iter_mut().for_each(|p| p.t += by);
+        self.steady.iter_mut().for_each(|s| s.shift(by));
+    }
+
+    /// Turns everything that is set at moments of the source around, for a
+    /// source that shows moment `end - t` at `t`, with a picture every `step`
+    /// seconds.
+    fn mirror(&mut self, end: f64, step: f64) {
+        (self.start, self.end) = ((end - self.end).max(0.0), end - self.start);
+        self.keys.list.iter_mut().for_each(|k| k.t = end - k.t);
+        self.keys.list.reverse();
+        self.curve.iter_mut().for_each(|p| p.t = end - p.t);
+        self.curve.reverse();
+        self.sound.envelope.iter_mut().for_each(|p| p.t = end - p.t);
+        self.sound.envelope.reverse();
+        self.steady.iter_mut().for_each(|s| s.mirror(end, step));
+    }
+
+    /// Width and height of the part of the picture that is kept, in source
+    /// pixels.
+    pub fn shown_size(&self) -> (f32, f32) {
+        let k = self.crop.map_or(Crop::FULL, Crop::tidy);
+        ((self.src_width.max(1) as f32 * k.w).max(1.0), (self.src_height.max(1) as f32 * k.h).max(1.0))
     }
 
     /// Longest allowed out point.
@@ -740,7 +1075,99 @@ impl Clip {
     }
 }
 
+/// The lettering of a text.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextFont {
+    /// The only one there was at first; older projects use it.
+    #[default]
+    Classic,
+    Clean,
+    Bold,
+    Tall,
+    Elegant,
+    Hand,
+    Script,
+    Wide,
+    Heavy,
+    Pixel,
+}
+
+impl TextFont {
+    /// In the order they are offered.
+    pub const ALL: [TextFont; 10] = [
+        TextFont::Clean,
+        TextFont::Bold,
+        TextFont::Tall,
+        TextFont::Elegant,
+        TextFont::Hand,
+        TextFont::Script,
+        TextFont::Wide,
+        TextFont::Heavy,
+        TextFont::Pixel,
+        TextFont::Classic,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            TextFont::Classic => "Classic",
+            TextFont::Clean => "Clean",
+            TextFont::Bold => "Bold",
+            TextFont::Tall => "Tall",
+            TextFont::Elegant => "Elegant",
+            TextFont::Hand => "Hand",
+            TextFont::Script => "Script",
+            TextFont::Wide => "Wide",
+            TextFont::Heavy => "Heavy",
+            TextFont::Pixel => "Pixel",
+        }
+    }
+}
+
+/// How a text follows what is being said, word by word.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum Spoken {
+    #[default]
+    Off,
+    /// The word being said has another colour.
+    Colour,
+    /// All words said so far have another colour.
+    Karaoke,
+    /// A box stands behind the word being said.
+    Box,
+    /// The word being said is bigger and has another colour.
+    Pop,
+    /// Words come in as they are said.
+    Appear,
+    /// Only the word being said is there.
+    Single,
+}
+
+impl Spoken {
+    pub const ALL: [Spoken; 7] = [Spoken::Off, Spoken::Colour, Spoken::Karaoke, Spoken::Box, Spoken::Pop, Spoken::Appear, Spoken::Single];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Spoken::Off => "Off",
+            Spoken::Colour => "Colour",
+            Spoken::Karaoke => "Karaoke",
+            Spoken::Box => "Box",
+            Spoken::Pop => "Pop",
+            Spoken::Appear => "Appear",
+            Spoken::Single => "One word",
+        }
+    }
+}
+
+/// Which side the lines of a text line up on.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Hash, Debug, Default)]
+pub enum TextAlign {
+    Left,
+    #[default]
+    Center,
+    Right,
+}
+
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
+#[serde(default)]
 pub struct TextOverlay {
     pub id: u64,
     pub text: String,
@@ -753,8 +1180,90 @@ pub struct TextOverlay {
     /// Line height as a fraction of frame height.
     pub size: f32,
     pub color: [u8; 3],
-    /// Draw a translucent box behind the text.
+    /// Draw a box behind the text.
     pub background: bool,
+    pub box_color: [u8; 3],
+    pub box_opacity: f32,
+    pub font: TextFont,
+    /// A font people brought (its file's name) instead of `font`.
+    pub own_font: Option<String>,
+    pub align: TextAlign,
+    /// Extra room between letters, as a share of the size.
+    pub spacing: f32,
+    /// How far lines are apart; 1 is what the font wants.
+    pub lines: f32,
+    /// How much it is bent into a circle, -1..1 (1 is a full one, the
+    /// letters outside).
+    pub bend: f32,
+    /// The colour the letters have at their feet, if it is not the same.
+    pub gradient: Option<[u8; 3]>,
+    /// Light around the letters, 0..1.
+    pub glow: f32,
+    pub glow_color: [u8; 3],
+    /// How far the letters stick out, 0..1, and the colour of their sides.
+    pub depth: f32,
+    pub depth_color: [u8; 3],
+    /// How it follows the voice, and the colour for that.
+    pub spoken: Spoken,
+    pub spoken_color: [u8; 3],
+    /// When each word is said, in seconds from the text's start. Without
+    /// them the words are spread over the text's time.
+    pub words: Vec<f32>,
+    /// It is one line of the captions, which share their look.
+    pub caption: bool,
+    /// Outline thickness, 0..1 (1 is very thick), and its colour.
+    pub outline: f32,
+    pub outline_color: [u8; 3],
+    pub shadow: bool,
+    /// Clockwise, in degrees.
+    pub rotation: f32,
+    /// The people in the main track's picture are in front of it.
+    pub behind: bool,
+    pub opacity: f32,
+    pub anim: Anims,
+    /// Moments at which the place, size, turn or opacity were set by hand.
+    pub keys: Keys,
+}
+
+impl Default for TextOverlay {
+    fn default() -> Self {
+        TextOverlay {
+            id: 0,
+            text: String::new(),
+            start: 0.0,
+            duration: 3.0,
+            x: 0.5,
+            y: 0.5,
+            size: 0.06,
+            color: [255, 255, 255],
+            background: false,
+            box_color: [0, 0, 0],
+            box_opacity: 0.55,
+            font: TextFont::Classic,
+            own_font: None,
+            align: TextAlign::Center,
+            spacing: 0.0,
+            lines: 1.0,
+            bend: 0.0,
+            gradient: None,
+            glow: 0.0,
+            glow_color: [56, 189, 248],
+            depth: 0.0,
+            depth_color: [0, 0, 0],
+            spoken: Spoken::Off,
+            spoken_color: [250, 204, 21],
+            words: Vec::new(),
+            caption: false,
+            outline: 0.0,
+            outline_color: [0, 0, 0],
+            shadow: true,
+            rotation: 0.0,
+            behind: false,
+            opacity: 1.0,
+            anim: Anims::default(),
+            keys: Keys::default(),
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
@@ -770,11 +1279,23 @@ pub struct AudioClip {
     pub volume: f32,
     pub fade_in: f64,
     pub fade_out: f64,
-    /// Playback speed (changes the pitch too, like a tape).
+    /// Playback speed.
     #[serde(default = "one_f64")]
     pub speed: f64,
+    /// How the speed changes along the way. Empty: `speed` all the way.
+    #[serde(default)]
+    pub curve: Vec<SpeedPoint>,
+    /// Without it the pitch follows the speed, like on a tape.
+    #[serde(default)]
+    pub keep_pitch: bool,
+    /// The beat of the music, in source seconds.
+    #[serde(default)]
+    pub beats: Vec<f64>,
     #[serde(default)]
     pub sound: SoundFx,
+    /// How much quieter it gets while something else is heard, 0..1.
+    #[serde(default)]
+    pub duck: f32,
     /// The sound row it sits on (0 is the top one). Sounds on one row never
     /// overlap.
     #[serde(default)]
@@ -784,12 +1305,22 @@ pub struct AudioClip {
 impl AudioClip {
     /// Length on the timeline in seconds.
     pub fn duration(&self) -> f64 {
-        (self.src_out - self.src_in) / self.speed.max(0.01)
+        self.pace().lapse(self.src_in, self.src_out)
+    }
+
+    pub fn pace(&self) -> Pace<'_> {
+        Pace { speed: self.speed, curve: &self.curve }
+    }
+
+    /// Timeline times of the beats that are heard.
+    pub fn beat_times(&self) -> impl Iterator<Item = f64> + '_ {
+        let inside = |b: &&f64| **b >= self.src_in && **b <= self.src_out;
+        self.beats.iter().filter(inside).map(|b| self.start + self.pace().lapse(self.src_in, *b))
     }
 
     /// Source time playing at timeline time `t`.
     pub fn source_time(&self, t: f64) -> f64 {
-        self.src_in + (t - self.start) * self.speed
+        self.pace().travel(self.src_in, t - self.start)
     }
 }
 
@@ -818,7 +1349,8 @@ pub const FILTER_DURATION: f64 = 3.0;
 
 /// A filter with a place of its own on the timeline: for its stretch of
 /// time it colours everything under it (the main track and the layers), the
-/// way an adjustment layer does. Shapes and texts keep their colours.
+/// way an adjustment layer does. Shapes and texts keep their colours. An
+/// [`Effect`] sits on the timeline in the same way.
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
 pub struct FilterItem {
     pub id: u64,
@@ -829,18 +1361,37 @@ pub struct FilterItem {
     /// Colour adjustments on top of the filter.
     #[serde(default)]
     pub adjust: Adjust,
+    /// What it does to the picture when it is an effect; `strength` is then
+    /// how much of it there is.
+    #[serde(default)]
+    pub effect: Option<Effect>,
+    /// How fast a moving effect moves.
+    #[serde(default = "one")]
+    pub speed: f32,
+    /// Whether the effect follows the beats marked on the music.
+    #[serde(default)]
+    pub on_beat: bool,
     pub start: f64,
     pub duration: f64,
 }
 
 impl FilterItem {
     pub fn new(filter: Filter, start: f64) -> Self {
-        FilterItem { id: 0, filter, strength: 1.0, adjust: Adjust::default(), start, duration: FILTER_DURATION }
+        FilterItem { id: 0, filter, strength: 1.0, adjust: Adjust::default(), effect: None, speed: 1.0, on_beat: false, start, duration: FILTER_DURATION }
+    }
+
+    pub fn effect(effect: Effect, start: f64) -> Self {
+        FilterItem { strength: 0.7, effect: Some(effect), ..FilterItem::new(Filter::None, start) }
     }
 
     /// Whether it changes the picture at all.
     pub fn is_neutral(&self) -> bool {
-        (self.filter == Filter::None || self.strength <= 0.0) && self.adjust.is_identity()
+        let plain = (self.filter == Filter::None || self.strength <= 0.0) && self.adjust.is_identity();
+        plain && self.effect.is_none_or(|e| e.has_amount() && self.strength <= 0.0)
+    }
+
+    pub fn label(&self) -> &'static str {
+        self.effect.map_or(self.filter.label(), Effect::label)
     }
 }
 
@@ -865,6 +1416,9 @@ pub struct Project {
     /// (the desktop's media library).
     #[serde(default)]
     pub library: Vec<PathBuf>,
+    /// The main track's clips are silent, whatever their own volume.
+    #[serde(default)]
+    pub clips_muted: bool,
     next_id: u64,
 }
 
@@ -880,6 +1434,7 @@ impl Project {
             shapes: Vec::new(),
             filters: Vec::new(),
             library: Vec::new(),
+            clips_muted: false,
             next_id: 1,
         }
     }
@@ -922,6 +1477,24 @@ impl Project {
         }
     }
 
+    /// How many clips and sounds on the timeline come from a file.
+    pub fn uses_of(&self, path: &Path) -> usize {
+        self.clips.iter().chain(self.overlays.iter().map(|o| &o.clip)).filter(|c| c.comes_from(path)).count() + self.audio.iter().filter(|a| a.path == path).count()
+    }
+
+    /// Takes a file out of the project: out of the library, and everything
+    /// made from it off the timeline. The file itself stays. Returns how
+    /// many clips and sounds went.
+    pub fn remove_media(&mut self, path: &Path) -> usize {
+        let uses = self.uses_of(path);
+        self.library.retain(|p| p != path);
+        self.clips.retain(|c| !c.comes_from(path));
+        self.overlays.retain(|o| !o.clip.comes_from(path));
+        self.audio.retain(|a| a.path != path);
+        self.tidy_layers();
+        uses
+    }
+
     /// Files from before layers existed keep every overlay on layer 0,
     /// stacked in list order: give each one a layer above everything it
     /// covers.
@@ -936,7 +1509,7 @@ impl Project {
         }
     }
 
-    fn new_id(&mut self) -> u64 {
+    pub(crate) fn new_id(&mut self) -> u64 {
         let id = self.next_id;
         self.next_id += 1;
         id
@@ -1010,9 +1583,9 @@ impl Project {
     /// Appends a clip (or inserts it at `index`) and returns its id.
     pub fn add_clip(&mut self, path: PathBuf, kind: ClipKind, info: &MediaInfo, index: Option<usize>) -> u64 {
         let id = self.new_id();
-        let end = match kind {
-            ClipKind::Video => info.duration,
-            ClipKind::Image => IMAGE_DURATION,
+        let (end, src_duration) = match kind {
+            ClipKind::Video => crate::animated::lengths(&path, info.duration),
+            ClipKind::Image => (IMAGE_DURATION, info.duration),
         };
         let clip = Clip {
             id,
@@ -1020,7 +1593,7 @@ impl Project {
             kind,
             src_width: info.width,
             src_height: info.height,
-            src_duration: info.duration,
+            src_duration,
             has_audio: info.has_audio && kind == ClipKind::Video,
             start: 0.0,
             end,
@@ -1032,11 +1605,21 @@ impl Project {
             xform: Transform::default(),
             adjust: Adjust::default(),
             opacity: 1.0,
+            mix: Mix::Normal,
             key: None,
+            person: None,
             filter_strength: 1.0,
             mask: None,
             sound: SoundFx::default(),
             detached: false,
+            motion: Motion::default(),
+            anim: Anims::default(),
+            crop: None,
+            keys: Keys::default(),
+            curve: Vec::new(),
+            keep_pitch: true,
+            forward: None,
+            steady: None,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.library_add(clip.path.clone());
@@ -1073,6 +1656,47 @@ impl Project {
         true
     }
 
+    /// Moves several clips, in the order they have, to before the one that is
+    /// `before` now (or to the end). Returns whether that changed anything.
+    pub fn move_clips(&mut self, ids: &[u64], before: usize) -> bool {
+        let was: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let at = self.clips.iter().take(before).filter(|c| !ids.contains(&c.id)).count();
+        let (moved, mut rest): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.clips).into_iter().partition(|c| ids.contains(&c.id));
+        rest.splice(at..at, moved);
+        self.clips = rest;
+        !self.clips.iter().map(|c| c.id).eq(was)
+    }
+
+    /// Copies several clips, all together to after the last of them. Returns
+    /// the copies.
+    pub fn duplicate_clips(&mut self, ids: &[u64]) -> Vec<u64> {
+        let Some(last) = self.clips.iter().rposition(|c| ids.contains(&c.id)) else { return Vec::new() };
+        let mut copies: Vec<Clip> = self.clips.iter().filter(|c| ids.contains(&c.id)).cloned().collect();
+        for c in &mut copies {
+            c.id = self.new_id();
+        }
+        let new = copies.iter().map(|c| c.id).collect();
+        self.clips.splice(last + 1..last + 1, copies);
+        new
+    }
+
+    /// Puts all clips in another order. There is always a change with more
+    /// than one of them.
+    pub fn shuffle_clips(&mut self, seed: u64) {
+        let was: Vec<u64> = self.clips.iter().map(|c| c.id).collect();
+        let mut n = seed | 1;
+        for i in (1..self.clips.len()).rev() {
+            // xorshift
+            n ^= n << 13;
+            n ^= n >> 7;
+            n ^= n << 17;
+            self.clips.swap(i, (n % (i as u64 + 1)) as usize);
+        }
+        if self.clips.len() > 1 && self.clips.iter().map(|c| c.id).eq(was) {
+            self.clips.rotate_left(1);
+        }
+    }
+
     /// Splits the clip under timeline time `t` in two. Returns the id of the
     /// new second half, or `None` when `t` is too close to a clip edge.
     pub fn split_at(&mut self, t: f64) -> Option<u64> {
@@ -1082,27 +1706,161 @@ impl Project {
         if t - span.start < MIN_CLIP || span.end - t < MIN_CLIP {
             return None;
         }
-        let cut = clip.start + (t - span.start) * clip.speed;
+        let cut = clip.source_at(t - span.start);
         let mut second = clip.clone();
         second.start = cut;
         second.transition = Transition::default();
         second.id = self.new_id();
         let id = second.id;
         self.clips[index].end = cut;
+        second.anim = self.clips[index].anim.cut();
         self.clips.insert(index + 1, second);
         Some(id)
+    }
+
+    /// Cuts away what the clip under `t` shows before (`left`) or after `t`.
+    /// Returns the clip's id, or `None` when `t` is too close to its edge.
+    pub fn trim_to(&mut self, t: f64, left: bool) -> Option<u64> {
+        let index = self.clip_at(t)?;
+        let span = self.layout()[index];
+        if t - span.start < MIN_CLIP || span.end - t < MIN_CLIP {
+            return None;
+        }
+        let clip = &mut self.clips[index];
+        let cut = clip.source_at(t - span.start);
+        if left {
+            clip.start = cut;
+        } else {
+            clip.end = cut;
+        }
+        Some(clip.id)
+    }
+
+    /// Holds the picture at `t` for `seconds`: puts the still `path`, of the
+    /// clip under `t`, into the timeline there. The still keeps the clip's
+    /// placement and colours. Returns the still's id.
+    pub fn freeze_at(&mut self, t: f64, path: PathBuf, width: u32, height: u32, seconds: f64) -> Option<u64> {
+        let index = self.clip_at(t).or_else(|| self.clips.len().checked_sub(1))?;
+        let span = self.layout()[index];
+        // As it looks at that moment.
+        let source = keyed(&self.clips[index], (t - span.start).clamp(0.0, span.end - span.start)).into_owned();
+        let at = match self.split_at(t) {
+            Some(_) => index + 1,
+            // At a cut already: before the clip or after it.
+            None if t - span.start < span.end - t => index,
+            None => index + 1,
+        };
+        let id = self.new_id();
+        self.clips.insert(
+            at,
+            Clip {
+                id,
+                path,
+                kind: ClipKind::Image,
+                src_width: width,
+                src_height: height,
+                src_duration: 0.0,
+                has_audio: false,
+                start: 0.0,
+                end: seconds.max(MIN_CLIP),
+                speed: 1.0,
+                transition: Transition::default(),
+                sound: SoundFx::default(),
+                detached: false,
+                motion: Motion::None,
+                anim: Anims::default(),
+                keys: Keys::default(),
+                curve: Vec::new(),
+                forward: None,
+                steady: None,
+                ..source
+            },
+        );
+        Some(id)
+    }
+
+    /// Swaps the media of a clip (or layer) and keeps its length and its
+    /// look where the new file allows.
+    pub fn replace_media(&mut self, id: u64, path: PathBuf, kind: ClipKind, info: &MediaInfo) -> bool {
+        let Some(c) = self.any_clip_mut(id) else { return false };
+        let length = c.duration();
+        if kind == ClipKind::Image {
+            c.speed = 1.0;
+        }
+        (c.src_width, c.src_height, c.src_duration) = (info.width, info.height, crate::animated::lengths(&path, info.duration).1);
+        (c.path, c.kind) = (path.clone(), kind);
+        c.has_audio = info.has_audio && kind == ClipKind::Video;
+        c.detached = false;
+        c.crop = None;
+        c.sound.envelope.clear();
+        (c.forward, c.steady) = (None, None);
+        if !c.curve.is_empty() {
+            // As fast as before on the whole.
+            c.speed = ((c.end - c.start) / length.max(0.01)).clamp(MIN_SPEED, MAX_SPEED);
+            c.curve.clear();
+        }
+        c.keys.shift(-c.start);
+        c.start = 0.0;
+        c.end = (length * c.speed).min(c.max_end()).max(MIN_CLIP * c.speed);
+        self.library_add(path);
+        true
     }
 
     /// Sets a clip's in / out points (source seconds), clamped to the media.
     pub fn trim_clip(&mut self, id: u64, start: f64, end: f64) {
         if let Some(c) = self.any_clip_mut(id) {
-            let min_len = MIN_CLIP * c.speed;
-            let max_end = c.max_end().max(min_len);
-            let start = start.clamp(0.0, max_end - min_len);
-            let end = end.clamp(start + min_len, max_end);
+            let pace = c.pace();
+            let max_end = c.max_end().max(pace.travel(0.0, MIN_CLIP));
+            let start = start.min(pace.travel(max_end, -MIN_CLIP)).max(0.0);
+            // Not `clamp`: rounding can put these two the wrong way round.
+            let end = end.min(max_end).max(pace.travel(start, MIN_CLIP));
             c.start = start;
             c.end = end;
         }
+    }
+
+    /// Ends every clip of the main track on the nearest of `beats` (timeline
+    /// seconds, in order) that its video is long enough for. Returns how many
+    /// cuts moved.
+    pub fn cut_to_beats(&mut self, beats: &[f64]) -> usize {
+        /// The least that is seen of a clip, and how far a cut may move.
+        const SEEN: f64 = 0.3;
+        const FAR: f64 = 4.0;
+        let mut moved = 0;
+        for i in 0..self.clips.len() {
+            let spans = self.layout();
+            let (span, c) = (spans[i], &self.clips[i]);
+            // A transition has its middle on the beat.
+            let after = spans.get(i + 1).map_or(0.0, |s| s.overlap / 2.0);
+            let cut = span.end - after;
+            let first = span.start + span.overlap / 2.0 + SEEN;
+            let last = (span.start + c.local_at(c.max_end()) - after).min(cut + FAR);
+            let near = beats.iter().copied().filter(|b| *b >= first.max(cut - FAR) && *b <= last + 1e-6).min_by(|a, b| (a - cut).abs().total_cmp(&(b - cut).abs()));
+            let Some(beat) = near.filter(|b| (b - cut).abs() > 1e-3) else { continue };
+            let (id, start, end) = (c.id, c.start, c.source_at(beat + after - span.start));
+            self.trim_clip(id, start, end);
+            moved += 1;
+        }
+        moved
+    }
+
+    /// Lets a text or shape start at `start`, still ending when it did. Its
+    /// keyframes stay where they are on the timeline.
+    pub fn trim_start(&mut self, id: u64, start: f64) {
+        let mut none = Vec::new();
+        let (at, duration, keys, words) = if let Some(t) = self.texts.iter_mut().find(|t| t.id == id) {
+            (&mut t.start, &mut t.duration, &mut t.keys, &mut t.words)
+        } else if let Some(s) = self.shapes.iter_mut().find(|s| s.id == id) {
+            (&mut s.start, &mut s.duration, &mut s.keys, &mut none)
+        } else {
+            return;
+        };
+        let end = *at + *duration;
+        let start = start.min(end - MIN_CLIP).max(0.0);
+        keys.shift(*at - start);
+        let by = (*at - start) as f32;
+        words.iter_mut().for_each(|w| *w += by);
+        (*at, *duration) = (start, end - start);
     }
 
     /// A main track clip or an overlay's clip.
@@ -1263,13 +2021,14 @@ impl Project {
         if t - o.start < MIN_CLIP || o.end() - t < MIN_CLIP {
             return None;
         }
-        let cut = o.clip.start + (t - o.start) * o.clip.speed;
+        let cut = o.clip.source_at(t - o.start);
         let mut second = o.clone();
         second.start = t;
         second.clip.start = cut;
         second.clip.id = self.new_id();
         let new_id = second.clip.id;
         self.overlays[index].clip.end = cut;
+        second.clip.anim = self.overlays[index].clip.anim.cut();
         self.overlays.insert(index + 1, second);
         Some(new_id)
     }
@@ -1285,9 +2044,25 @@ impl Project {
         let mut second = text.clone();
         second.start = t;
         second.duration = text.duration - local;
+        second.keys.shift(-local);
         second.id = self.new_id();
         let new_id = second.id;
-        self.texts[index].duration = local;
+        let first = &mut self.texts[index];
+        // What is said is cut where the voice is; a title stays whole.
+        let times = crate::text::word_times(first);
+        let said = times.iter().filter(|w| (**w as f64) < local - 0.05).count();
+        if first.caption && said > 0 && said < times.len() {
+            let cut = crate::shape::spoken_words(&first.text)[said].start;
+            second.text = first.text[cut..].to_owned();
+            first.text = first.text[..cut].trim_end().to_owned();
+            if !first.words.is_empty() {
+                second.words = times[said..].to_vec();
+                first.words = times[..said].to_vec();
+            }
+        }
+        first.duration = local;
+        second.anim = first.anim.cut();
+        second.words.iter_mut().for_each(|w| *w -= local as f32);
         self.texts.insert(index + 1, second);
         Some(new_id)
     }
@@ -1430,7 +2205,8 @@ impl Project {
     pub fn set_speed(&mut self, id: u64, speed: f64) {
         if let Some(c) = self.any_clip_mut(id) {
             if c.kind == ClipKind::Video {
-                c.speed = speed.clamp(0.25, 4.0);
+                c.curve.clear();
+                c.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
                 if c.duration() < MIN_CLIP {
                     c.speed = (c.end - c.start) / MIN_CLIP;
                 }
@@ -1438,19 +2214,47 @@ impl Project {
         }
     }
 
+    /// Lets the speed of a video follow a curve; without points it plays at
+    /// its own speed again.
+    pub fn set_curve(&mut self, id: u64, mut points: Vec<SpeedPoint>) {
+        if let Some(c) = self.any_clip_mut(id).filter(|c| c.kind == ClipKind::Video) {
+            crate::pace::tidy(&mut points);
+            c.curve = points;
+        }
+    }
+
+    /// Pictures a second in videos that are written to play backwards.
+    pub fn turned_fps(&self) -> u32 {
+        self.settings.fps.clamp(30, 60)
+    }
+
+    /// Shows a clip backwards, or forwards again. `file` holds the source
+    /// from `from` to `to` played backwards; it is not needed to go back.
+    /// The timeline and everything set on the clip stay as they are, turned
+    /// around with it.
+    pub fn turn_around(&mut self, id: u64, file: Option<(PathBuf, f64, f64)>) -> bool {
+        let step = 1.0 / self.turned_fps() as f64;
+        let Some(c) = self.any_clip_mut(id) else { return false };
+        if let Some(f) = c.forward.take() {
+            c.mirror(f.to - f.from, step);
+            // Moments of the part it was made from are now moments of the
+            // whole video.
+            c.shift_source(f.from);
+            (c.path, c.src_duration) = (f.path, f.src_duration);
+            return true;
+        }
+        let Some((path, from, to)) = file else { return false };
+        c.shift_source(-from);
+        c.mirror(to - from, step);
+        c.forward = Some(Forward { path: std::mem::replace(&mut c.path, path), src_duration: c.src_duration, from, to });
+        c.src_duration = to - from;
+        c.end = c.end.min(c.src_duration);
+        true
+    }
+
     pub fn add_text(&mut self, text: impl Into<String>, start: f64) -> u64 {
         let id = self.new_id();
-        self.texts.push(TextOverlay {
-            id,
-            text: text.into(),
-            start,
-            duration: 3.0,
-            x: 0.5,
-            y: 0.5,
-            size: 0.06,
-            color: [255, 255, 255],
-            background: false,
-        });
+        self.texts.push(TextOverlay { id, text: text.into(), start, font: TextFont::Clean, ..TextOverlay::default() });
         id
     }
 
@@ -1479,6 +2283,10 @@ impl Project {
             fade_in: 0.0,
             fade_out: 0.0,
             speed: 1.0,
+            curve: Vec::new(),
+            keep_pitch: true,
+            beats: Vec::new(),
+            duck: 0.0,
             sound: SoundFx::default(),
             lane,
         });
@@ -1508,6 +2316,10 @@ impl Project {
             fade_in: 0.0,
             fade_out: 0.0,
             speed: c.speed,
+            curve: c.curve.clone(),
+            keep_pitch: c.keep_pitch,
+            beats: Vec::new(),
+            duck: 0.0,
             sound: c.sound.clone(),
             lane: 0,
         };
@@ -1559,9 +2371,11 @@ impl Project {
         let mut second = s.clone();
         second.start = t;
         second.duration = s.duration - local;
+        second.keys.shift(-local);
         second.id = self.new_id();
         let new_id = second.id;
         self.shapes[index].duration = local;
+        second.anim = self.shapes[index].anim.cut();
         self.shapes.insert(index + 1, second);
         Some(new_id)
     }
@@ -1580,6 +2394,37 @@ impl Project {
         let id = item.id;
         self.filters.push(item);
         id
+    }
+
+    /// Where in its movement an effect is at timeline time `t`.
+    pub fn moment(&self, item: &FilterItem, t: f64) -> Moment {
+        let Some(effect) = item.effect else { return Moment { t: 0.0, beat: None } };
+        let beat = (item.on_beat && effect.has_beat()).then(|| self.last_beat(t, effect.rest())).flatten();
+        Moment { t: (t - item.start) * effect.pace(item.speed), beat }
+    }
+
+    /// Whether any sound has beats marked on it.
+    pub fn has_beats(&self) -> bool {
+        self.audio.iter().any(|a| a.beat_times().next().is_some())
+    }
+
+    /// Seconds since the last beat at timeline time `t` and how many there
+    /// were before it, leaving out those that come sooner than `rest`
+    /// seconds after another one. `None` without any beats.
+    fn last_beat(&self, t: f64, rest: f64) -> Option<(f64, u32)> {
+        let mut beats: Vec<f64> = self.audio.iter().flat_map(|a| a.beat_times()).collect();
+        if beats.is_empty() {
+            return None;
+        }
+        beats.sort_by(f64::total_cmp);
+        let (mut last, mut n) = (f64::NEG_INFINITY, 0);
+        for b in beats.into_iter().take_while(|b| *b <= t + 1e-6) {
+            if b - last >= rest {
+                (last, n) = (b, n + 1);
+            }
+        }
+        // Before the first one, nothing has hit yet.
+        Some(((t - last).min(1e6), n))
     }
 
     pub fn filter_item(&self, id: u64) -> Option<&FilterItem> {
@@ -1633,7 +2478,7 @@ impl Project {
         if local < MIN_CLIP || a.duration() - local < MIN_CLIP {
             return None;
         }
-        let cut = a.src_in + local * a.speed;
+        let cut = a.source_time(t);
         let mut second = a.clone();
         second.start = t;
         second.src_in = cut;
@@ -1650,7 +2495,8 @@ impl Project {
     /// Sets a sound's playback speed, keeping it at least [`MIN_CLIP`] long.
     pub fn set_audio_speed(&mut self, id: u64, speed: f64) {
         if let Some(a) = self.audio_mut(id) {
-            a.speed = speed.clamp(0.25, 4.0);
+            a.curve.clear();
+            a.speed = speed.clamp(MIN_SPEED, MAX_SPEED);
             if a.duration() < MIN_CLIP {
                 a.speed = (a.src_out - a.src_in) / MIN_CLIP;
             }
@@ -1662,6 +2508,116 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shapes_of_video() {
+        for o in Orientation::ALL {
+            for r in Resolution::ALL {
+                let s = Settings::new(r, o);
+                let (w, h) = s.size();
+                let (rw, rh) = o.ratio();
+                assert!(w % 2 == 0 && h % 2 == 0 && w.max(h) <= 3840, "{o:?} {r:?} {w}x{h}");
+                assert!((w as f64 / h as f64 / (rw as f64 / rh as f64) - 1.0).abs() < 0.01, "{o:?} {r:?} {w}x{h}");
+            }
+            let (w, h) = Settings::new(Resolution::K1, o).size();
+            assert_eq!(Orientation::nearest(w, h), o);
+        }
+        assert_eq!(Settings::new(Resolution::K1, Orientation::Feed).size(), (1080, 1350));
+        assert_eq!(Orientation::nearest(1080, 2400), Orientation::Portrait);
+        assert_eq!(Orientation::nearest(4032, 3024), Orientation::Classic);
+    }
+
+    #[test]
+    fn cuts_land_on_the_beat() {
+        let video = MediaInfo { duration: 5.0, width: 160, height: 90, has_video: true, has_audio: true };
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        for (name, length) in [("a", 1.9), ("b", 2.3), ("c", 5.0)] {
+            let id = p.add_clip(name.into(), ClipKind::Video, &video, None);
+            p.trim_clip(id, 0.0, length);
+        }
+        let b = p.clips[1].id;
+        p.set_curve(b, crate::pace::Curve::Hero.points(0.0, 2.3));
+        p.clips[2].transition = Transition { kind: TransitionKind::CrossFade, duration: 0.4 };
+        let beats: Vec<f64> = (0..40).map(|i| 0.25 + i as f64 * 0.5).collect();
+        assert_eq!(p.cut_to_beats(&beats), 3);
+        let spans = p.layout();
+        let cuts = [spans[1].start, spans[1].end - spans[2].overlap / 2.0, spans[2].end];
+        for cut in cuts {
+            let near = beats.iter().map(|b| (b - cut).abs()).fold(f64::MAX, f64::min);
+            assert!(near < 1e-6, "{cuts:?}");
+        }
+        assert!(p.clips.iter().all(|c| c.end <= 5.0 + 1e-9));
+        assert_eq!(p.cut_to_beats(&beats), 0, "a second time changes nothing");
+        assert_eq!(p.cut_to_beats(&[]), 0);
+    }
+
+    #[test]
+    fn beats_belong_to_the_music() {
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let id = p.add_audio("a".into(), 10.0, 2.0);
+        let a = p.audio_mut(id).unwrap();
+        a.beats = vec![1.0, 2.0, 3.0, 4.0];
+        (a.src_in, a.src_out) = (1.5, 3.5);
+        p.set_audio_speed(id, 2.0);
+        assert_eq!(p.audio[0].beat_times().collect::<Vec<_>>(), vec![2.25, 2.75]);
+        // The parts of a cut sound keep them in place.
+        p.split_audio(id, 2.5).unwrap();
+        assert_eq!(p.audio.iter().flat_map(|a| a.beat_times()).collect::<Vec<_>>(), vec![2.25, 2.75]);
+    }
+
+    /// The left edge can be dragged all the way to the right, whatever the
+    /// length: rounding must not turn the limits around.
+    #[test]
+    fn trimming_to_the_very_end() {
+        for tenths in 1..400 {
+            let info = MediaInfo { duration: tenths as f64 * 0.137, width: 160, height: 90, has_video: true, has_audio: true };
+            let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+            let id = p.add_clip("a".into(), ClipKind::Video, &info, None);
+            p.any_clip_mut(id).unwrap().speed = 0.25 + tenths as f64 * 0.007;
+            p.trim_clip(id, 99.0, 99.0);
+            let c = p.any_clip(id).unwrap();
+            assert!((c.duration() - MIN_CLIP).abs() < 1e-6, "{} s", c.duration());
+        }
+    }
+
+    #[test]
+    fn trimming_freezing_and_replacing() {
+        let info = MediaInfo { duration: 4.0, width: 160, height: 90, has_video: true, has_audio: true };
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let a = p.add_clip("a".into(), ClipKind::Video, &info, None);
+        let b = p.add_clip("b".into(), ClipKind::Video, &info, None);
+        // Away with the first second, then with the last.
+        assert_eq!(p.trim_to(1.0, true), Some(a));
+        assert_eq!((p.clips[0].start, p.clips[0].end), (1.0, 4.0));
+        assert_eq!(p.trim_to(2.0, false), Some(a));
+        assert_eq!((p.clips[0].start, p.clips[0].end), (1.0, 3.0));
+        assert_eq!(p.trim_to(0.01, true), None);
+        // A still in the middle of the second clip, coloured like it.
+        p.clip_mut(b).unwrap().filter = Filter::Mono;
+        let still = p.freeze_at(3.0, "still.png".into(), 160, 90, 2.0).unwrap();
+        assert_eq!(p.clips.len(), 4);
+        assert_eq!(p.clips[2].id, still);
+        assert_eq!((p.clips[2].kind, p.clips[2].filter, p.clips[2].duration()), (ClipKind::Image, Filter::Mono, 2.0));
+        assert!((p.duration() - 8.0).abs() < 1e-9);
+        // At a cut nothing is split.
+        p.freeze_at(2.0, "still.png".into(), 160, 90, 1.0).unwrap();
+        assert_eq!(p.clips.len(), 5);
+        assert_eq!(p.clips[1].kind, ClipKind::Image);
+        // New media keeps the look and, if long enough, the length.
+        let short = MediaInfo { duration: 1.5, ..info };
+        assert!(p.replace_media(a, "c".into(), ClipKind::Video, &short));
+        assert_eq!((p.clips[0].start, p.clips[0].duration()), (0.0, 1.5));
+        assert!(!p.replace_media(999, "c".into(), ClipKind::Video, &short));
+    }
+
+    #[test]
+    fn texts_from_older_projects_look_the_same() {
+        let old = r#"{"id":3,"text":"Hi","start":1.0,"duration":2.0,"x":0.5,"y":0.8,"size":0.06,"color":[255,255,255],"background":true}"#;
+        let t: TextOverlay = serde_json::from_str(old).unwrap();
+        assert_eq!((t.font, t.align, t.outline, t.opacity, t.shadow), (TextFont::Classic, TextAlign::Center, 0.0, 1.0, true));
+        assert_eq!((t.box_color, t.box_opacity), ([0, 0, 0], 0.55));
+        assert!(t.anim.is_still());
+    }
 
     #[test]
     fn sounds_keep_their_rows() {
@@ -1889,6 +2845,24 @@ mod tests {
     }
 
     #[test]
+    fn removing_a_file_takes_its_clips_along() {
+        let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Portrait));
+        let info = MediaInfo { duration: 4.0, width: 100, height: 100, has_video: true, has_audio: true };
+        let (a, b) = (PathBuf::from("a.mp4"), PathBuf::from("b.mp4"));
+        p.add_clip(a.clone(), ClipKind::Video, &info, None);
+        p.add_clip(b.clone(), ClipKind::Video, &info, None);
+        p.add_overlay(a.clone(), ClipKind::Video, &info, 1.0);
+        p.add_audio(a.clone(), 4.0, 0.0);
+        // Played backwards it is another file, but still the same video.
+        p.clips[0].forward = Some(Forward { path: a.clone(), src_duration: 4.0, from: 0.0, to: 4.0 });
+        p.clips[0].path = "reversed.mp4".into();
+        assert_eq!((p.uses_of(&a), p.uses_of(&b)), (3, 1));
+        assert_eq!(p.remove_media(&a), 3);
+        assert_eq!((p.clips.len(), p.overlays.len(), p.audio.len()), (1, 0, 0));
+        assert_eq!(p.library, [b]);
+    }
+
+    #[test]
     fn audio_split() {
         let mut p = project();
         let a = p.add_audio("m.mp3".into(), 30.0, 2.0);
@@ -1896,5 +2870,37 @@ mod tests {
         assert_eq!(p.audio[0].src_out, 10.0);
         let second = p.audio.iter().find(|x| x.id == b).unwrap();
         assert_eq!((second.start, second.src_in, second.src_out), (12.0, 10.0, 30.0));
+    }
+
+    #[test]
+    fn several_clips_at_once() {
+        let info = MediaInfo { duration: 4.0, width: 100, height: 100, has_video: true, has_audio: false };
+        let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+        let ids: Vec<u64> = (0..6).map(|i| p.add_clip(format!("{i}.mp4").into(), ClipKind::Video, &info, None)).collect();
+        let order = |p: &Project| p.clips.iter().map(|c| c.name().chars().next().unwrap()).collect::<String>();
+        // Clicked in any order, they keep theirs.
+        assert!(p.move_clips(&[ids[4], ids[1]], 3));
+        assert_eq!(order(&p), "021435");
+        assert!(p.move_clips(&[ids[0]], 6));
+        assert_eq!(order(&p), "214350");
+        // To where they are already.
+        assert!(!p.move_clips(&[ids[1], ids[4]], 2) && !p.move_clips(&[ids[1], ids[4]], 1));
+        assert!(p.move_clips(&[ids[0], ids[5]], 0));
+        assert_eq!(order(&p), "502143");
+        let copies = p.duplicate_clips(&[ids[2], ids[5]]);
+        assert_eq!((order(&p).as_str(), copies.len()), ("50252143", 2));
+        assert!(copies.iter().all(|c| !ids.contains(c)));
+        let before = order(&p);
+        for seed in 0..20 {
+            let was = order(&p);
+            p.shuffle_clips(seed);
+            assert_ne!(order(&p), was);
+        }
+        let sorted = |s: &str| {
+            let mut c: Vec<char> = s.chars().collect();
+            c.sort_unstable();
+            c
+        };
+        assert_eq!(sorted(&order(&p)), sorted(&before));
     }
 }

@@ -108,31 +108,34 @@ fn analyse(backend: &dyn MediaBackend, path: &Path) -> Option<Peaks> {
 }
 
 /// Draws the part of a waveform from source time `from` to `to` across
-/// `rect`, as bars mirrored around its middle. `scale` multiplies the
-/// height (the volume), and `gain` gives a further factor per source time.
+/// `rect`, as bars mirrored around its middle. `gain` gives a factor per
+/// source time (the volume).
 #[allow(clippy::too_many_arguments)]
 pub fn paint(painter: &egui::Painter, rect: Rect, clip: Rect, peaks: &Peaks, from: f64, to: f64, color: Color32, gain: &dyn Fn(f64) -> f32) {
-    if to <= from || rect.width() < 1.0 {
-        return;
-    }
+    let per_x = (to - from) / rect.width().max(1.0) as f64;
+    paint_along(painter, rect, clip, peaks, &|x| from + x as f64 * per_x, color, gain);
+}
+
+/// The same, for a sound that does not play at one speed: `source` tells
+/// the source time so many points from the left.
+pub fn paint_along(painter: &egui::Painter, rect: Rect, clip: Rect, peaks: &Peaks, source: &dyn Fn(f32) -> f64, color: Color32, gain: &dyn Fn(f64) -> f32) {
     let visible = rect.intersect(clip);
-    if visible.width() <= 0.0 {
+    if visible.width() <= 0.0 || rect.width() < 1.0 {
         return;
     }
     let step = 2.0f32;
-    let per_x = (to - from) / rect.width() as f64;
     let mid = rect.center().y;
     let half = rect.height() / 2.0 - 1.0;
     let mut x = visible.left() - (visible.left() - rect.left()) % step;
+    let mut a = source(x - rect.left());
     while x < visible.right() {
-        let a = from + (x - rect.left()) as f64 * per_x;
-        let b = a + per_x * step as f64;
+        let b = source(x + step - rect.left());
         // Drawn relative to the file's loudest moment, so quiet recordings
         // still show their shape; the volume still scales it.
         let v = (peaks.max(a, b) / peaks.top.max(0.05) * gain((a + b) / 2.0)).min(1.0);
         let h = (v * half).max(0.5);
         painter.line_segment([pos2(x + 0.5, mid - h), pos2(x + 0.5, mid + h)], Stroke::new(step * 0.75, color));
-        x += step;
+        (x, a) = (x + step, b);
     }
 }
 

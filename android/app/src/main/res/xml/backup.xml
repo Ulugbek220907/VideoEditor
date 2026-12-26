@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Projects and settings are backed up (Android 11 and older); the videos
+     they use and unfinished exports are not. -->
+<full-backup-content>
+    <include domain="file" path="projects" />
+    <include domain="file" path="prefs.json" />
+    <include domain="file" path="looks.json" />
+</full-backup-content>

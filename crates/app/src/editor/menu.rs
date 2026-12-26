@@ -1,15 +1,16 @@
 //! The menu bar of the desktop layout, and the keyboard shortcuts window.
 
 use super::{Editor, Selection, Sheet};
+use crate::lang::{shortcut, t};
 use crate::browser::Pick;
 use crate::tracks::{MAX_ZOOM, MIN_ZOOM};
 use crate::widgets::{DIM, TEXT};
 use crate::Shared;
-use editor_core::{ClipKind, ShapeKind};
+use editor_core::{ClipKind, ShapeKind, FILTER_DURATION};
 use egui::Ui;
 
 /// Shortcut keys and what they do, for the shortcuts window.
-const KEYS: [(&str, &str); 22] = [
+const KEYS: [(&str, &str); 23] = [
     ("Space", "Play / pause"),
     ("Left / Right", "One frame back / forward"),
     ("Shift + Left / Right", "One second back / forward"),
@@ -20,7 +21,8 @@ const KEYS: [(&str, &str); 22] = [
     ("Ctrl + C / X / V", "Copy / cut / paste at the playhead"),
     ("Ctrl + D", "Duplicate"),
     ("Ctrl + B, S", "Split at the playhead"),
-    ("Delete, Backspace", "Delete"),
+    ("K", "Add or remove a keyframe"),
+    ("Del, Backspace", "Delete"),
     ("Esc", "Close the panel, deselect, back"),
     ("Ctrl + I", "Import media"),
     ("Ctrl + E", "Export"),
@@ -39,9 +41,9 @@ impl Editor {
     pub(crate) fn menu_bar(&mut self, ui: &mut Ui, shared: &Shared, back: &mut bool) {
         let ctx = ui.ctx().clone();
         let selected = self.selection != Selection::None;
-        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(keys)).clicked();
+        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(t(text)).shortcut_text(shortcut(keys))).clicked();
         egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
+            ui.menu_button(t("File"), |ui| {
                 if item(ui, true, "Import media…", "Ctrl+I") {
                     self.import(&ctx, shared, false);
                     ui.close();
@@ -59,6 +61,11 @@ impl Editor {
                     self.open_export(shared);
                     ui.close();
                 }
+                if item(ui, self.transfer.is_none(), "Save project as a file…", "") {
+                    self.save();
+                    self.transfer = Some(crate::transfer::Transfer::save(&self.path, &self.project.name));
+                    ui.close();
+                }
                 ui.separator();
                 if item(ui, true, "Back to projects", "") {
                     self.save();
@@ -66,7 +73,7 @@ impl Editor {
                     ui.close();
                 }
             });
-            ui.menu_button("Edit", |ui| {
+            ui.menu_button(t("Edit"), |ui| {
                 if item(ui, !self.undo.is_empty(), "Undo", "Ctrl+Z") {
                     self.step_history(true);
                     ui.close();
@@ -106,7 +113,7 @@ impl Editor {
                     ui.close();
                 }
             });
-            ui.menu_button("Insert", |ui| {
+            ui.menu_button(t("Insert"), |ui| {
                 if item(ui, true, "Videos and photos…", "") {
                     self.open_browser(Pick::Media, shared);
                     ui.close();
@@ -119,16 +126,22 @@ impl Editor {
                     self.add_text();
                     ui.close();
                 }
-                ui.menu_button("Shape", |ui| {
+                ui.menu_button(t("Shape"), |ui| {
                     for kind in ShapeKind::ALL {
-                        if ui.button(kind.label()).clicked() {
+                        if ui.button(t(kind.label())).clicked() {
                             self.add_shape(kind);
                             ui.close();
                         }
                     }
                 });
                 if item(ui, true, "Filter on the timeline", "") {
-                    self.add_filter_item(editor_core::Filter::Film, self.time);
+                    let at = self.start_new(FILTER_DURATION);
+                    self.add_filter_item(editor_core::Filter::Film, at);
+                    ui.close();
+                }
+                if item(ui, true, "Effect on the timeline", "") {
+                    let at = self.start_new(FILTER_DURATION);
+                    self.add_effect(editor_core::Effect::Glitch, at);
                     ui.close();
                 }
                 if item(ui, true, "Music or sound…", "") {
@@ -145,20 +158,26 @@ impl Editor {
                     ui.close();
                 }
             });
-            ui.menu_button("View", |ui| {
+            ui.menu_button(t("View"), |ui| {
                 let mut library = self.prefs.show_library;
-                if ui.checkbox(&mut library, "Media library").clicked() {
+                if ui.checkbox(&mut library, t("Media library")).clicked() {
                     self.prefs.show_library = library;
                     self.save_prefs();
                     ui.close();
                 }
                 let mut grid = self.grid;
-                if ui.checkbox(&mut grid, "Grid and coordinates  (G)").clicked() {
+                if ui.checkbox(&mut grid, t("Grid and coordinates  (G)")).clicked() {
                     self.grid = grid;
                     ui.close();
                 }
+                let mut zones = self.prefs.safe_zones;
+                if self.has_safe_zones() && ui.checkbox(&mut zones, t("Safe zones")).clicked() {
+                    self.prefs.safe_zones = zones;
+                    self.save_prefs();
+                    ui.close();
+                }
                 let mut snap = self.prefs.snap;
-                if ui.checkbox(&mut snap, "Snapping  (M)").clicked() {
+                if ui.checkbox(&mut snap, t("Snapping  (M)")).clicked() {
                     self.prefs.snap = snap;
                     self.save_prefs();
                     ui.close();
@@ -183,7 +202,7 @@ impl Editor {
                     ui.close();
                 }
             });
-            ui.menu_button("Help", |ui| {
+            ui.menu_button(t("Help"), |ui| {
                 if item(ui, true, "Keyboard shortcuts", "") {
                     self.show_keys = true;
                     ui.close();
@@ -198,11 +217,11 @@ impl Editor {
             return;
         }
         let mut open = true;
-        egui::Window::new("Keyboard shortcuts").open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ctx, |ui| {
+        egui::Window::new(t("Keyboard shortcuts")).id(egui::Id::NULL.with("keyboard shortcuts")).open(&mut open).collapsible(false).resizable(false).default_width(420.0).show(ctx, |ui| {
             egui::Grid::new("keys").num_columns(2).spacing([24.0, 6.0]).striped(true).show(ui, |ui| {
                 for (keys, what) in KEYS {
-                    ui.label(egui::RichText::new(keys).monospace().color(TEXT));
-                    ui.label(egui::RichText::new(what).color(DIM));
+                    ui.label(egui::RichText::new(shortcut(t(keys))).monospace().color(TEXT));
+                    ui.label(egui::RichText::new(t(what)).color(DIM));
                     ui.end_row();
                 }
             });

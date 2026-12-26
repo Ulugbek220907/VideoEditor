@@ -287,3 +287,126 @@ fn sound_only_exports_and_extracted_audio() {
     }
     std::fs::remove_dir_all(&m.dir).unwrap();
 }
+
+#[test]
+fn moving_pictures_and_photos() {
+    use editor_core::gif_out::{export_gif, export_picture};
+    let m = media("gif");
+    let backend = FfmpegBackend::new().unwrap();
+    let shared: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let project = edited_project(&m, &backend, Resolution::K1, Orientation::Landscape);
+    let size = VideoSettings::sized(&project, 240);
+    let out = m.dir.join("a.gif");
+    let told = std::cell::Cell::new(0.0);
+    export_gif(&project, &shared, &out, size, 15, &|p| told.set(p), &AtomicBool::new(false)).unwrap();
+    assert_eq!(told.get(), 1.0);
+    let info = backend.probe(&out).unwrap();
+    assert_eq!((info.width, info.height), size);
+    assert!((info.duration - 2.6).abs() < 0.1, "{}", info.duration);
+    // It shows what the project shows.
+    let photo = m.dir.join("a.jpg");
+    export_picture(&project, &shared, &photo, 2.0, size).unwrap();
+    let (a, b) = (backend.thumbnail(&out, 2.01, 426, 426).unwrap(), editor_core::media::load_thumbnail(&photo, 426).unwrap());
+    assert_eq!((b.width, b.height), size);
+    let off = a.data.iter().zip(&b.data).map(|(a, b)| (*a as f64 - *b as f64).abs()).sum::<f64>() / a.data.len() as f64;
+    assert!(off < 14.0, "{off}");
+    // Stopping leaves nothing behind.
+    assert!(export_gif(&project, &shared, &out, size, 15, &|_| {}, &AtomicBool::new(true)).is_err());
+    assert!(!out.exists());
+    std::fs::remove_dir_all(&m.dir).unwrap();
+}
+
+/// A part played backwards shows the same pictures the other way round, with
+/// its sound, and turning the clip again brings the first video back.
+#[test]
+fn reversing_a_part() {
+    use editor_core::reverse::{reverse, Part};
+    let m = media("reverse");
+    let b = FfmpegBackend::new().unwrap();
+    let out = m.dir.join("back.mp4");
+    let part = Part { path: &m.landscape, from: 0.6, to: 2.6, fps: 25, max_side: 400, audio: true };
+    let seen = std::cell::RefCell::new(Vec::new());
+    let length = reverse(&part, &b, &out, &m.dir, &|p| seen.borrow_mut().push(p), &AtomicBool::new(false)).unwrap();
+    assert!((length - 2.0).abs() < 1e-6);
+    assert!(seen.borrow().is_sorted() && *seen.borrow().last().unwrap() == 1.0);
+    let info = b.probe(&out).unwrap();
+    assert_eq!((info.width, info.height, info.has_audio), (400, 224, true));
+    assert!((info.duration - 2.0).abs() < 0.1, "{}", info.duration);
+
+    let mut p = Project::new("t", Settings::new(Resolution::K1, Orientation::Landscape));
+    let own = b.probe(&m.landscape).unwrap();
+    let id = p.add_clip(m.landscape.clone(), ClipKind::Video, &own, None);
+    p.trim_clip(id, 0.8, 2.4);
+    p.set_curve(id, Curve::Hero.points(0.8, 2.4));
+    let before = p.clone();
+    assert!(p.turn_around(id, Some((out.clone(), 0.6, 2.6))));
+    assert!((p.duration() - before.duration()).abs() < 1e-9);
+    let far = |a: &Frame, b: &Frame| a.data.iter().zip(&b.data).map(|(a, b)| a.abs_diff(*b) as f64).sum::<f64>() / a.data.len() as f64;
+    let shot = |path: &Path, t: f64| b.open_video(path, t, 0.04, 400, 400).unwrap().next_frame().unwrap();
+    for i in 1..10 {
+        let local = p.duration() * i as f64 / 10.0;
+        let (old, new) = (before.clips[0].source_at(before.duration() - local), p.clips[0].source_at(local));
+        assert!((old + new - 2.6).abs() < 1e-9);
+        // The middle of a picture's time, not the edge between two.
+        let new = ((new * 25.0).floor() + 0.5) / 25.0;
+        let old = 2.6 - new;
+        let (a, c) = (shot(&m.landscape, old), shot(&out, new));
+        let other = shot(&m.landscape, if old > 1.6 { old - 0.7 } else { old + 0.7 });
+        assert!(far(&a, &c) * 2.0 < far(&a, &other), "at {local}: {} {}", far(&a, &c), far(&a, &other));
+    }
+    assert!(p.turn_around(id, None));
+    assert_eq!(p.clips[0].path, before.clips[0].path);
+    assert!((p.clips[0].start - 0.8).abs() < 1e-9 && (p.clips[0].end - 2.4).abs() < 1e-9 && p.clips[0].forward.is_none());
+    assert!(p.clips[0].curve.iter().zip(&before.clips[0].curve).all(|(a, b)| (a.t - b.t).abs() < 1e-9 && a.speed == b.speed));
+
+    // Giving up leaves nothing behind.
+    let cancelled = m.dir.join("cancelled.mp4");
+    assert_eq!(reverse(&part, &b, &cancelled, &m.dir, &|_| {}, &AtomicBool::new(true)), Err(CANCELLED.to_string()));
+    assert!(!cancelled.exists());
+
+    // A clip with a speed curve is as long in the finished video.
+    let film = m.dir.join("curve.mp4");
+    let backend: Arc<dyn MediaBackend> = Arc::new(FfmpegBackend::new().unwrap());
+    let settings = VideoSettings { width: 320, height: 180, fps: 30, quality: Quality::Low, audio: true };
+    export_video(&p, &backend, &film, &m.dir, &settings, &|_| {}, &AtomicBool::new(false)).unwrap();
+    assert!((b.probe(&film).unwrap().duration - p.duration()).abs() < 0.1);
+    std::fs::remove_dir_all(&m.dir).unwrap();
+}
+
+/// The stabiliser gives every picture the move that was measured for it, so
+/// it has to know which one a decoder shows at a time: also in videos whose
+/// pictures come unevenly, as those of phones, and in files that do not start
+/// at nought.
+#[test]
+fn it_is_known_when_pictures_start() {
+    let dir = std::env::temp_dir().join(format!("editor-test-times-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let b = FfmpegBackend::new().unwrap();
+    // Each picture is a little brighter than the one before.
+    let source = ["-f", "lavfi", "-i", "color=c=black:size=64x64:rate=30:duration=3.6,format=yuv420p,geq=lum='16+N*2':cb=128:cr=128"];
+    let (even, uneven, late) = (dir.join("even.mp4"), dir.join("uneven.mp4"), dir.join("late.mp4"));
+    let coded = ["-c:v", "libx264", "-bf", "3", "-g", "40", "-crf", "8"];
+    ffmpeg(&[&source[..], &coded].concat(), &even);
+    ffmpeg(&[&source[..], &["-vf", "select='not(eq(mod(n,7),3))*not(between(n,50,58))'", "-fps_mode", "vfr"], &coded].concat(), &uneven);
+    ffmpeg(&["-itsoffset", "0.7", "-i", even.to_str().unwrap(), "-c", "copy"], &late);
+    for (path, numbers) in [
+        (&even, (0..108).collect::<Vec<i32>>()),
+        (&uneven, (0..108).filter(|n| n % 7 != 3 && !(50..=58).contains(n)).collect()),
+        (&late, (0..108).collect()),
+    ] {
+        for (from, step) in [(0.0, 1.0 / 60.0), (0.5, 1.0 / 30.0), (1.2345, 1.0 / 30.0), (0.987, 1.3 / 30.0)] {
+            let times = b.picture_times(path, from, 3.5).unwrap();
+            // Which of them all the first of these is.
+            let skipped = b.picture_times(path, 0.0, 3.5).unwrap().len() - times.len();
+            let mut reader = b.open_video(path, from, step, 64, 64).unwrap();
+            for k in 0..40 {
+                let light = reader.next_frame().unwrap().pixel(32, 32)[0] as f64;
+                let t = from + k as f64 * step + editor_core::media::picture_slack(step);
+                let on = numbers[skipped + times.partition_point(|s| *s <= t) - 1];
+                let shown = light / (2.0 * 255.0 / 219.0);
+                assert!((shown - on as f64).abs() < 0.8, "{path:?} from {from}, every {step}: picture {k} is {shown:.1}, not {on}");
+            }
+        }
+    }
+    std::fs::remove_dir_all(&dir).unwrap();
+}

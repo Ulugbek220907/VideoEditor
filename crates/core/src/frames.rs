@@ -8,15 +8,18 @@
 //!   a background thread ([`ClipFrames::prefetch_upcoming`]);
 //! * a clip's old decoder is closed before a new one opens, as some phones
 //!   only allow a few at a time;
+//! * while playing, every decoder works on a thread of its own, a few
+//!   pictures ahead ([`ClipFrames::read_ahead`]);
 //! * while a decoder (re)opens, or after it failed, the last picture of the
 //!   same file stays up and opening is retried shortly after.
 
 use crate::compose::FrameProvider;
-use crate::media::{load_image, Frame, MediaBackend, VideoReader};
+use crate::media::{picture_slack, load_image, Frame, MediaBackend, VideoReader};
 use crate::model::{Clip, ClipKind, Project};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::mpsc::{channel, sync_channel, Receiver, Sender};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,79 @@ const PREFETCH_KEEP: Duration = Duration::from_secs(5);
 /// How many files' latest pictures are kept to cover decoder reopens.
 const RECENT: usize = 6;
 
+/// A reader that goes on on a thread of its own while its last picture is
+/// still being used, so that decoding and drawing take place at once.
+pub(crate) struct Ahead {
+    pictures: Option<Receiver<(u64, Frame)>>,
+    /// The first picture anyone still wants.
+    want: Arc<AtomicU64>,
+    next: u64,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Ahead {
+    /// Keeps up to `queue` + 1 pictures ready.
+    pub fn start(mut reader: Box<dyn VideoReader>, queue: usize) -> Option<Ahead> {
+        let (tx, rx) = sync_channel(queue);
+        let want = Arc::new(AtomicU64::new(0));
+        let wanted = want.clone();
+        let work = move || {
+            let mut at = 0;
+            loop {
+                let to = wanted.load(Relaxed);
+                if to > at {
+                    reader.skip((to - at) as usize);
+                    at = to;
+                }
+                // It ends with the video, or when nobody listens any more.
+                let Some(f) = reader.next_frame() else { break };
+                if tx.send((at, f)).is_err() {
+                    break;
+                }
+                at += 1;
+            }
+        };
+        let thread = std::thread::Builder::new().name("decode".into()).spawn(work).ok()?;
+        Some(Ahead { pictures: Some(rx), want, next: 0, thread: Some(thread) })
+    }
+}
+
+impl VideoReader for Ahead {
+    fn next_frame(&mut self) -> Option<Frame> {
+        self.want.store(self.next, Relaxed);
+        loop {
+            let (at, f) = self.pictures.as_ref()?.recv().ok()?;
+            if at >= self.next {
+                self.next = at + 1;
+                return Some(f);
+            }
+        }
+    }
+
+    fn skip(&mut self, n: usize) {
+        self.next += n as u64;
+        self.want.store(self.next, Relaxed);
+    }
+}
+
+impl Drop for Ahead {
+    /// The decoder is closed when this returns: phones have few of them.
+    fn drop(&mut self) {
+        self.pictures = None;
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// A decoded picture, and the source time it was asked for with (see
+/// [`picture_slack`]): the picture is the last one that had started by then.
+#[derive(Clone)]
+struct Shown {
+    picture: Arc<Frame>,
+    at: f64,
+}
+
 struct Entry {
     path: PathBuf,
     step: f64,
@@ -40,11 +116,13 @@ struct Entry {
     /// Index of the next frame the reader will return.
     next: i64,
     reader: Option<Box<dyn VideoReader>>,
-    last: Option<Arc<Frame>>,
+    last: Option<Shown>,
     /// Set after a failure: when to try opening the decoder again.
     retry: Option<Instant>,
     /// Failures in a row, for the retry back-off.
     failures: u32,
+    /// Whether the reader already works on a thread of its own.
+    ahead: bool,
 }
 
 impl Entry {
@@ -62,6 +140,18 @@ impl Entry {
             && k <= self.next + MAX_SKIP
             && self.retry.is_none_or(|at| now < at)
     }
+
+    /// The picture `f` as the one with the index `k`.
+    fn shown(&self, f: Frame, k: i64) -> Shown {
+        Shown { picture: Arc::new(f), at: self.base + k as f64 * self.step + picture_slack(self.step) }
+    }
+
+    fn run_ahead(&mut self, queue: usize) {
+        if !self.ahead {
+            self.ahead = true;
+            self.reader = self.reader.take().and_then(|r| Ahead::start(r, queue)).map(|a| Box::new(a) as Box<dyn VideoReader>);
+        }
+    }
 }
 
 enum Prefetched {
@@ -78,7 +168,7 @@ pub struct ClipFrames {
     images: HashMap<PathBuf, Option<Arc<Frame>>>,
     used: Vec<u64>,
     /// The newest picture of recently shown video files, newest first.
-    recent: Vec<(PathBuf, Arc<Frame>)>,
+    recent: Vec<(PathBuf, Shown)>,
     /// Decoders opened ahead of time, waiting for their clip to start.
     ready: HashMap<u64, (Instant, Entry)>,
     /// Clips (by id) and images (by path) being opened in the background.
@@ -88,6 +178,14 @@ pub struct ClipFrames {
     short_ends: HashMap<PathBuf, f64>,
     tx: Sender<Prefetched>,
     rx: Receiver<Prefetched>,
+    /// Lets decoders go on, by up to this many pictures and one more, while
+    /// the last ones are drawn. For playing and exporting; not for jumping
+    /// about, where the next picture is seldom the one that follows.
+    pub read_ahead: Option<usize>,
+    /// Takes longer for sharper pictures. For exporting.
+    pub fine: bool,
+    /// How long was waited for decoders since this was last taken.
+    pub waited: Duration,
     /// First decode error, if any (missing file, unsupported codec, ...).
     pub error: Option<String>,
 }
@@ -111,6 +209,9 @@ impl ClipFrames {
             short_ends: HashMap::new(),
             tx,
             rx,
+            read_ahead: None,
+            fine: false,
+            waited: Duration::ZERO,
             error: None,
         }
     }
@@ -155,7 +256,7 @@ impl ClipFrames {
             });
             return;
         }
-        let step = clip.speed / self.fps;
+        let step = clip.frame_step(self.fps);
         let now = Instant::now();
         let covered = self.readers.get(&clip.id).is_some_and(|e| e.serves(&clip.path, step, src_time, now))
             || self.ready.get(&clip.id).is_some_and(|(_, e)| e.serves(&clip.path, step, src_time, now));
@@ -163,20 +264,28 @@ impl ClipFrames {
             return;
         }
         let (backend, path, id) = (self.backend.clone(), clip.path.clone(), clip.id);
+        let (w, h) = decode_size(clip, w, h);
+        let read_ahead = self.read_ahead;
         std::thread::spawn(move || {
             let entry = backend.open_video(&path, src_time, step, w, h).ok().map(|mut reader| {
                 // Decoding the first picture is most of the wait.
-                let first = reader.next_frame().map(Arc::new);
-                Entry {
+                let first = reader.next_frame();
+                let mut entry = Entry {
                     next: first.is_some() as i64,
-                    last: first,
+                    last: None,
                     reader: Some(reader),
                     path,
                     step,
                     base: src_time,
                     retry: None,
                     failures: 0,
+                    ahead: false,
+                };
+                entry.last = first.map(|f| entry.shown(f, 0));
+                if let Some(queue) = read_ahead {
+                    entry.run_ahead(queue);
                 }
+                entry
             });
             let _ = tx.send(Prefetched::Video { id, entry });
         });
@@ -248,8 +357,9 @@ impl ClipFrames {
         // Close the old decoder first; keep its picture on screen meanwhile.
         let (last, failures) = self.readers.remove(&clip.id).map_or((None, 0), |e| (e.last, e.failures));
         let mut entry =
-            Entry { path: clip.path.clone(), step, base: src_time, next: 0, reader: None, last, retry: None, failures: 0 };
-        match self.backend.open_video(&clip.path, src_time, step, self.max_w, self.max_h) {
+            Entry { path: clip.path.clone(), step, base: src_time, next: 0, reader: None, last, retry: None, failures: 0, ahead: false };
+        let (w, h) = decode_size(clip, self.max_w, self.max_h);
+        match self.backend.open_video(&clip.path, src_time, step, w, h) {
             Ok(reader) => entry.reader = Some(reader),
             Err(e) => {
                 self.error.get_or_insert(e);
@@ -261,7 +371,7 @@ impl ClipFrames {
     }
 
     /// Remembers `frame` as the latest picture of `path`.
-    fn remember(&mut self, path: &Path, frame: &Arc<Frame>) {
+    fn remember(&mut self, path: &Path, frame: &Shown) {
         match self.recent.iter().position(|(p, _)| p == path) {
             Some(0) => self.recent[0].1 = frame.clone(),
             Some(i) => {
@@ -276,14 +386,42 @@ impl ClipFrames {
     }
 }
 
+/// How big a clip's pictures are to be so that the part its crop keeps still
+/// has about the output's detail.
+fn kept_size(clip: &Clip, w: u32, h: u32) -> (u32, u32) {
+    bigger((w, h), clip.crop.map_or(1.0, |c| 1.0 / c.tidy().w.max(c.tidy().h)).clamp(1.0, 3.0))
+}
+
+/// How big to decode them for that: holding them steady cuts off some more.
+fn decode_size(clip: &Clip, w: u32, h: u32) -> (u32, u32) {
+    bigger(kept_size(clip, w, h), clip.steady.as_ref().map_or(1.0, |s| s.zoom))
+}
+
+fn bigger((w, h): (u32, u32), k: f32) -> (u32, u32) {
+    ((w as f32 * k) as u32, (h as f32 * k) as u32)
+}
+
 impl FrameProvider for ClipFrames {
     fn frame(&mut self, clip: &Clip, src_time: f64) -> Option<Arc<Frame>> {
+        let began = Instant::now();
+        let frame = self.decoded(clip, src_time);
+        self.waited += began.elapsed();
+        let Shown { picture, at } = frame?;
+        Some(match &clip.steady {
+            Some(s) if clip.kind == ClipKind::Video => Arc::new(s.hold(&picture, at, kept_size(clip, self.max_w, self.max_h), self.fine)),
+            _ => picture,
+        })
+    }
+}
+
+impl ClipFrames {
+    fn decoded(&mut self, clip: &Clip, src_time: f64) -> Option<Shown> {
         self.collect();
         if clip.kind == ClipKind::Image {
-            return self.image(&clip.path);
+            return self.image(&clip.path).map(|picture| Shown { picture, at: 0.0 });
         }
         self.used.push(clip.id);
-        let step = clip.speed / self.fps;
+        let step = clip.frame_step(self.fps);
         let now = Instant::now();
         if !self.readers.get(&clip.id).is_some_and(|e| e.serves(&clip.path, step, src_time, now)) {
             let entry = match self.take_ready(clip, step, src_time, now) {
@@ -293,11 +431,21 @@ impl FrameProvider for ClipFrames {
             self.readers.insert(clip.id, entry);
         }
         let e = self.readers.get_mut(&clip.id)?;
+        if let Some(queue) = self.read_ahead {
+            e.run_ahead(queue);
+        }
         let k = e.index(src_time);
+        // Nothing sees the pictures in between.
+        if e.next < k {
+            if let Some(r) = e.reader.as_mut() {
+                r.skip((k - e.next) as usize);
+            }
+            e.next = k;
+        }
         while e.next <= k {
             match e.reader.as_mut().and_then(|r| r.next_frame()) {
                 Some(f) => {
-                    e.last = Some(Arc::new(f));
+                    e.last = Some(e.shown(f, e.next));
                     e.next += 1;
                 }
                 None => {
@@ -392,6 +540,45 @@ mod tests {
         let f = frames.frame(clip, src);
         frames.end_frame();
         f.map(|f| f.data[0])
+    }
+
+    /// Working ahead changes when pictures are decoded, never which are
+    /// shown: at every speed of drawing, over cuts, and when jumping.
+    #[test]
+    fn reading_ahead_shows_the_same() {
+        for (jump, queue) in [(1, 0), (1, 2), (2, 2), (5, 1), (40, 2)] {
+            let (_, mut plain, p) = setup();
+            let (_, mut ahead, _) = setup();
+            ahead.read_ahead = Some(queue);
+            let times = (0..600).step_by(jump).chain([40, 41, 42, 300, 10]).map(|k| k as f64 / 30.0);
+            for t in times {
+                assert_eq!(show(&mut plain, &p, t), show(&mut ahead, &p, t), "at {t}, {jump} pictures at a time");
+            }
+        }
+    }
+
+    /// Phones allow few decoders at a time: one that is let go is closed
+    /// before the next is opened, also when it works on its own thread.
+    #[test]
+    fn a_decoder_that_reads_ahead_is_closed_in_time() {
+        struct Counted(Arc<AtomicUsize>);
+        impl VideoReader for Counted {
+            fn next_frame(&mut self) -> Option<Frame> {
+                std::thread::sleep(Duration::from_millis(2));
+                Some(Frame::new(2, 2))
+            }
+        }
+        impl Drop for Counted {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        let open = Arc::new(AtomicUsize::new(0));
+        for _ in 0..5 {
+            assert_eq!(open.fetch_add(1, Ordering::SeqCst), 0, "another one is still open");
+            let mut a = Ahead::start(Box::new(Counted(open.clone())), 2).unwrap();
+            assert!(a.next_frame().is_some());
+        }
     }
 
     fn wait_for_prefetch(frames: &mut ClipFrames) {

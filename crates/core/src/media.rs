@@ -34,6 +34,15 @@ impl Frame {
 /// requested in [`MediaBackend::open_video`]; `None` at end of stream.
 pub trait VideoReader: Send {
     fn next_frame(&mut self) -> Option<Frame>;
+
+    /// Passes over the next `n` frames, as cheaply as the decoder can.
+    fn skip(&mut self, n: usize) {
+        for _ in 0..n {
+            if self.next_frame().is_none() {
+                break;
+            }
+        }
+    }
 }
 
 /// Sequential audio decoder producing interleaved stereo `f32` at
@@ -75,6 +84,13 @@ pub trait MediaBackend: Send + Sync {
     /// down (never up) to fit inside `max_w` x `max_h`, upright.
     fn open_video(&self, path: &Path, start: f64, step: f64, max_w: u32, max_h: u32) -> Result<Box<dyn VideoReader>>;
 
+    /// When the pictures that are seen from `from` to `to` start, in seconds
+    /// as for [`MediaBackend::open_video`] and in order. `None` where that
+    /// cannot be told.
+    fn picture_times(&self, _path: &Path, _from: f64, _to: f64) -> Option<Vec<f64>> {
+        None
+    }
+
     /// Opens the audio of a file for decoding, starting at `start` seconds.
     fn open_audio(&self, path: &Path, start: f64) -> Result<Box<dyn AudioReader>>;
 
@@ -93,7 +109,60 @@ pub trait MediaBackend: Send + Sync {
     fn thumbnail(&self, path: &Path, time: f64, max_w: u32, max_h: u32) -> Result<Frame> {
         self.open_video(path, time, 1.0, max_w, max_h)?
             .next_frame()
-            .ok_or_else(|| format!("{}: no picture", path.display()))
+            .ok_or_else(|| format!("{}: no picture", display_name(path)))
+    }
+}
+
+/// Times of pictures are rounded in files, so one that starts this little (in
+/// seconds) after the wanted time counts as shown already. Without it, a
+/// video at the project's own frame rate would now and then show a picture
+/// twice and leave out the next.
+pub fn picture_slack(step: f64) -> f64 {
+    (step.abs() * 0.25).min(0.004)
+}
+
+/// The pictures that are seen between two times, of those that start at
+/// `times` (in any order): the one that is on then, and all that follow.
+pub fn seen_between(mut times: Vec<f64>, from: f64, to: f64) -> Vec<f64> {
+    times.sort_by(f64::total_cmp);
+    let first = times.partition_point(|t| *t <= from).saturating_sub(1);
+    times.truncate(times.partition_point(|t| *t <= to));
+    times.split_off(first.min(times.len()))
+}
+
+/// Opens files that are not reached by a path of the file system, like what
+/// was picked on Android (`content://…`). `None`: an ordinary path.
+pub type FileSource = Box<dyn Fn(&Path) -> Option<std::io::Result<std::fs::File>> + Send + Sync>;
+
+/// Decodes a photo in a format this crate cannot read, like HEIC, upright
+/// and scaled down to fit the given size. Returns the photo's full size too.
+pub type ImageSource = Box<dyn Fn(&Path, u32, u32) -> Result<(Frame, (u32, u32))> + Send + Sync>;
+
+static FILES: std::sync::OnceLock<FileSource> = std::sync::OnceLock::new();
+static IMAGES: std::sync::OnceLock<ImageSource> = std::sync::OnceLock::new();
+
+/// Lets the platform open files its own way. Only the first call counts.
+pub fn set_file_source(source: FileSource) {
+    let _ = FILES.set(source);
+}
+
+/// Lets the platform decode more kinds of photos. Only the first call counts.
+pub fn set_image_source(source: ImageSource) {
+    let _ = IMAGES.set(source);
+}
+
+/// Opens a media file for reading.
+pub fn open_file(path: &Path) -> std::io::Result<std::fs::File> {
+    FILES.get().and_then(|source| source(path)).unwrap_or_else(|| std::fs::File::open(path))
+}
+
+/// The name people know a file by. Picked files carry it after a `#`:
+/// `content://media/picker/0/7#Holiday.mp4`.
+pub fn display_name(path: &Path) -> String {
+    let text = path.to_string_lossy();
+    match text.split_once('#') {
+        Some((uri, name)) if uri.starts_with("content:") => name.to_owned(),
+        _ => path.file_name().map_or_else(|| text.to_string(), |n| n.to_string_lossy().into_owned()),
     }
 }
 
@@ -111,7 +180,7 @@ fn exif_thumbnail(path: &Path, max: u32) -> Option<Frame> {
     use std::io::Read;
     // The EXIF block sits at the start of the file and is at most 64 KiB.
     let mut head = Vec::with_capacity(1 << 16);
-    std::fs::File::open(path).ok()?.take(1 << 17).read_to_end(&mut head).ok()?;
+    open_file(path).ok()?.take(1 << 17).read_to_end(&mut head).ok()?;
     let (jpeg, orientation) = find_exif_thumbnail(&head)?;
     let mut img = image::load_from_memory_with_format(jpeg, image::ImageFormat::Jpeg).ok()?;
     if img.width().max(img.height()) < max * 3 / 4 {
@@ -207,12 +276,12 @@ fn tiff_thumbnail(tiff: &[u8]) -> Option<(&[u8], image::metadata::Orientation)> 
 /// inside `max_w` x `max_h`.
 pub fn load_image(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Frame>> {
     use image::ImageDecoder;
-    let reader = image::ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut decoder = reader.into_decoder().map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut decoder = match image_decoder(path) {
+        Ok(d) => d,
+        Err(e) => return IMAGES.get().map_or(Err(e), |source| source(path, max_w, max_h).map(|(frame, _)| Arc::new(frame))),
+    };
     let orientation = decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms);
-    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut img = image::DynamicImage::from_decoder(decoder).map_err(|e| format!("{}: {e}", display_name(path)))?;
     img.apply_orientation(orientation);
     if img.width() > max_w || img.height() > max_h {
         img = img.resize(max_w, max_h, image::imageops::FilterType::Triangle);
@@ -221,14 +290,23 @@ pub fn load_image(path: &Path, max_w: u32, max_h: u32) -> Result<Arc<Frame>> {
     Ok(Arc::new(Frame { width: rgba.width(), height: rgba.height(), data: rgba.into_raw() }))
 }
 
+fn image_decoder(path: &Path) -> Result<impl image::ImageDecoder> {
+    let err = |e: String| format!("{}: {e}", display_name(path));
+    let file = open_file(path).map_err(|e| err(e.to_string()))?;
+    let reader = image::ImageReader::new(std::io::BufReader::new(file)).with_guessed_format().map_err(|e| err(e.to_string()))?;
+    reader.into_decoder().map_err(|e| err(e.to_string()))
+}
+
 /// Size of an image file without decoding it, with EXIF orientation applied.
 pub fn image_info(path: &Path) -> Result<MediaInfo> {
     use image::ImageDecoder;
-    let err = |e: image::ImageError| format!("{}: {e}", path.display());
-    let reader = image::ImageReader::open(path)
-        .and_then(|r| r.with_guessed_format())
-        .map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut decoder = reader.into_decoder().map_err(err)?;
+    let mut decoder = match image_decoder(path) {
+        Ok(d) => d,
+        Err(e) => {
+            let (_, (width, height)) = IMAGES.get().map_or(Err(e), |source| source(path, 16, 16))?;
+            return Ok(MediaInfo { duration: 0.0, width, height, has_video: true, has_audio: false });
+        }
+    };
     let (mut w, mut h) = decoder.dimensions();
     use image::metadata::Orientation::*;
     if matches!(decoder.orientation().unwrap_or(NoTransforms), Rotate90 | Rotate270 | Rotate90FlipH | Rotate270FlipH) {
@@ -237,9 +315,13 @@ pub fn image_info(path: &Path) -> Result<MediaInfo> {
     Ok(MediaInfo { duration: 0.0, width: w, height: h, has_video: true, has_audio: false })
 }
 
-const IMAGE_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
-const VIDEO_EXT: [&str; 7] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp"];
-const AUDIO_EXT: [&str; 7] = ["mp3", "m4a", "aac", "wav", "ogg", "flac", "opus"];
+/// Kinds of files the editor takes, by their endings.
+pub const IMAGE_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
+/// What Android decodes besides.
+const ANDROID_IMAGE_EXT: [&str; 5] = ["heic", "heif", "avif", "bmp", "dng"];
+/// GIFs are read by [`crate::animated`].
+pub const VIDEO_EXT: [&str; 14] = ["gif", "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "3g2", "ts", "mts", "m2ts", "mpg", "mpeg"];
+pub const AUDIO_EXT: [&str; 12] = ["mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "oga", "m4b", "mka", "amr", "aiff"];
 
 fn has_ext(path: &Path, list: &[&str]) -> bool {
     path.extension()
@@ -248,7 +330,7 @@ fn has_ext(path: &Path, list: &[&str]) -> bool {
 }
 
 pub fn is_image(path: &Path) -> bool {
-    has_ext(path, &IMAGE_EXT)
+    has_ext(path, &IMAGE_EXT) || cfg!(target_os = "android") && has_ext(path, &ANDROID_IMAGE_EXT)
 }
 pub fn is_video(path: &Path) -> bool {
     has_ext(path, &VIDEO_EXT)
@@ -260,12 +342,23 @@ pub fn is_audio(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
 
     fn jpeg(w: u32, h: u32, color: [u8; 3]) -> Vec<u8> {
         let img = image::RgbImage::from_pixel(w, h, image::Rgb(color));
         let mut out = Vec::new();
         image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 90).encode_image(&img).unwrap();
         out
+    }
+
+    #[test]
+    fn picked_files_have_names_and_kinds() {
+        let picked = Path::new("content://media/picker/0/com.android.providers.media.photopicker/media/1000#Our trip.MP4");
+        assert_eq!(display_name(picked), "Our trip.MP4");
+        assert!(is_video(picked) && !is_image(picked));
+        // Saved in a project as they are.
+        assert_eq!(picked.to_str().map(PathBuf::from).as_deref(), Some(picked));
+        assert_eq!(display_name(Path::new("/tmp/take #2.mp4")), "take #2.mp4");
     }
 
     /// A red photo whose EXIF block holds a blue thumbnail and says the

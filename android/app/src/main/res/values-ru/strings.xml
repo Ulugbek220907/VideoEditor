@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="done">Готово</string>
+    <string name="channel_working">Идущий экспорт</string>
+    <string name="channel_ready">Готовые экспорты</string>
+    <string name="note_working">Экспорт</string>
+    <string name="note_stopping">Останавливаем…</string>
+    <string name="note_cancel">Отмена</string>
+    <string name="note_open">Нажмите, чтобы открыть приложение</string>
+</resources>

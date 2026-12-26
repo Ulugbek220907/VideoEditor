@@ -12,11 +12,12 @@
 //! * The wheel scrolls through time (over the row names: through the rows);
 //!   Ctrl + wheel zooms around the pointer. Right click for more.
 
-use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection};
-use crate::timeline::{clip_peaks, file_name, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
-use crate::widgets::{self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
+use crate::lang::{t, tf};
+use crate::editor::{Editor, LibraryDrag, LibraryDrop, Selection, Sheet};
+use crate::timeline::{clip_peaks, nearest, pack, paint_clip, paint_junction, paint_selection, Action, Edge, Item, AUDIO_COLOR, EFFECT_COLOR, FILTER_COLOR, OVERLAY_COLOR, SNAP_COLOR, TEXT_COLOR};
+use crate::widgets::{Hint, self, fmt_time, Icon, ACCENT, DIM, PANEL, TEXT};
 use editor_core::TransitionKind;
-use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
+use egui::{pos2, vec2, Align2, Color32, CursorIcon, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 
 const HEADER_W: f32 = 118.0;
 const RULER_H: f32 = 26.0;
@@ -144,6 +145,8 @@ enum Hit {
     Header,
     /// The transition button on the cut before main track clip `n`.
     Junction(usize),
+    /// A keyframe of the selected item, at this time.
+    Key(f64),
     Edge(Item, Edge),
     Body(Item),
 }
@@ -347,6 +350,9 @@ impl Editor {
                 }
             }
         }
+        if let Some(t) = selected.and_then(|i| v.rect_of(i)).and_then(|r| self.key_at(pos, r, 7.0, |t| v.x(t))) {
+            return Hit::Key(t);
+        }
         // The playhead's line can be grabbed anywhere along it.
         if (v.x(self.time) - pos.x).abs() <= 4.0 {
             return Hit::Ruler;
@@ -415,6 +421,10 @@ impl Editor {
                 }
             }
         }
+        #[cfg(test)]
+        {
+            self.seen = v.items.iter().map(|(item, _, r)| (*item, *r)).collect();
+        }
         let hover = ui.input(|i| i.pointer.hover_pos()).filter(|p| rect.contains(*p));
         let dragging = !matches!(self.desk.drag, DeskDrag::None | DeskDrag::Press { .. });
 
@@ -423,7 +433,7 @@ impl Editor {
         if let Some(h) = hover {
             let zoom = ui.input(|i| i.zoom_delta());
             if zoom != 1.0 {
-                let ax = h.x.clamp(v.left, v.rows_rect.right());
+                let ax = crate::widgets::within(h.x, v.left, v.rows_rect.right());
                 let at = v.t(ax);
                 self.zoom = (self.zoom * zoom).clamp(MIN_ZOOM, MAX_ZOOM);
                 self.desk.view = at - ((ax - v.left) / self.zoom) as f64;
@@ -444,7 +454,7 @@ impl Editor {
 
         // --- the mouse ---
         let (pressed, down) = ui.input(|i| (i.pointer.primary_pressed(), i.pointer.primary_down()));
-        let pos = ui.input(|i| i.pointer.latest_pos()).unwrap_or(rect.center());
+        let pos = widgets::pointer(ui.ctx()).unwrap_or(rect.center());
         let mut action = None;
         if pressed && resp.is_pointer_button_down_on() {
             let origin = ui.input(|i| i.pointer.press_origin()).unwrap_or(pos);
@@ -464,6 +474,7 @@ impl Editor {
                     self.desk.drag = DeskDrag::Scrub;
                 }
                 Hit::Header => {}
+                Hit::Key(t) => self.go_to_key(t),
                 Hit::Junction(i) => {
                     if let Some(c) = self.project.clips.get(i) {
                         action = Some(Action::Transition(c.id));
@@ -486,6 +497,12 @@ impl Editor {
                     self.desk.drag = DeskDrag::Press { origin, item };
                 }
             }
+        }
+        // Two fingers move and size the view, not what the first one is on.
+        if let Some(two) = ui.input(|i| i.multi_touch()).filter(|_| !matches!(self.desk.drag, DeskDrag::Trim { .. })) {
+            self.desk.drag = DeskDrag::None;
+            self.desk.view -= (two.translation_delta.x / self.zoom) as f64;
+            self.desk.scroll -= two.translation_delta.y;
         }
         let mut target = None;
         match self.desk.drag {
@@ -524,11 +541,11 @@ impl Editor {
                     // The clip's left edge follows the pointer, leaving a gap
                     // before it that closes when the button is let go.
                     if let Some(c) = self.project.clip(id) {
-                        let (end, speed) = (c.end, c.speed);
+                        let (c, end) = (c.clone(), c.end);
                         let points = self.snap_points(&v.spans, item);
                         let edge_t = self.snapped(start0 + at - origin_t, &points);
-                        self.project.trim_clip(id, value0 + (edge_t - start0) * speed, end);
-                        let shift = (self.project.clip(id).map_or(value0, |c| c.start) - value0) / speed;
+                        self.project.trim_clip(id, c.pace().travel(value0, edge_t - start0), end);
+                        let shift = c.pace().lapse(value0, self.project.clip(id).map_or(value0, |c| c.start));
                         self.desk.drag = DeskDrag::Trim { item, edge, grab, origin_t, value0, start0, shift };
                     }
                 } else {
@@ -581,7 +598,7 @@ impl Editor {
             (DeskDrag::Move { .. }, _) => Some(CursorIcon::Grabbing),
             (DeskDrag::Trim { .. }, _) | (DeskDrag::None, Some(Hit::Edge(..))) => Some(CursorIcon::ResizeHorizontal),
             (DeskDrag::None, Some(Hit::Body(_))) => Some(CursorIcon::Grab),
-            (DeskDrag::None, Some(Hit::Junction(_))) => Some(CursorIcon::PointingHand),
+            (DeskDrag::None, Some(Hit::Junction(_) | Hit::Key(_))) => Some(CursorIcon::PointingHand),
             (DeskDrag::Scrub, _) | (DeskDrag::None, Some(Hit::Ruler)) if hover.is_some_and(|h| (v.x(self.time) - h.x).abs() <= 4.0) => Some(CursorIcon::ResizeColumn),
             _ => None,
         };
@@ -599,10 +616,10 @@ impl Editor {
 
         // Zoom to fit, in the corner above the row names.
         let corner = Rect::from_min_size(rect.min + vec2(8.0, 3.0), vec2(HEADER_W - 16.0, RULER_H - 6.0));
-        let fit = ui.interact(corner, ui.scope_id().with("fit-view"), Sense::click()).on_hover_text("Show the whole project");
+        let fit = ui.interact(corner, ui.scope_id().with("fit-view"), Sense::click()).hint("Show the whole project");
         let p = ui.painter();
         p.rect_filled(corner, 10, if fit.hovered() { widgets::RAISED } else { Color32::from_white_alpha(14) });
-        p.text(corner.center(), Align2::CENTER_CENTER, "Fit to view", FontId::proportional(11.5), if fit.hovered() { TEXT } else { DIM });
+        p.text(corner.center(), Align2::CENTER_CENTER, t("Fit to view"), FontId::proportional(11.5), if fit.hovered() { TEXT } else { DIM });
         if fit.clicked() {
             let extent = v.extent.max(duration).max(0.5);
             self.zoom = (width / extent as f32).clamp(MIN_ZOOM, MAX_ZOOM);
@@ -617,6 +634,7 @@ impl Editor {
         let t = v.t(pos.x).max(0.0);
         let file = match drag {
             LibraryDrag::File(path) => path,
+            LibraryDrag::Effect(_) => return LibraryDrop::FilterRow(t),
             LibraryDrag::Shape(_) | LibraryDrag::Text(_) => return LibraryDrop::Graphics(t),
             // A filter onto a clip colours that clip; anywhere else it gets a
             // place of its own on the timeline.
@@ -659,7 +677,7 @@ impl Editor {
                 if let Some(r) = r {
                     p.rect_filled(r, 6, FILTER_COLOR.gamma_multiply(0.25));
                     p.rect_stroke(r, 6, Stroke::new(2.5, FILTER_COLOR), StrokeKind::Inside);
-                    p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, "On this clip", FontId::proportional(12.0), Color32::BLACK);
+                    p.text(pos2(r.left() + 6.0, r.top() + 4.0), Align2::LEFT_TOP, t("On this clip"), FontId::proportional(12.0), Color32::BLACK);
                 }
                 return;
             }
@@ -675,10 +693,10 @@ impl Editor {
             LibraryDrop::Layer(None, _) => "On a new layer",
             LibraryDrop::Audio(_) => "As a sound",
             LibraryDrop::Graphics(_) => "Here",
-            LibraryDrop::FilterRow(_) => "A filter over everything under it",
+            LibraryDrop::FilterRow(_) => "Over everything under it",
             LibraryDrop::OnClip(_) => "",
         };
-        p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, label, FontId::proportional(12.0), ACCENT);
+        p.text(pos2(x + 6.0, v.rows_rect.top() + 4.0), Align2::LEFT_TOP, t(label), FontId::proportional(12.0), ACCENT);
     }
 
     /// Keeps the view inside the project (only from the left while
@@ -839,7 +857,7 @@ impl Editor {
     fn desk_menu(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let selected = self.selection != Selection::None;
-        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(text).shortcut_text(keys)).clicked();
+        let item = |ui: &mut Ui, enabled: bool, text: &str, keys: &str| ui.add_enabled(enabled, egui::Button::new(t(text)).shortcut_text(crate::lang::shortcut(keys))).clicked();
         if item(ui, true, "Split at playhead", "Ctrl+B") {
             self.split(&ctx);
             ui.close();
@@ -855,6 +873,10 @@ impl Editor {
         }
         if item(ui, self.has_clipboard(), "Paste at playhead", "Ctrl+V") {
             self.paste(&ctx);
+            ui.close();
+        }
+        if self.can_paste_look() && item(ui, true, "Paste look", "") {
+            self.sheet = Sheet::PasteLook;
             ui.close();
         }
         if item(ui, selected, "Duplicate", "Ctrl+D") {
@@ -916,13 +938,13 @@ impl Editor {
         let filter_head = first_visible(|r| matches!(r, Row::Filter(_)));
         let audio_head = first_visible(|r| matches!(r, Row::Audio(_)));
         for (row, r) in &v.rows {
-            let named = |head: Option<Row>, name: &str| if head == Some(*row) { name.to_owned() } else { String::new() };
+            let named = |head: Option<Row>, name: &str| if head == Some(*row) { t(name).to_owned() } else { String::new() };
             let (tint, name, icon) = match *row {
-                Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & shapes"), Some(Icon::Text)),
-                Row::Filter(_) => (FILTER_COLOR, named(filter_head, "Filters"), Some(Icon::Filter)),
+                Row::Text(_) => (TEXT_COLOR, named(text_head, "Text & more"), Some(Icon::Text)),
+                Row::Filter(_) => (EFFECT_COLOR, named(filter_head, "Effects"), Some(Icon::Effects)),
                 Row::NewLayer => (ACCENT, String::new(), None),
-                Row::Layer(l) => (OVERLAY_COLOR, format!("Layer {}", l + 1), Some(Icon::Layers)),
-                Row::Main => (Color32::WHITE, "Main track".to_owned(), Some(Icon::Film)),
+                Row::Layer(l) => (OVERLAY_COLOR, tf!("Layer {n}", n = l + 1), Some(Icon::Layers)),
+                Row::Main => (Color32::WHITE, t("Main track").to_owned(), Some(Icon::Film)),
                 Row::Audio(_) => (AUDIO_COLOR, named(audio_head, "Audio"), Some(Icon::Music)),
                 Row::NewSound => (AUDIO_COLOR, String::new(), None),
             };
@@ -934,7 +956,7 @@ impl Editor {
                     rows.rect_filled(band, 4, AUDIO_COLOR.gamma_multiply(if lit { 0.22 } else { 0.07 }));
                     rows.rect_stroke(band, 4, Stroke::new(1.0, AUDIO_COLOR.gamma_multiply(0.6)), StrokeKind::Inside);
                     let at = pos2(v.rows_rect.left() + 16.0, r.center().y);
-                    rows.text(at, Align2::LEFT_CENTER, "Drop here for a new sound row", FontId::proportional(12.0), AUDIO_COLOR);
+                    rows.text(at, Align2::LEFT_CENTER, t("Drop here for a new sound row"), FontId::proportional(12.0), AUDIO_COLOR);
                 }
                 continue;
             }
@@ -946,7 +968,7 @@ impl Editor {
                     rows.rect_filled(band, 4, ACCENT.gamma_multiply(if lit { 0.22 } else { 0.07 }));
                     rows.rect_stroke(band, 4, Stroke::new(1.0, ACCENT.gamma_multiply(0.6)), StrokeKind::Inside);
                     let at = pos2(v.rows_rect.left() + 16.0, r.center().y);
-                    rows.text(at, Align2::LEFT_CENTER, "Drop here for a new layer", FontId::proportional(12.0), ACCENT);
+                    rows.text(at, Align2::LEFT_CENTER, t("Drop here for a new layer"), FontId::proportional(12.0), ACCENT);
                 }
                 continue;
             }
@@ -994,7 +1016,11 @@ impl Editor {
                 p.multiply_opacity(0.35);
             }
             let peaks = clip_peaks(&mut self.waveforms, clip);
-            paint_clip(&p, ctx, &mut self.thumbs, clip, *r, v.rows_rect, zoom, peaks.as_deref());
+            let quiet = self.project.clips_muted.then(|| clip.silent());
+            paint_clip(&p, ctx, &mut self.thumbs, quiet.as_ref().unwrap_or(clip), *r, v.rows_rect, zoom, peaks.as_deref());
+            if selected != Some(*item) {
+                self.paint_keys(&p, *item, *r, false, |t| v.x(t));
+            }
             if clip.transition.kind != TransitionKind::None && span.overlap > 0.0 {
                 let band = Rect::from_min_max(r.left_top(), pos2(r.left() + span.overlap as f32 * zoom, r.bottom()));
                 p.rect_filled(band, 0, Color32::from_white_alpha(28));
@@ -1005,7 +1031,7 @@ impl Editor {
         }
         if self.project.clips.is_empty() {
             if let Some(main) = v.row_rect(Row::Main) {
-                rows.text(pos2(v.left + 8.0, main.center().y), Align2::LEFT_CENTER, "Add videos and photos with Media, or drop them on the window", FontId::proportional(13.0), DIM);
+                rows.text(pos2(v.left + 8.0, main.center().y), Align2::LEFT_CENTER, t("Add videos and photos with Media, or drop them on the window"), FontId::proportional(13.0), DIM);
             }
         }
 
@@ -1019,6 +1045,9 @@ impl Editor {
                 p.multiply_opacity(0.35);
             }
             self.desk_paint_item(&p, ctx, *item, *r, v.rows_rect, zoom);
+            if selected != Some(*item) {
+                self.paint_keys(&p, *item, *r, false, |t| v.x(t));
+            }
             if hovered == Some(*item) && selected != Some(*item) {
                 p.rect_stroke(*r, 6, Stroke::new(1.5, Color32::from_white_alpha(140)), StrokeKind::Inside);
             }
@@ -1035,11 +1064,20 @@ impl Editor {
         // The selection on top.
         if let Some(r) = selected.filter(|s| Some(*s) != moving).and_then(|s| v.rect_of(s)) {
             paint_selection(&rows, r, Color32::WHITE);
+            if let Some(item) = selected {
+                self.paint_keys(&rows, item, r, true, |t| v.x(t));
+            }
         }
 
         // Where a dragged item will land.
         if let Some((item, (at, start))) = target {
             self.desk_paint_target(&rows, ctx, v, item, at, start);
+        }
+
+        self.paint_pauses(&rows, v.rows_rect.y_range(), |t| v.x(t));
+        if let Some(from) = self.recording_from() {
+            let strip = Rect::from_min_max(pos2(v.x(from), v.rows_rect.top()), pos2(v.x(self.time), v.rows_rect.bottom()));
+            crate::editor::voice::paint_recording(&rows, strip);
         }
 
         // Snap guide, end of the project and the playhead.
@@ -1087,13 +1125,19 @@ impl Editor {
             }
             Item::Text(id) => {
                 let label = self.project.texts.iter().find(|t| t.id == id).map(|t| t.text.replace('\n', " ")).unwrap_or_default();
-                paint_box(p, r, bounds, TEXT_COLOR, Some(Icon::Text), &label);
+                if crate::editor::is_sticker(&label) {
+                    paint_box(p, r, bounds, TEXT_COLOR, None, "");
+                    let pic = Rect::from_min_size(r.min + vec2(5.0, 2.0), Vec2::splat(r.height() - 4.0));
+                    crate::editor::paint_sticker(&p.with_clip_rect(r.intersect(bounds)), &label, pic);
+                } else {
+                    paint_box(p, r, bounds, TEXT_COLOR, Some(Icon::Text), &label);
+                }
             }
             Item::Shape(id) => {
                 if let Some(s) = self.project.shape(id) {
                     let c = if s.filled { s.fill } else { s.stroke_color };
                     let color = Color32::from_rgb(c[0], c[1], c[2]);
-                    paint_box(p, r, bounds, TEXT_COLOR, None, &format!("      {}", s.kind.label()));
+                    paint_box(p, r, bounds, TEXT_COLOR, None, &format!("      {}", t(s.kind.label())));
                     let x = (r.left() + 4.0).max(bounds.left() + 4.0).min((r.right() - 30.0).max(r.left() + 4.0));
                     let pic = Rect::from_min_size(pos2(x, r.top() + 3.0), vec2(r.height() - 6.0, r.height() - 6.0));
                     crate::editor::paint_shape_icon(&p.with_clip_rect(r.intersect(bounds)), pic, s.kind, color);
@@ -1101,19 +1145,21 @@ impl Editor {
             }
             Item::Filter(id) => {
                 if let Some(f) = self.project.filter_item(id) {
-                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", f.filter.label(), f.strength * 100.0) } else { f.filter.label().to_owned() };
-                    paint_box(p, r, bounds, FILTER_COLOR, Some(Icon::Filter), &label);
+                    let label = if f.strength < 0.995 { format!("{} · {:.0}%", t(f.label()), f.strength * 100.0) } else { t(f.label()).to_owned() };
+                    let (color, icon) = if f.effect.is_some() { (EFFECT_COLOR, Icon::Effects) } else { (FILTER_COLOR, Icon::Filter) };
+                    paint_box(p, r, bounds, color, Some(icon), &label);
                 }
             }
             Item::Audio(id) => {
                 if let Some(a) = self.project.audio.iter().find(|a| a.id == id) {
-                    let label = file_name(&a.path);
-                    let (path, from, to, sound, volume) = (a.path.clone(), a.src_in, a.src_out, a.sound.clone(), a.volume);
+                    let label = crate::timeline::sound_name(&a.path);
                     paint_box(p, r, bounds, AUDIO_COLOR, None, "");
-                    if let Some(peaks) = self.waveforms.get(&path) {
+                    if let Some(peaks) = self.waveforms.get(&a.path) {
                         let wave = p.with_clip_rect(r.shrink(2.0).intersect(bounds));
-                        crate::waveform::paint(&wave, r.shrink2(vec2(1.0, 4.0)), bounds, &peaks, from, to, Color32::from_white_alpha(90), &|t| volume * sound.gain_at(t));
+                        let source = |x: f32| a.source_time(a.start + (x / zoom) as f64);
+                        crate::waveform::paint_along(&wave, r.shrink2(vec2(1.0, 4.0)), bounds, &peaks, &source, Color32::from_white_alpha(90), &|t| a.volume * a.sound.gain_at(t));
                     }
+                    crate::editor::paint_beats(&p.with_clip_rect(r.intersect(bounds)), a, r, |t| r.left() + (t - a.start) as f32 * zoom);
                     paint_box_label(p, r, bounds, Some(Icon::Music), &label);
                 }
             }
@@ -1137,7 +1183,7 @@ impl Editor {
                 let x = v.x(if slot < n { v.spans[slot].start } else { v.spans.last().map_or(0.0, |s| s.end) });
                 p.rect_filled(Rect::from_center_size(pos2(x, main.center().y), vec2(4.0, main.height() + 6.0)), 2, ACCENT);
                 let w = (length as f32 * v.zoom).clamp(40.0, 180.0);
-                let pointer = ctx.input(|i| i.pointer.latest_pos()).unwrap_or(main.center());
+                let pointer = widgets::pointer(ctx).unwrap_or(main.center());
                 let r = Rect::from_center_size(pos2(pointer.x, main.center().y), vec2(w, main.height() - 10.0));
                 p.rect_filled(r.translate(vec2(0.0, 4.0)).expand(2.0), 8, Color32::from_black_alpha(120));
                 self.desk_paint_item(p, ctx, item, r, v.rows_rect, v.zoom);
@@ -1157,14 +1203,14 @@ impl Editor {
             let except = if let Item::Overlay(id) = item { Some(id) } else { None };
             if !self.project.layer_free(l, start, start + length, except) {
                 p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.top() - 3.0), pos2(v.rows_rect.right(), r.top() - 1.0)), 1, ACCENT);
-                p.text(pos2(ghost.left(), r.top() - 4.0), Align2::LEFT_BOTTOM, "New layer above", FontId::proportional(11.0), ACCENT);
+                p.text(pos2(ghost.left(), r.top() - 4.0), Align2::LEFT_BOTTOM, t("New layer above"), FontId::proportional(11.0), ACCENT);
             }
         }
         // No room on that sound row: it goes on a new row just below it.
         if let (DropAt::Sound(l), Item::Audio(id)) = (at, item) {
             if !self.project.audio_lane_free(l, start, start + length, Some(id)) {
                 p.rect_filled(Rect::from_min_max(pos2(v.rows_rect.left(), r.bottom() + 1.0), pos2(v.rows_rect.right(), r.bottom() + 3.0)), 1, AUDIO_COLOR);
-                p.text(pos2(ghost.left(), r.bottom() + 4.0), Align2::LEFT_TOP, "New row below", FontId::proportional(11.0), AUDIO_COLOR);
+                p.text(pos2(ghost.left(), r.bottom() + 4.0), Align2::LEFT_TOP, t("New row below"), FontId::proportional(11.0), AUDIO_COLOR);
             }
         }
         p.rect_filled(ghost.translate(vec2(0.0, 3.0)).expand(2.0), 8, Color32::from_black_alpha(110));
