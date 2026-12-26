@@ -40,6 +40,7 @@ pub mod motion;
 pub mod pace;
 pub mod pauses;
 pub mod person;
+pub mod readings;
 pub mod reverse;
 pub mod sdf;
 mod shape;

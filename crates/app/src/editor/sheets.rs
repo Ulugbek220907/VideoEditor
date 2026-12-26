@@ -49,6 +49,8 @@ pub(crate) enum Sheet {
     Pauses,
     /// Going along with something in the video.
     Follow,
+    /// A text read aloud.
+    Read,
     Language,
     Crop,
     Stickers,
@@ -99,6 +101,7 @@ impl Sheet {
             Sheet::Stickers => "Stickers",
             Sheet::Pauses => "Cut out pauses",
             Sheet::Follow => "Follow",
+            Sheet::Read => "Read aloud",
             Sheet::Record => "Voice-over",
         }
     }
@@ -457,6 +460,7 @@ impl Editor {
             (Sheet::Language, _) => self.language_ui(ui),
             (Sheet::Record, _) => self.voice_ui(ui),
             (Sheet::Pauses, selection) => self.pauses_ui(ui, selection),
+            (Sheet::Read, Selection::Text(_)) => self.read_ui(ui),
             (Sheet::Follow, Selection::Clip(_) | Selection::Overlay(_) | Selection::Text(_) | Selection::Shape(_)) => self.follow_ui(ui),
             (Sheet::AddShape, _) => {
                 if wide {

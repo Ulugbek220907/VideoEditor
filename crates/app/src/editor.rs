@@ -28,6 +28,7 @@ mod menu;
 mod pauses_ui;
 mod people_ui;
 mod phone;
+mod read_ui;
 mod preview;
 mod sheets;
 mod sounds_ui;
@@ -58,6 +59,7 @@ use crate::timeline::{Action, TimelineState, Track};
 use crate::tracks::DeskState;
 use crate::waveform::Waveforms;
 use crate::widgets::{Hint, self, chip, fmt_time, icon_button, primary_button, Icon, ACCENT, BG, DIM, PANEL, TEXT};
+pub(crate) use read_ui::is_reading;
 use preview::{Placement, PreviewAsk, PreviewDrag};
 use crate::Shared;
 use editor_core::media::{is_audio, is_image, is_video};
@@ -240,6 +242,7 @@ pub struct Editor {
     pauses: pauses_ui::Pauses,
     mixes: blend_ui::Mixes,
     follow: follow_ui::Follow,
+    reading: read_ui::ReadPage,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -348,6 +351,7 @@ impl Editor {
             pauses: Default::default(),
             mixes: Default::default(),
             follow: Default::default(),
+            reading: Default::default(),
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,

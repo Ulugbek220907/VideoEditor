@@ -106,11 +106,14 @@ pub struct Prefs {
     /// The media library on the left of the desktop layout.
     pub show_library: bool,
     pub captions: CaptionPrefs,
+    /// The voice that reads texts aloud, and how fast.
+    pub voice: Option<String>,
+    pub reading_speed: f32,
 }
 
 impl Default for Prefs {
     fn default() -> Self {
-        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true, captions: CaptionPrefs::default() }
+        Prefs { language: None, snap: true, save_to: SaveTo::CameraRoll, tip_shown: false, export: ExportPrefs::default(), hear_recording: false, show_library: true, captions: CaptionPrefs::default(), voice: None, reading_speed: 1.0 }
     }
 }
 

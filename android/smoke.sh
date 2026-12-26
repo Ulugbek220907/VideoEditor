@@ -376,6 +376,21 @@ alive "turning back"
 shot 20-upright
 [ "$(held)" = upright ] || fail "the phone stays sideways after the full screen"
 
+echo "--- reading the text aloud"
+tap 120 -129 2
+tap 190 -32 6
+voices=$(in_log "voices: ")
+echo "$voices"
+shot 21-voices
+if [[ "$voices" == *": 0" ]]; then
+  echo "This system has no voices"
+else
+  tap 300 -62 4
+  [ -n "$(in_log "read aloud: 1")" ] || fail "the text is not read aloud"
+fi
+alive "reading aloud"
+shot 22-read
+
 if [ "$sdk" -ge 33 ]; then
   echo "--- another language, chosen in the system's settings"
   adb shell cmd locale set-app-locales "$id" --user current --locales ru
@@ -383,7 +398,7 @@ if [ "$sdk" -ge 33 ]; then
   tap 206 300 3
   [ -n "$(in_log "language: ru")" ] || fail "the app does not speak the chosen language"
   alive "changing the language"
-  shot 21-russian
+  shot 23-russian
   adb shell cmd locale set-app-locales "$id" --user current --locales ""
 fi
 

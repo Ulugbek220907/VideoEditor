@@ -86,8 +86,10 @@ impl eframe::App for EditorApp {
         // The whole of the last frame, without waiting for the screen.
         let last = frame.info().cpu_usage.unwrap_or(0.0);
         #[cfg(target_os = "android")]
-        if self.languages != platform::languages() {
-            self.languages = platform::languages();
+        let languages = platform::languages();
+        #[cfg(target_os = "android")]
+        if self.languages != languages {
+            self.languages = languages;
             let chosen = prefs::Prefs::load(&self.shared.dirs.data.join("prefs.json")).language;
             lang::choose(chosen.as_deref(), self.languages.iter().cloned());
         }

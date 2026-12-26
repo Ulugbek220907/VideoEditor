@@ -907,6 +907,8 @@ pub enum Icon {
     Layers,
     Opacity,
     Cutout,
+    /// Something is said.
+    Read,
     /// A box around something, and the way it goes.
     Follow,
     /// Two pictures in one.
@@ -1296,6 +1298,16 @@ impl Icon {
             Icon::Beats => {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
+                }
+            }
+            Icon::Read => {
+                // A speech bubble with the sound of a voice in it.
+                let r = Rect::from_min_max(v(-9.0, -8.0), v(9.0, 5.0));
+                p.rect_stroke(r, 3.5 * k, s, egui::StrokeKind::Middle);
+                line((-4.0, 5.0), (-4.0, 9.0));
+                line((-4.0, 9.0), (0.5, 5.0));
+                for (x, h) in [(-4.5, 1.2), (-1.5, 3.2), (1.5, 2.0), (4.5, 3.2)] {
+                    line((x, -1.5 - h), (x, -1.5 + h));
                 }
             }
             Icon::Follow => {

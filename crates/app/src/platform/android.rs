@@ -76,9 +76,10 @@ pub fn init_android(app: &AndroidApp) {
     editor_core::media::set_image_source(Box::new(decode_photo));
 }
 
-/// The language this phone, or this app in its settings, is set to.
+/// The languages this phone, or this app in its settings, is set to, the
+/// first choice first.
 pub fn languages() -> Vec<String> {
-    APP.get().and_then(|app| app.config().language()).into_iter().collect()
+    ask_text("languages").unwrap_or_default().split(',').filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
 /// Tells the system's side of the app which language was chosen, for its
@@ -91,6 +92,33 @@ pub fn tell_language(code: &str) {
     });
     if let Err(e) = result {
         log::warn!("speak: {e}");
+    }
+}
+
+/// The phone's own voices. This waits until its reader is ready.
+pub fn voices() -> Vec<super::Voice> {
+    super::voices_in(&ask_text("voices").unwrap_or_default())
+}
+
+/// Reads `text` aloud into the file `to`, `rate` times as fast as usual.
+/// This waits until it is done.
+pub fn read_aloud(text: &str, voice: &super::Voice, rate: f32, to: &Path) -> Result<(), String> {
+    let done = with_env(|env, activity| {
+        let (text, voice, to) = (env.new_string(text)?, env.new_string(&voice.id)?, env.new_string(to.to_string_lossy())?);
+        let arguments = [JValue::Object(&text), JValue::Object(&voice), JValue::Float(rate), JValue::Object(&to)];
+        Ok(java!(env, env.call_method(activity, "readAloud", "(Ljava/lang/String;Ljava/lang/String;FLjava/lang/String;)Z", &arguments)).z()?)
+    })?;
+    if done { Ok(()) } else { Err("the voice gave no answer".into()) }
+}
+
+/// Opens the system's settings for its voices.
+pub fn more_voices() {
+    let result = with_env(|env, activity| {
+        java!(env, env.call_method(activity, "moreVoices", "()V", &[]));
+        Ok(())
+    });
+    if let Err(e) = result {
+        log::warn!("moreVoices: {e}");
     }
 }
 

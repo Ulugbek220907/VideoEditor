@@ -1281,7 +1281,12 @@ pub(crate) fn sound_name(path: &std::path::Path) -> String {
 }
 
 pub(crate) fn file_name(path: &std::path::Path) -> String {
-    editor_core::media::display_name(path)
+    let name = editor_core::media::display_name(path);
+    // Texts read aloud have a number after what they say.
+    match name.rsplit_once(" (") {
+        Some((said, end)) if crate::editor::is_reading(end) => said.to_owned(),
+        _ => name,
+    }
 }
 
 /// A main track clip: a strip of pictures from along the clip, its length,

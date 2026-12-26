@@ -346,6 +346,28 @@ public final class MainActivity extends NativeActivity {
         }
     }
 
+    /** The languages chosen for this app or, without that, for the phone,
+     * the first choice first, with commas between them. The library's own
+     * copy of the settings misses it when the app's language changes. */
+    public String languages() {
+        return getResources().getConfiguration().getLocales().toLanguageTags();
+    }
+
+    /** The phone's voices, as Voices.list() tells them. Waits. */
+    public String voices() throws InterruptedException {
+        return Voices.list(this);
+    }
+
+    /** Reads a text aloud into a sound file. Waits until it is done. */
+    public boolean readAloud(String text, String voice, float rate, String file) throws InterruptedException {
+        return Voices.read(this, text, voice, rate, file);
+    }
+
+    /** The system's settings for its voices. */
+    public void moreVoices() {
+        startActivity(new Intent("com.android.settings.TTS_SETTINGS"));
+    }
+
     /** The language chosen in the app, which may be another than the phone's. */
     public void speak(String language) {
         Words.language = language;

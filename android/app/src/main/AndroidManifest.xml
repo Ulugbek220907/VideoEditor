@@ -27,6 +27,13 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!-- Reading texts aloud: finding the phone's voices. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+    </queries>
+
     <!-- Back stays a key press: the library decides what it closes. -->
     <application
         android:allowBackup="true"

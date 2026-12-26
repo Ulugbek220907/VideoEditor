@@ -171,6 +171,55 @@ pub fn with_speech_model<T>(work: impl FnOnce(&[u8]) -> T) -> Result<T, String> 
     Ok(work(include_bytes!("../../speech/model/whisper-base.bin")))
 }
 
+/// A voice of the device, which reads texts aloud.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Voice {
+    pub id: String,
+    /// The language's tag, like "en-US".
+    pub tag: String,
+    /// The language's name.
+    pub language: String,
+    /// The voice's own name, if it has one people can read.
+    pub name: String,
+}
+
+/// Voices from lines of their name, language tag and language name, with
+/// tabs between them.
+#[allow(dead_code)]
+pub(crate) fn voices_in(lines: &str) -> Vec<Voice> {
+    let mut list: Vec<Voice> = lines
+        .lines()
+        .filter_map(|l| {
+            let mut parts = l.trim_end().split('\t');
+            let (id, tag, language) = (parts.next()?, parts.next()?, parts.next()?);
+            // "English (United States)"
+            let language = language.split(" (").next().unwrap_or(language);
+            let name = id.strip_prefix("Microsoft ").map(|n| n.split(" - ").next().unwrap_or(n).replace(" Desktop", ""));
+            Some(Voice { id: id.to_owned(), tag: tag.to_owned(), language: language.to_owned(), name: name.unwrap_or_default() })
+        })
+        .filter(|v| !v.id.is_empty() && !v.tag.is_empty())
+        .collect();
+    // Android's reader also has a name for "any voice of this language".
+    let alone = |v: &Voice, all: &[Voice]| !all.iter().any(|o| o.tag == v.tag && o.id != v.id);
+    let all = list.clone();
+    list.retain(|v| !v.id.ends_with("-language") || alone(v, &all));
+    list.sort_by(|a, b| (&a.tag, &a.id).cmp(&(&b.tag, &b.id)));
+    list
+}
+
+#[cfg(not(target_os = "android"))]
+mod voices;
+#[cfg(not(target_os = "android"))]
+pub use voices::{read_aloud, voices};
+
+/// Opens the system's settings for its voices.
+#[cfg(windows)]
+pub fn more_voices() {
+    let _ = open("ms-settings:speech");
+}
+#[cfg(not(any(windows, target_os = "android")))]
+pub fn more_voices() {}
+
 /// Asks where a file should go and puts a copy there. How that went comes
 /// from [`saved`].
 #[cfg(not(target_os = "android"))]

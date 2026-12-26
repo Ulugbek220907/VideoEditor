@@ -171,6 +171,7 @@ impl Editor {
                         t.push(sheet(Icon::Captions, "All lines", Sheet::Captions, true));
                     }
                     t.push(sheet(Icon::Animate, "Animate", Sheet::Animate, true));
+                    t.push(sheet(Icon::Read, "Read aloud", Sheet::Read, true));
                     t.push(sheet(Icon::Key, "Keyframes", Sheet::Keys, true));
                 }
                 t.push(sheet(Icon::Follow, "Follow", Sheet::Follow, !p.clips.is_empty()));
@@ -416,8 +417,6 @@ impl Editor {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.to_all_button(ui));
                 });
             }
-            ui.add_space(2.0);
-            ui.separator();
             if self.sheet != Sheet::None {
                 self.sheet_ui(ui);
             }

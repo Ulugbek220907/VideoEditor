@@ -10,6 +10,10 @@ final class Words {
 
     private Words() {}
 
+    static Locale locale() {
+        return language.isEmpty() ? Locale.getDefault() : Locale.forLanguageTag(language);
+    }
+
     static String of(Context context, int id) {
         if (language.isEmpty()) {
             return context.getString(id);

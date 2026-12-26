@@ -92,6 +92,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 > • Your own music and sounds, on as many tracks as you need
 > • Record your voice while the video plays
 > • Built-in sound effects
+> • Texts and captions read aloud by your phone's own voices
 > • Remove noise, and turn music down while somebody speaks
 > • Find the beat and cut to it
 > • Volume curves, fades, equaliser, echo and voice effects

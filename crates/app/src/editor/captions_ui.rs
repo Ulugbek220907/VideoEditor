@@ -140,6 +140,10 @@ impl Editor {
                 self.selection = Selection::Text(at.0);
                 (self.sheet, self.text_tab) = (Sheet::Text, 0);
             }
+            if !wide && chip(ui, false, "Read aloud").clicked() {
+                self.reading.one = false;
+                self.sheet = Sheet::Read;
+            }
             if chip(ui, false, "From speech").hint("Write down what is said in the video").clicked() {
                 self.open_captions(Sheet::Listen);
             }
