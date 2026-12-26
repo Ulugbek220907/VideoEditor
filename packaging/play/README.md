@@ -102,7 +102,7 @@ the home screen, pull down the notifications, wait for "Your video is ready".
 >
 > TEXT, STICKERS AND LAYERS
 > • Styles, your own fonts, outlines, glow and animations
-> • Stickers, emoji and shapes
+> • Stickers, emoji, shapes and animated GIFs
 > • Pictures and videos on top of each other, with masks and green screen
 > • Text and stickers behind the people in the video
 >

@@ -23,6 +23,8 @@ inspector for wide ones).
   bottom where it can be removed again; "Add (n)" adds them all.
 - **Clips**: add videos and photos, trim (drag the clip edges), split at the
   playhead, copy and paste, duplicate, delete, change speed (0.1x to 10x)
+- **Animated GIFs** play, start again for as long as you like, and stay
+  see-through where they are
 - **Layers**: any clip can sit in the main track or on a layer above it, and
   there can be any number of layers (picture in picture, logos, stickers,
   split screens). Each layer covers the ones below it; a clip dropped where

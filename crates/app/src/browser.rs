@@ -10,6 +10,7 @@ use crate::lang::{t, tf};
 use crate::thumbs::{self, Thumbs};
 use crate::widgets::{Hint, self, chip, icon_button, primary_button, rounded_image, strong, Icon, ACCENT, DIM, ON_ACCENT, PANEL, RAISED, TEXT};
 use crate::Shared;
+use editor_core::animated::is_gif;
 use editor_core::media::{is_audio, is_image, is_video};
 use egui::{pos2, vec2, Align2, Color32, FontId, Rect, Sense, Stroke, StrokeKind, Ui, Vec2};
 use std::collections::HashSet;
@@ -102,7 +103,7 @@ fn kind_of(path: &Path, pick: Pick) -> Option<Kind> {
         Pick::Media | Pick::Overlay if is_video(path) => Some(Kind::Video),
         Pick::Media | Pick::Overlay if is_image(path) => Some(Kind::Photo),
         Pick::Audio if is_audio(path) => Some(Kind::Audio),
-        Pick::Audio if is_video(path) => Some(Kind::Video),
+        Pick::Audio if is_video(path) && !is_gif(path) => Some(Kind::Video),
         _ => None,
     }
 }

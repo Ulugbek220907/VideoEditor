@@ -1552,9 +1552,9 @@ impl Project {
     /// Appends a clip (or inserts it at `index`) and returns its id.
     pub fn add_clip(&mut self, path: PathBuf, kind: ClipKind, info: &MediaInfo, index: Option<usize>) -> u64 {
         let id = self.new_id();
-        let end = match kind {
-            ClipKind::Video => info.duration,
-            ClipKind::Image => IMAGE_DURATION,
+        let (end, src_duration) = match kind {
+            ClipKind::Video => crate::animated::lengths(&path, info.duration),
+            ClipKind::Image => (IMAGE_DURATION, info.duration),
         };
         let clip = Clip {
             id,
@@ -1562,7 +1562,7 @@ impl Project {
             kind,
             src_width: info.width,
             src_height: info.height,
-            src_duration: info.duration,
+            src_duration,
             has_audio: info.has_audio && kind == ClipKind::Video,
             start: 0.0,
             end,
@@ -1715,8 +1715,8 @@ impl Project {
         if kind == ClipKind::Image {
             c.speed = 1.0;
         }
+        (c.src_width, c.src_height, c.src_duration) = (info.width, info.height, crate::animated::lengths(&path, info.duration).1);
         (c.path, c.kind) = (path.clone(), kind);
-        (c.src_width, c.src_height, c.src_duration) = (info.width, info.height, info.duration);
         c.has_audio = info.has_audio && kind == ClipKind::Video;
         c.detached = false;
         c.crop = None;

@@ -17,6 +17,7 @@
 //! * [`subtitles`] - subtitle files and captions
 //! * [`media`] - the decoder / encoder interface a platform implements
 
+pub mod animated;
 pub mod alike;
 pub mod audio;
 pub mod beats;

@@ -302,8 +302,9 @@ pub fn image_info(path: &Path) -> Result<MediaInfo> {
 /// Kinds of files the editor takes, by their endings.
 pub const IMAGE_EXT: [&str; 4] = ["jpg", "jpeg", "png", "webp"];
 /// What Android decodes besides.
-const ANDROID_IMAGE_EXT: [&str; 6] = ["heic", "heif", "avif", "gif", "bmp", "dng"];
-pub const VIDEO_EXT: [&str; 13] = ["mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "3g2", "ts", "mts", "m2ts", "mpg", "mpeg"];
+const ANDROID_IMAGE_EXT: [&str; 5] = ["heic", "heif", "avif", "bmp", "dng"];
+/// GIFs are read by [`crate::animated`].
+pub const VIDEO_EXT: [&str; 14] = ["gif", "mp4", "mov", "m4v", "mkv", "webm", "avi", "3gp", "3g2", "ts", "mts", "m2ts", "mpg", "mpeg"];
 pub const AUDIO_EXT: [&str; 12] = ["mp3", "m4a", "aac", "wav", "ogg", "flac", "opus", "oga", "m4b", "mka", "amr", "aiff"];
 
 fn has_ext(path: &Path, list: &[&str]) -> bool {

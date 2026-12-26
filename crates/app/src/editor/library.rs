@@ -233,7 +233,7 @@ impl Editor {
                         action = Some((path.clone(), Pick::Overlay));
                         ui.close();
                     }
-                    if is_video(path) && ui.button(t("Add its sound only")).clicked() {
+                    if is_video(path) && !editor_core::animated::is_gif(path) && ui.button(t("Add its sound only")).clicked() {
                         action = Some((path.clone(), Pick::Audio));
                         ui.close();
                     }
