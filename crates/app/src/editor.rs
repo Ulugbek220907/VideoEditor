@@ -568,6 +568,17 @@ impl Editor {
             self.save();
         }
 
+        // Pictures are asked for a little before their time. Where playback
+        // is stopped, the last one stays: going back to the one before would
+        // be seen, and the decoder would have to start again for it.
+        if !self.playing && self.time < duration - 0.05 {
+            if let Some((_, t, true)) = self.requested {
+                if (t - self.time).abs() < 0.2 {
+                    self.time = t;
+                }
+            }
+        }
+
         // While a clip is being cropped its whole picture shows.
         let crop = self.crop_view();
         self.playing &= crop.is_none();
@@ -580,7 +591,7 @@ impl Editor {
             self.snapshot = Arc::new(shown.clone());
         }
         // Playing, one picture for each the video has; when it stops, the
-        // very one it stopped at, as fine as it gets.
+        // very one that is seen, as fine as it gets.
         let playing = self.playing;
         let time = if playing { self.player.moment(time, self.snapshot.settings.fps).min(duration) } else { time };
         let stale = self.requested.as_ref().is_none_or(|(p, t, was)| !Arc::ptr_eq(p, &self.snapshot) || (*t - time).abs() > 1e-4 || *was != playing);

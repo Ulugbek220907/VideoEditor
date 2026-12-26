@@ -547,6 +547,45 @@ fn every_word_can_be_translated() {
     assert!(missing.is_empty(), "{} texts have no translations:\n{missing:#?}", missing.len());
 }
 
+/// Where playback is stopped, the picture that is seen stays: neither it nor
+/// the playhead goes back, and the decoder need not start again.
+#[test]
+fn stopping_keeps_the_picture() {
+    let (shared, backend, tmp) = shared("stopping");
+    let path = shared.dirs.projects.join("stopping.json");
+    std::fs::write(&path, project(Orientation::Portrait).to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    let mut editor = Editor::open(&path, backend.clone(), &ctx, &shared.dirs).unwrap();
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size: (412.0, 915.0), now: 1.0 };
+    finger.step(&mut editor, 0.02, Vec::new());
+    editor.time = 0.4321;
+    editor.playing = true;
+    let mut asked = Vec::new();
+    // The sound device, if there is one, takes a moment.
+    for _ in 0..400 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        finger.step(&mut editor, 1.0 / 120.0, Vec::new());
+        let t = editor.requested.as_ref().unwrap().1;
+        if asked.last() != Some(&t) {
+            asked.push(t);
+        }
+        if editor.time > 1.0 {
+            break;
+        }
+    }
+    assert!(editor.time > 1.0 && asked.len() > 10, "{} {}", editor.time, asked.len());
+    // One for each picture of the video, whatever the screen does.
+    assert!(asked.windows(2).all(|t| t[1] - t[0] > 0.03), "{asked:?}");
+    assert!(asked.iter().all(|t| (t * 30.0 - (t * 30.0).round()).abs() < 1e-6), "{asked:?}");
+    editor.playing = false;
+    for _ in 0..3 {
+        finger.step(&mut editor, 0.02, Vec::new());
+        assert_eq!((editor.time, editor.requested.as_ref().unwrap().1), (asked[asked.len() - 1], asked[asked.len() - 1]));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A finger on the screen, as phones report it.
 struct Finger<'a> {
     ctx: &'a egui::Context,

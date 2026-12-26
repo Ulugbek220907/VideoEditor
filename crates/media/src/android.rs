@@ -804,20 +804,19 @@ impl AndroidBackend {
             return Err(format!("{} has no video", editor_core::media::display_name(path)));
         }
         // Ask for a standard YUV layout rather than a vendor specific one.
-        // And for a decoder that runs faster than the video: there may be
-        // several, and playback should not wait for them. One that will not
-        // is taken as it is.
-        let quick = if info.width as u64 * info.height as u64 > 1920 * 1088 { 60 } else { 120 };
-        let open = |hurry: bool| {
+        // And, if it can, for one that is a little faster than the video, so
+        // that it gets to a place soon. Large ones are not asked: phones have
+        // little to spare for those, and there may be a second video.
+        let quick = info.width as u64 * info.height as u64 <= 1920 * 1088;
+        let open = |quick: bool| {
             Decoder::open(path, "video/", start_us, seek, |f| {
                 f.set_i32(c"color-format", COLOR_YUV420_FLEXIBLE);
-                if hurry {
-                    f.set_i32(c"priority", 0);
-                    f.set_i32(c"operating-rate", quick);
+                if quick {
+                    f.set_i32(c"operating-rate", 60);
                 }
             })
         };
-        let (dec, format) = open(true).or_else(|_| open(false))?;
+        let (dec, format) = if quick { open(true).or_else(|_| open(false))? } else { open(false)? };
         let start_us = if from_key_frame && dec.first_us >= 0 { dec.first_us } else { start_us };
         let width = format.i32(c"width").unwrap_or(0).max(1) as usize;
         let height = format.i32(c"height").unwrap_or(0).max(1) as usize;
