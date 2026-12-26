@@ -287,6 +287,16 @@ fn decode_size(clip: &Clip, w: u32, h: u32) -> (u32, u32) {
 
 impl FrameProvider for ClipFrames {
     fn frame(&mut self, clip: &Clip, src_time: f64) -> Option<Arc<Frame>> {
+        let frame = self.decoded(clip, src_time)?;
+        Some(match &clip.steady {
+            Some(s) if clip.kind == ClipKind::Video => Arc::new(s.hold(&frame, src_time)),
+            _ => frame,
+        })
+    }
+}
+
+impl ClipFrames {
+    fn decoded(&mut self, clip: &Clip, src_time: f64) -> Option<Arc<Frame>> {
         self.collect();
         if clip.kind == ClipKind::Image {
             return self.image(&clip.path);

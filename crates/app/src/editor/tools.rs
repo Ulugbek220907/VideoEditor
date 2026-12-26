@@ -144,6 +144,7 @@ impl Editor {
                     t.push(sheet(Icon::Opacity, "Opacity", Sheet::Opacity, true));
                     t.push(act(Icon::Freeze, "Freeze", Act::Freeze, video, "Hold the picture under the playhead for 2 seconds"));
                 }
+                t.push(sheet(Icon::Steady, "Stabilise", Sheet::Steady, video));
                 let back = c.is_some_and(|c| c.forward.is_some());
                 t.push(act(Icon::Reverse, "Reverse", Act::Reverse, video, if back { "Play it forwards again" } else { "Play it backwards" }));
                 t.push(act(Icon::Replace, "Replace", Act::Replace, true, "Put another video or photo in its place"));
@@ -398,6 +399,7 @@ impl Editor {
             let gap = 4.0;
             let named_w: f32 = tabs.iter().map(|t| tab_width(ui, t.label) + gap).sum::<f32>() - gap;
             let named = named_w <= ui.available_width();
+            let mut chosen = false;
             ui.horizontal_wrapped(|ui| {
                 // Close together, so that long names have room.
                 let gap = if named { gap } else { 2.0 };
@@ -408,9 +410,14 @@ impl Editor {
                     let resp = if named { tab(ui, self.sheet == s, tool.icon, tool.label) } else { icon_tab(ui, self.sheet == s, tool.icon, tool.label, size) };
                     if resp.clicked() {
                         self.sheet = s;
+                        chosen = true;
                     }
                 }
             });
+            // In a low window its settings would be out of sight.
+            if chosen {
+                ui.scroll_to_rect(egui::Rect::from_min_size(ui.cursor().min, Vec2::new(1.0, 240.0)), None);
+            }
             if let Some(tool) = tabs.iter().find(|x| x.kind == Kind::Sheet(self.sheet)) {
                 ui.add_space(2.0);
                 let label = if named { "" } else { tool.label };

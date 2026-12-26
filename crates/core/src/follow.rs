@@ -143,23 +143,23 @@ fn upper_body(matte: &Matte, f: &Frame) -> Option<Spot> {
 }
 
 /// A grey picture as it is kept: there may be a thousand of them.
-struct Small {
+pub(crate) struct Small {
     w: usize,
     h: usize,
-    v: Vec<u8>,
+    pub v: Vec<u8>,
 }
 
 impl Small {
-    fn of(f: &Frame) -> Small {
+    pub fn of(f: &Frame) -> Small {
         let v = f.data.chunks_exact(4).map(|p| ((p[0] as u32 * 77 + p[1] as u32 * 150 + p[2] as u32 * 29) >> 8) as u8).collect();
         Small { w: f.width as usize, h: f.height as usize, v }
     }
 }
 
 /// A grey picture to work with.
-struct Grey {
-    w: usize,
-    h: usize,
+pub(crate) struct Grey {
+    pub w: usize,
+    pub h: usize,
     v: Vec<f32>,
 }
 
@@ -185,10 +185,10 @@ impl Grey {
 }
 
 /// A picture in several sizes, the biggest first.
-struct Levels(Vec<Grey>);
+pub(crate) struct Levels(pub Vec<Grey>);
 
 impl Levels {
-    fn new(s: &Small) -> Levels {
+    pub fn new(s: &Small) -> Levels {
         let mut all = vec![Grey { w: s.w, h: s.h, v: s.v.iter().map(|v| *v as f32).collect() }];
         while all.len() < 5 && all[all.len() - 1].w.min(all[all.len() - 1].h) > 40 {
             all.push(all[all.len() - 1].half());
@@ -198,7 +198,7 @@ impl Levels {
 }
 
 /// Where the point `p` of picture `a` is in `b`, starting to look at `guess`.
-fn find_point(a: &Levels, b: &Levels, p: [f32; 2], guess: [f32; 2]) -> Option<[f32; 2]> {
+pub(crate) fn find_point(a: &Levels, b: &Levels, p: [f32; 2], guess: [f32; 2]) -> Option<[f32; 2]> {
     const R: i32 = 4;
     let mut d = [guess[0] - p[0], guess[1] - p[1]];
     let top = a.0.len() - 1;

@@ -909,6 +909,8 @@ pub enum Icon {
     Cutout,
     /// Done as if by itself.
     Magic,
+    /// Kept from trembling.
+    Steady,
     /// Something is said.
     Read,
     /// A box around something, and the way it goes.
@@ -1300,6 +1302,16 @@ impl Icon {
             Icon::Beats => {
                 for (x, h) in [(-8.0, 3.0), (-4.0, 7.5), (0.0, 4.5), (4.0, 7.5), (8.0, 3.0)] {
                     line((x, -h), (x, h));
+                }
+            }
+            Icon::Steady => {
+                // A camera, and its trembling on both sides.
+                p.rect_stroke(Rect::from_center_size(c, vec2(11.0, 9.0) * k), 2.0 * k, s, StrokeKind::Middle);
+                p.circle_stroke(c, 2.2 * k, s);
+                for side in [-1.0, 1.0] {
+                    let x = 9.0 * side;
+                    let way = [(x, -6.0), (x + 1.4 * side, -3.0), (x, 0.0), (x + 1.4 * side, 3.0), (x, 6.0)];
+                    p.add(egui::Shape::line(way.map(|(x, y)| v(x, y)).to_vec(), s));
                 }
             }
             Icon::Magic => {

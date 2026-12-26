@@ -2,6 +2,7 @@
 
 use crate::mix::Mix;
 use crate::effects::{Effect, Moment};
+use crate::steady::Steady;
 use crate::keys::{keyed, Keys};
 use crate::motion::{Anims, Motion};
 use crate::pace::{Pace, SpeedPoint, MAX_SPEED, MIN_SPEED};
@@ -887,6 +888,9 @@ pub struct Clip {
     /// Set when `path` is a part of another video played backwards.
     #[serde(default)]
     pub forward: Option<Forward>,
+    /// The trembling of the camera is taken out.
+    #[serde(default)]
+    pub steady: Option<Steady>,
 }
 
 /// The video a reversed clip was made from, and the part it covers.
@@ -1012,6 +1016,7 @@ impl Clip {
         self.keys.shift(by);
         self.curve.iter_mut().for_each(|p| p.t += by);
         self.sound.envelope.iter_mut().for_each(|p| p.t += by);
+        self.steady.iter_mut().for_each(|s| s.shift(by));
     }
 
     /// Turns everything that is set at moments of the source around, for a
@@ -1024,6 +1029,7 @@ impl Clip {
         self.curve.reverse();
         self.sound.envelope.iter_mut().for_each(|p| p.t = end - p.t);
         self.sound.envelope.reverse();
+        self.steady.iter_mut().for_each(|s| s.mirror(end));
     }
 
     /// Width and height of the part of the picture that is kept, in source
@@ -1582,6 +1588,7 @@ impl Project {
             curve: Vec::new(),
             keep_pitch: true,
             forward: None,
+            steady: None,
         };
         let index = index.unwrap_or(self.clips.len()).min(self.clips.len());
         self.library_add(clip.path.clone());
@@ -1693,6 +1700,7 @@ impl Project {
                 keys: Keys::default(),
                 curve: Vec::new(),
                 forward: None,
+                steady: None,
                 ..source
             },
         );
@@ -1713,7 +1721,7 @@ impl Project {
         c.detached = false;
         c.crop = None;
         c.sound.envelope.clear();
-        c.forward = None;
+        (c.forward, c.steady) = (None, None);
         if !c.curve.is_empty() {
             // As fast as before on the whole.
             c.speed = ((c.end - c.start) / length.max(0.01)).clamp(MIN_SPEED, MAX_SPEED);

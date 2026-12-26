@@ -87,6 +87,9 @@ inspector for wide ones).
   output pixels, size and angle while positioning; items snap to the grid
   lines, and a 3 × 3 alignment pad puts a text or layer in any corner, edge or
   the centre with one tap
+- **Stabilising**: the app measures how the camera trembled and moves every
+  picture back onto a smooth way, as strong as you like and without edges
+  showing
 - **Colour grading** per clip: brightness, contrast, saturation, warmth, tint,
   highlights, shadows, sharpness, matte, vignette and grain; or all of it in one
   tap with *Auto*, for one clip or for every clip as it needs it

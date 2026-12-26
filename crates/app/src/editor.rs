@@ -35,6 +35,7 @@ mod preview;
 mod sheets;
 mod sounds_ui;
 mod speed;
+mod steady_ui;
 mod stickers;
 mod text_ui;
 mod tools;
@@ -853,6 +854,7 @@ impl Editor {
         let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
         let file = folder.join(format!("{stamp}.png"));
         let still = self.backend.thumbnail(&c.path, at, 3840, 3840).and_then(|f| {
+            let f = c.steady.as_ref().map(|s| s.hold(&f, at)).unwrap_or(f);
             std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
             image::save_buffer(&file, &f.data, f.width, f.height, image::ColorType::Rgba8).map_err(|e| e.to_string())?;
             Ok((f.width, f.height))
