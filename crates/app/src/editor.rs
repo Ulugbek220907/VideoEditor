@@ -26,6 +26,7 @@ mod keys;
 mod library;
 mod listen_ui;
 mod look_ui;
+mod map_ui;
 mod menu;
 mod pauses_ui;
 mod people_ui;
@@ -553,7 +554,8 @@ impl Editor {
         self.playing &= crop.is_none();
         let compare = self.compare_view();
         let other = crop.or_else(|| compare.or_else(|| self.rest_view()).map(|p| (p, self.time)));
-        let time = other.as_ref().map_or(self.time, |(_, t)| *t);
+        // While an end is dragged, the picture at that end.
+        let time = other.as_ref().map(|(_, t)| *t).or_else(|| self.cut_shown()).unwrap_or(self.time);
         let shown = other.as_ref().map_or(&self.project, |(p, _)| p);
         if *self.snapshot != *shown {
             self.snapshot = Arc::new(shown.clone());

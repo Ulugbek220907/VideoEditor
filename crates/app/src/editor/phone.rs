@@ -52,7 +52,20 @@ impl Editor {
         } else {
             Panel::bottom("tools").frame(bar(BG, 0, 4)).show_separator_line(false).show(ui, |ui| self.toolbar(ui, shared));
         }
-        let action = Panel::bottom("timeline").frame(bar(PANEL, 0, 0)).show_separator_line(false).show(ui, |ui| self.timeline_ui(ui)).inner;
+        self.tl.room = ui.available_height() - TRANSPORT_H;
+        let action = Panel::bottom("timeline")
+            .frame(bar(PANEL, 0, 0))
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                let map = self.rows().map;
+                let action = self.timeline_ui(ui);
+                if map {
+                    self.map_ui(ui);
+                }
+                action
+            })
+            .inner;
         if self.sheet != Sheet::None && sideways {
             self.sheet_pane(ui);
         }
@@ -113,6 +126,24 @@ impl Editor {
     /// right.
     fn phone_transport(&mut self, ui: &mut Ui) {
         let (rect, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TRANSPORT_H), Sense::hover());
+        // Pulled up or down, this bar gives the timeline more or less room.
+        if self.sheet == Sheet::None {
+            let bar = ui.interact(rect, ui.scope_id().with("room"), Sense::drag());
+            let held = egui::Id::unique("timeline-held");
+            if bar.drag_started() {
+                let from = bar.interact_pointer_pos().map_or(0.0, |p| p.y) + self.timeline_height();
+                ui.data_mut(|d| d.insert_temp(held, from));
+            }
+            if let Some(at) = bar.interact_pointer_pos().filter(|_| bar.dragged()) {
+                let from = ui.data(|d| d.get_temp::<f32>(held)).unwrap_or(at.y + self.timeline_height());
+                self.resize_timeline(from - at.y);
+            }
+            if bar.drag_stopped() {
+                self.save_prefs();
+            }
+            let pill = Rect::from_center_size(pos2(rect.center().x, rect.top() + 4.0), vec2(32.0, 3.5));
+            ui.painter().rect_filled(pill, 2, if bar.dragged() { TEXT } else { DIM.gamma_multiply(0.6) });
+        }
         let p = ui.painter();
         let play = Rect::from_center_size(rect.center(), Vec2::splat(TRANSPORT_H));
         let key = self.key_button();
@@ -188,7 +219,9 @@ impl Editor {
     /// the left and deleting always on the right.
     fn toolbar(&mut self, ui: &mut Ui, shared: &Shared) {
         let ctx = ui.ctx().clone();
-        let tools: Vec<Tool> = self.tool_list().into_iter().filter(|t| t.enabled).collect();
+        // Splitting has a button of its own above.
+        let split = self.rows().map;
+        let tools: Vec<Tool> = self.tool_list().into_iter().filter(|t| t.enabled && !(split && t.kind == Kind::Act(Act::Split))).collect();
         let selected = self.selection != Selection::None;
         let (rest, delete): (Vec<Tool>, Vec<Tool>) = tools.into_iter().partition(|t| t.kind != Kind::Act(Act::Delete));
         let mut clicked = None;

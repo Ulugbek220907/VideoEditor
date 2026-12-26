@@ -74,7 +74,7 @@ impl Editor {
         let some = !p.clips.is_empty();
         match self.selection {
             Selection::None if !wide => {
-                t.push(act(Icon::Split, "Edit", Act::Edit, some, ""));
+                t.push(act(Icon::Edit, "Edit", Act::Edit, some, ""));
                 t.push(act(Icon::Music, "Audio", Act::AddAudio, true, ""));
                 t.push(act(Icon::Text, "Text", Act::AddText, true, ""));
                 t.push(sheet(Icon::Mic, "Voice", Sheet::Record, some));

@@ -57,11 +57,14 @@ inspector for wide ones).
   8, 12, 16, 24 or 32 points, 16 from the edge on phones and 24 on tablets,
   and nothing to tap smaller than 48 points. A test checks the last one on
   every screen
-- **Phone timeline**: the playhead stays in the middle and the clips scroll
-  under it. Press and hold any clip to pick it up and drag it to a new place
-  (clips shrink to tiles while you do, and the timeline scrolls when you drag
-  to an end); layers, text and sounds can be held and dragged to a new time.
-  A flick keeps the timeline gliding.
+- **Phone timeline**, made for one thumb: the playhead stays in the middle and
+  a swipe only ever goes along the video. Press and hold picks something up:
+  a clip to put it elsewhere (clips shrink to tiles meanwhile), a layer, text
+  or sound to move it in time or onto another row. Handles trim, and the
+  picture shows the cut. The row under it has the whole video in small, to go
+  anywhere at once, and buttons to look closer, see more, and split. Arrows
+  reach the ends of long items, the bar above gives the timeline more room,
+  and one switch silences all clips
 - **Magnet** (transport bar): moved and trimmed edges snap to the playhead,
   the cuts between clips and the ends of other items, with a guide line.
   Turn it off to place things exactly where you drop them.

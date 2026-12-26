@@ -112,7 +112,7 @@ impl Mixer {
         let total = frames(project.duration());
         let spans = project.layout();
         let mut voices = Vec::new();
-        for (i, clip) in project.clips.iter().enumerate() {
+        for (i, clip) in project.clips.iter().enumerate().filter(|_| !project.clips_muted) {
             if clip.kind != ClipKind::Video || !clip.has_audio || clip.volume <= 0.0 {
                 continue;
             }

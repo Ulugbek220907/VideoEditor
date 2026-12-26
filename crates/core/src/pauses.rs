@@ -29,6 +29,7 @@ pub fn heard_alone(p: &Project, id: Option<u64>) -> Project {
     p.shapes.clear();
     p.filters.clear();
     p.library.clear();
+    p.clips_muted = false;
     p.audio.retain(|a| Some(a.id) == id);
     p.audio.iter_mut().for_each(|a| (a.volume, a.duck, a.sound) = (1.0, 0.0, Default::default()));
     for c in &mut p.clips {

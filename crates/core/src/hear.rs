@@ -34,6 +34,9 @@ impl Speaker {
     fn only(self, p: &Project) -> Project {
         let mut p = p.clone();
         let videos = self != Speaker::Sounds;
+        for c in p.clips.iter_mut().filter(|_| p.clips_muted) {
+            c.volume = 0.0;
+        }
         for c in p.clips.iter_mut().chain(p.overlays.iter_mut().map(|o| &mut o.clip)) {
             c.volume = if videos && c.volume > 0.0 { 1.0 } else { 0.0 };
             c.sound = Default::default();
@@ -47,7 +50,7 @@ impl Speaker {
 
     /// Whether there is anything to hear.
     pub fn is_in(self, p: &Project) -> bool {
-        let videos = p.clips.iter().chain(p.overlays.iter().map(|o| &o.clip)).any(|c| c.kind == ClipKind::Video && c.has_audio && c.volume > 0.0);
+        let videos = p.clips.iter().filter(|_| !p.clips_muted).chain(p.overlays.iter().map(|o| &o.clip)).any(|c| c.kind == ClipKind::Video && c.has_audio && c.volume > 0.0);
         let sounds = p.audio.iter().any(|a| a.volume > 0.0 && !is_effect(&a.path));
         match self {
             Speaker::Everything => videos || sounds,
@@ -164,6 +167,10 @@ mod tests {
         let all = Speaker::Everything.only(&p);
         assert_eq!((all.clips[0].volume, all.audio.len()), (1.0, 1));
         assert_eq!(Speaker::Sounds.only(&p).clips[0].volume, 0.0);
+        p.clips_muted = true;
+        assert_eq!(Speaker::Everything.only(&p).clips[0].volume, 0.0);
+        assert!(!Speaker::Videos.is_in(&p));
+        p.clips_muted = false;
         p.clips[0].volume = 0.0;
         assert!(!Speaker::Videos.is_in(&p), "muted");
         assert_eq!(Speaker::Everything.only(&p).clips[0].volume, 0.0);

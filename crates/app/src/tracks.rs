@@ -1016,7 +1016,8 @@ impl Editor {
                 p.multiply_opacity(0.35);
             }
             let peaks = clip_peaks(&mut self.waveforms, clip);
-            paint_clip(&p, ctx, &mut self.thumbs, clip, *r, v.rows_rect, zoom, peaks.as_deref());
+            let quiet = self.project.clips_muted.then(|| clip.silent());
+            paint_clip(&p, ctx, &mut self.thumbs, quiet.as_ref().unwrap_or(clip), *r, v.rows_rect, zoom, peaks.as_deref());
             if selected != Some(*item) {
                 self.paint_keys(&p, *item, *r, false, |t| v.x(t));
             }

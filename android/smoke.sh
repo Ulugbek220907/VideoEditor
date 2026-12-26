@@ -163,6 +163,15 @@ sleep 6
 alive "starting"
 shot 1-home
 
+# The emulator's own home screen sometimes hangs just now, and the message
+# about it would get the next tap.
+for _ in 1 2 3; do
+  find_node "isn't responding" > /dev/null || break
+  echo "something of the system hangs, waiting for it"
+  tap_node "^Wait$" 2 || true
+  sleep 3
+done
+
 echo "--- picking a video"
 tap 206 150 4
 shot 2-picker
@@ -202,10 +211,10 @@ alive "picking"
 shot 4-editor
 
 echo "--- playing"
-tap 206 -216 2
+tap 206 -282 2
 alive "playing"
 shot 5-playing
-tap 206 -216
+tap 206 -282
 
 echo "--- text"
 tap 158 -32 3
@@ -250,7 +259,7 @@ sleep 1
 
 echo "--- voice"
 # From the beginning: a recording stops by itself where the video ends.
-clips=$((H - $(px "$bar") - $(px 215)))
+clips=$((H - $(px "$bar") - $(px 290)))
 adb shell input swipe "$(px 40)" "$clips" "$((W - $(px 20)))" "$clips" 500
 sleep 2
 tap 222 -32 2
@@ -386,7 +395,7 @@ shot 18-wide
 adb shell input keyevent KEYCODE_BACK
 sleep 1
 # There are three rows under the clips: captions, the text and the voice.
-tap -28 -294 5
+tap -28 -378 5
 alive "turning sideways"
 shot 19-full-screen
 [ "$(held)" = sideways ] || fail "a wide video does not turn the phone sideways"
@@ -397,7 +406,7 @@ shot 20-upright
 [ "$(held)" = upright ] || fail "the phone stays sideways after the full screen"
 
 echo "--- reading the text aloud"
-tap 120 -129 2
+tap 120 -187 2
 tap 190 -32 6
 voices=$(in_log "voices: ")
 echo "$voices"

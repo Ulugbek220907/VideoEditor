@@ -736,6 +736,130 @@ fn timelines_follow_a_finger() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
+/// What makes a phone's timeline safe and quick: going along it never moves
+/// anything, long items can be trimmed, and every part of the video is a tap
+/// away.
+#[test]
+fn a_phone_timeline_is_easy_to_use() {
+    use crate::timeline::Item;
+    let (shared, backend, tmp) = shared("easy");
+    let mut p = Project::new("p", Settings::new(Resolution::K1, Orientation::Portrait));
+    let photo = MediaInfo { duration: 0.0, width: 1200, height: 900, has_video: true, has_audio: false };
+    let ids: Vec<u64> = (0..10).map(|i| p.add_clip(PathBuf::from(format!("{i}.jpg")), ClipKind::Image, &photo, None)).collect();
+    let layers = [p.add_overlay(PathBuf::from("a.jpg"), ClipKind::Image, &photo, 0.0), p.add_overlay(PathBuf::from("b.jpg"), ClipKind::Image, &photo, 6.0)];
+    let text = p.add_text("Hello", 0.5);
+    let music = p.add_audio(PathBuf::from("music.mp3"), 25.0, 0.0);
+    let path = shared.dirs.projects.join("easy.json");
+    std::fs::write(&path, p.to_json()).unwrap();
+    let ctx = egui::Context::default();
+    widgets::apply_theme(&ctx);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));
+    let mut editor = Editor::open(&path, backend, &ctx, &shared.dirs).unwrap();
+    let mut finger = Finger { ctx: &ctx, shared: &shared, size: (412.0, 915.0), now: 1.0 };
+    let settle = |finger: &mut Finger, editor: &mut Editor| (0..60).for_each(|_| finger.step(editor, 0.02, Vec::new()));
+    let rect = |e: &Editor, item: Item| e.seen.iter().find(|(i, _)| *i == item).unwrap().1;
+    settle(&mut finger, &mut editor);
+
+    // A swipe over anything, selected or not, only goes along.
+    for selection in [Selection::None, Selection::Audio(music), Selection::Text(text), Selection::Overlay(layers[0]), Selection::Clip(ids[0])] {
+        editor.select(selection);
+        editor.time = 1.0;
+        settle(&mut finger, &mut editor);
+        for item in [Item::Audio(music), Item::Text(text), Item::Overlay(layers[0]), Item::Clip(ids[0])] {
+            editor.time = 1.0;
+            settle(&mut finger, &mut editor);
+            let before = editor.project.clone();
+            let from = pos2(230.0, rect(&editor, item).center().y);
+            finger.draw(&mut editor, 0.0, &[from, from - vec2(90.0, 6.0)]);
+            settle(&mut finger, &mut editor);
+            assert!(editor.time > 1.8, "{selection:?}, swiped over {item:?}: still at {}", editor.time);
+            assert!(editor.project == before, "{selection:?}: a swipe over {item:?} changed the video");
+            assert_eq!(editor.selection, selection, "a swipe over {item:?} selected it");
+        }
+    }
+
+    // Music longer than the screen: the arrow goes to its end, where the
+    // handle is.
+    editor.select(Selection::Audio(music));
+    editor.time = 1.0;
+    settle(&mut finger, &mut editor);
+    let row = rect(&editor, Item::Audio(music));
+    assert!(row.right() > 412.0 + 100.0, "the music is too short to test this");
+    finger.draw(&mut editor, 0.0, &[pos2(400.0, row.center().y)]);
+    settle(&mut finger, &mut editor);
+    assert!((editor.time - 25.0).abs() < 0.1, "the arrow went to {}", editor.time);
+    let handle = rect(&editor, Item::Audio(music)).right_center() + vec2(8.0, 0.0);
+    finger.draw(&mut editor, 0.0, &[handle, handle - vec2(120.0, 0.0)]);
+    let left = editor.project.audio[0].duration();
+    assert!((22.0..24.0).contains(&left), "the music is {left} s long");
+    settle(&mut finger, &mut editor);
+
+    // A tap on a handle goes there and keeps what is selected.
+    editor.select(Selection::Clip(ids[1]));
+    editor.time = 5.0;
+    settle(&mut finger, &mut editor);
+    let clip = rect(&editor, Item::Clip(ids[1]));
+    finger.draw(&mut editor, 0.0, &[clip.left_center() - vec2(9.0, 0.0)]);
+    settle(&mut finger, &mut editor);
+    assert_eq!(editor.selection, Selection::Clip(ids[1]));
+    assert!((editor.time - 3.0).abs() < 0.05, "the handle went to {}", editor.time);
+
+    // Shortened, a clip's new end is what one sees, also after letting go.
+    editor.time = 5.99;
+    settle(&mut finger, &mut editor);
+    let handle = rect(&editor, Item::Clip(ids[1])).right_center() + vec2(8.0, 0.0);
+    finger.draw(&mut editor, 0.0, &[handle, handle - vec2(60.0, 0.0)]);
+    settle(&mut finger, &mut editor);
+    let (start, end) = editor.span_of(Item::Clip(ids[1])).unwrap();
+    assert!((1.5..2.5).contains(&(end - start)), "the clip is {} s long", end - start);
+    assert!(editor.time > end - 0.1 && editor.time < end, "at {} after a cut at {end}", editor.time);
+
+    // Held and lifted up or down, a layer changes places.
+    editor.select(Selection::None);
+    editor.time = 7.0;
+    settle(&mut finger, &mut editor);
+    let from = rect(&editor, Item::Overlay(layers[1])).center();
+    finger.draw(&mut editor, 0.6, &[from, from + vec2(0.0, 48.0)]);
+    settle(&mut finger, &mut editor);
+    let layer = |e: &Editor, id| e.project.overlay(id).unwrap().layer;
+    assert_eq!((layer(&editor, layers[0]), layer(&editor, layers[1])), (0, 1), "the layer has not changed places");
+
+    // The whole video in small goes anywhere, and splits.
+    let map = 915.0 - 64.0 - 24.0;
+    finger.draw(&mut editor, 0.0, &[pos2(120.0, map), pos2(275.0, map)]);
+    settle(&mut finger, &mut editor);
+    assert!(editor.time > 24.0, "the small video went to {}", editor.time);
+    let clips = editor.project.clips.len();
+    editor.select(Selection::None);
+    editor.time = 10.0;
+    settle(&mut finger, &mut editor);
+    finger.draw(&mut editor, 0.0, &[pos2(385.0, map)]);
+    assert_eq!(editor.project.clips.len(), clips + 1, "nothing was split");
+
+    // One finger is enough to look closer.
+    let zoom = editor.zoom;
+    let closer = 412.0 - 4.0 - 24.0;
+    let mut x = closer;
+    while editor.zoom == zoom && x > 200.0 {
+        x -= 24.0;
+        let count = editor.project.clips.len();
+        finger.draw(&mut editor, 0.0, &[pos2(x, map)]);
+        settle(&mut finger, &mut editor);
+        if editor.project.clips.len() != count {
+            editor.step_history(true);
+        }
+    }
+    assert!(editor.zoom > zoom * 1.5, "no closer: {} after {zoom}", editor.zoom);
+
+    // The bar over the timeline gives it more room.
+    let (before, bar) = (editor.timeline_height(), 915.0 - 64.0 - editor.timeline_height() - 24.0);
+    finger.draw(&mut editor, 0.0, &[pos2(130.0, bar), pos2(130.0, bar - 120.0)]);
+    settle(&mut finger, &mut editor);
+    let after = editor.timeline_height();
+    assert!((60.0..130.0).contains(&(after - before)), "from {before} to {after}");
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// Two fingers on the picture size, turn and move what is selected, about
 /// the middle between them.
 #[test]

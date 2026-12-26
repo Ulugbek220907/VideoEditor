@@ -983,6 +983,11 @@ fn overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 impl Clip {
+    /// The same without its sound.
+    pub fn silent(&self) -> Clip {
+        Clip { volume: 0.0, ..self.clone() }
+    }
+
     /// Whether it was made from this file (also when it plays backwards).
     pub fn comes_from(&self, path: &Path) -> bool {
         self.path == path || self.forward.as_ref().is_some_and(|f| f.path == path)
@@ -1410,6 +1415,9 @@ pub struct Project {
     /// (the desktop's media library).
     #[serde(default)]
     pub library: Vec<PathBuf>,
+    /// The main track's clips are silent, whatever their own volume.
+    #[serde(default)]
+    pub clips_muted: bool,
     next_id: u64,
 }
 
@@ -1425,6 +1433,7 @@ impl Project {
             shapes: Vec::new(),
             filters: Vec::new(),
             library: Vec::new(),
+            clips_muted: false,
             next_id: 1,
         }
     }

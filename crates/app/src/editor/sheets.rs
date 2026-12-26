@@ -827,6 +827,13 @@ impl Editor {
             widgets::note(ui, "This clip's sound was moved to the audio track: select it there to change it.");
             return;
         }
+        if self.project.clips_muted && self.project.clip(id).is_some() {
+            widgets::note(ui, "All clips are silent.");
+            if widgets::wide_button(ui, "Hear the clips again").clicked() {
+                self.project.clips_muted = false;
+            }
+            return;
+        }
         let (path, range, playhead) = (c.path.clone(), (c.start, c.end), c.picture_at(t - start));
         let peaks = self.waveforms.get(&path);
         let mut extract = false;

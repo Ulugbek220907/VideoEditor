@@ -922,6 +922,8 @@ pub enum Icon {
     Trash,
     Speed,
     Volume,
+    /// A speaker, struck out.
+    Silent,
     Fit,
     Filter,
     Transition,
@@ -984,6 +986,8 @@ pub enum Icon {
     More,
     /// A pencil.
     Edit,
+    ZoomIn,
+    ZoomOut,
     /// Cut away what is before (after) the playhead.
     TrimLeft,
     TrimRight,
@@ -1059,8 +1063,9 @@ impl Icon {
             }
             Icon::Split => {
                 line((0.0, -10.0), (0.0, 10.0));
-                rect(-10.0, -5.0, -3.0, 5.0);
-                rect(3.0, -5.0, 10.0, 5.0);
+                for d in [-1.0, 1.0] {
+                    p.add(egui::Shape::line(vec![v(10.0 * d, -6.0), v(4.0 * d, -6.0), v(4.0 * d, 6.0), v(10.0 * d, 6.0)], s));
+                }
             }
             Icon::Trash => {
                 line((-8.0, -6.0), (8.0, -6.0));
@@ -1077,6 +1082,22 @@ impl Icon {
                 line((2.0, -8.0), (2.0, 8.0));
                 line((2.0, 8.0), (-4.0, 3.0));
                 line((6.0, -4.0), (6.0, 4.0));
+            }
+            Icon::Silent => {
+                rect(-9.0, -3.0, -4.0, 3.0);
+                line((-4.0, -3.0), (2.0, -8.0));
+                line((2.0, -8.0), (2.0, 8.0));
+                line((2.0, 8.0), (-4.0, 3.0));
+                line((5.5, -3.0), (10.5, 3.0));
+                line((10.5, -3.0), (5.5, 3.0));
+            }
+            Icon::ZoomIn | Icon::ZoomOut => {
+                p.circle_stroke(v(-1.5, -1.5), 6.8 * k, s);
+                line((3.6, 3.6), (8.8, 8.8));
+                line((-4.5, -1.5), (1.5, -1.5));
+                if self == Icon::ZoomIn {
+                    line((-1.5, -4.5), (-1.5, 1.5));
+                }
             }
             Icon::Fit => {
                 rect(-9.0, -9.0, 9.0, 9.0);
