@@ -434,7 +434,9 @@ fi
 echo "--- large texts, chosen in the system's settings"
 adb shell settings put system font_scale 1.3
 sleep 4
-[ -n "$(in_log "size of texts: 1.1")" ] || fail "the texts do not grow"
+in_log "size of texts: "
+# As far as the screen has room: 1.29 of 1.3 where it is 412 wide.
+[ -n "$(in_log "size of texts: 1.2")" ] || fail "the texts do not grow"
 alive "large texts"
 shot 24-large-texts
 adb shell settings put system font_scale 1.0

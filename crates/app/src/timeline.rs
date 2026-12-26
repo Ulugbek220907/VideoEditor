@@ -1354,14 +1354,13 @@ impl Editor {
             Drag::Move { item, .. } => Some(item),
             _ => None,
         };
+        let on_top = lifted.or(Item::of(self.selection));
         for p in &g.others {
-            if Some(p.item) == lifted || p.rect.right() < rect.left() || p.rect.left() > rect.right() {
+            if Some(p.item) == on_top || p.rect.right() < rect.left() || p.rect.left() > rect.right() {
                 continue;
             }
             self.paint_item(&lanes, ctx, p, g.lanes);
-            if Some(p.item) != Item::of(self.selection) {
-                self.paint_keys(&lanes, p.item, p.rect, false, |t| g.x(t));
-            }
+            self.paint_keys(&lanes, p.item, p.rect, false, |t| g.x(t));
         }
         for (track, r) in &g.adds {
             lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));
@@ -1427,7 +1426,7 @@ impl Editor {
         }
 
         // The selected overlay / text / sound, or the one being moved, on top.
-        if let Some(p) = g.others.iter().find(|p| Some(p.item) == lifted.or(Item::of(self.selection))) {
+        if let Some(p) = g.others.iter().find(|p| Some(p.item) == on_top) {
             let lifted = lifted == Some(p.item);
             if lifted {
                 let shadow = p.rect.translate(vec2(0.0, 3.0)).expand(2.0);
@@ -1514,7 +1513,8 @@ impl Editor {
             Item::Filter(_) => FILTER_COLOR,
             _ => p.track.color(),
         };
-        painter.rect_filled(r, 8, color.gamma_multiply(0.42));
+        let selected = Item::of(self.selection) == Some(p.item);
+        painter.rect_filled(r, 8, color.gamma_multiply(if selected { 0.66 } else { 0.42 }));
         painter.rect_stroke(r, 8, Stroke::new(1.0, color), StrokeKind::Inside);
         let inner = painter.with_clip_rect(r.shrink(2.0).intersect(bounds));
         let mut text_x = r.left() + 9.0;

@@ -130,13 +130,6 @@ jobs:
           disable-animations: true
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot
           script: android/smoke.sh video-editor.apk smoke
-      - name: Pictures for the log
-        if: always()
-        run: |
-          for f in smoke/*.png; do
-            ffmpeg -y -v error -i "$f" -vf scale=360:-2 -q:v 9 /tmp/p.jpg || continue
-            echo "PICTURE $(basename "$f") $(base64 -w0 /tmp/p.jpg)"
-          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
