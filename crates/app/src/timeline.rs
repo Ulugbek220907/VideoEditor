@@ -1367,7 +1367,14 @@ impl Editor {
             lanes.rect_filled(*r, 8, track.color().gamma_multiply(0.10));
             let x = r.left().max(rect.left()) + 12.0;
             widgets::Icon::Music.paint_sized(&lanes, pos2(x + 6.0, r.center().y), track.color(), 0.8);
-            lanes.text(pos2(x + 22.0, r.center().y), Align2::LEFT_CENTER, t("Add music or sounds"), FontId::proportional(13.5), track.color());
+            // In two lines where the words are longer than the room.
+            let room = (rect.right().min(r.right()) - x - 30.0).max(90.0);
+            let words = |size: f32, room: f32| lanes.layout(t("Add music or sounds").to_owned(), FontId::proportional(size), track.color(), room);
+            let mut label = words(13.5, f32::INFINITY);
+            if label.size().x > room {
+                label = words(12.0, room);
+            }
+            lanes.galley(pos2(x + 22.0, r.center().y - label.size().y / 2.0), label, track.color());
         }
         if g.lanes_all > g.lanes.height() + 1.0 && self.sheet == crate::editor::Sheet::None {
             // Scroll bar.
