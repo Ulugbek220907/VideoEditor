@@ -340,9 +340,9 @@ in_log() {
   done
   echo "$line"
 }
-tap -42 325 2
+tap -42 425 2
 shot 17-menu
-tap -100 478 3
+tap -100 578 3
 shot 17-where
 tap_node "(?i)^save$" 8 || fail "nobody asks where the project should go"
 said=$(in_log "project saved: ")
@@ -350,7 +350,7 @@ echo "$said"
 echo "$said" | grep -q " 0 missing" || fail "the project was not saved with its files"
 alive "saving the project"
 shot 17-saved
-tap -67 251 3
+tap -67 351 3
 shot 17-which
 # Not the button for a closer look, which has the name in it, too.
 if find_node "^0 B$" > /dev/null; then fail "the saved project is empty for other apps"; fi
@@ -366,7 +366,7 @@ sleep 2
 
 echo "--- a wide video in full screen"
 held() { adb shell dumpsys window displays | grep -oE "cur=[0-9]+x[0-9]+" | head -1 | tr -c '0-9\n' ' ' | awk '{ print ($1 > $2) ? "sideways" : "upright" }'; }
-tap 206 300 5
+tap 206 400 5
 tap -138 63 2
 tap 130 -174 2
 shot 18-wide
@@ -402,7 +402,7 @@ if [ "$sdk" -ge 33 ]; then
   echo "--- another language, chosen in the system's settings"
   adb shell cmd locale set-app-locales "$id" --user current --locales ru
   sleep 3
-  tap 206 300 3
+  tap 206 400 3
   [ -n "$(in_log "language: ru")" ] || fail "the app does not speak the chosen language"
   alive "changing the language"
   shot 23-russian

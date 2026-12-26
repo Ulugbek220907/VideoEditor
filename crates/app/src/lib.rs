@@ -118,7 +118,7 @@ impl eframe::App for EditorApp {
                                 if std::mem::take(&mut home.created) {
                                     // Phones go straight to picking videos.
                                     let pick = dropped.is_empty() && widgets::touch(ui.ctx());
-                                    e.begin(&self.shared, pick, !home.shape_chosen);
+                                    e.begin(&self.shared, pick, !home.shape_chosen, home.goal.take());
                                 }
                                 if !dropped.is_empty() {
                                     e.add_files(ui.ctx(), dropped);

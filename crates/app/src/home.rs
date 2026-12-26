@@ -52,6 +52,8 @@ pub struct Home {
     pub created: bool,
     /// The shape of the new video was chosen, not left as it was.
     pub shape_chosen: bool,
+    /// What the new video is made for.
+    pub goal: Option<Goal>,
     about: bool,
     /// The window for a new name just opened.
     pending_fresh: bool,
@@ -107,6 +109,7 @@ impl Home {
             needs_reload: false,
             created: false,
             shape_chosen: false,
+            goal: None,
             about: false,
             pending_fresh: false,
             transfer: None,
@@ -566,10 +569,23 @@ impl Home {
                     ui.add_space(gap::S);
                 }
                 let begin = ui.add_enabled_ui(shared.backend.is_ok(), |ui| {
-                    ui.set_max_width(ui.available_width().min(400.0));
-                    begin_button(ui)
+                    // Side by side where there is room, or little height.
+                    if grid {
+                        let width = ((ui.available_width() - gap::M) / 2.0).min(400.0);
+                        return ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = gap::M;
+                            let begin = begin_button(ui, width);
+                            (begin, goal_tiles(ui, width, BEGIN_HEIGHT))
+                        }).inner;
+                    }
+                    let width = ui.available_width();
+                    let begin = begin_button(ui, width);
+                    ui.add_space(gap::M);
+                    (begin, goal_tiles(ui, width, 80.0))
                 });
-                if begin.inner.clicked() {
+                let (begin, goal) = begin.inner;
+                if begin.clicked() || goal.is_some() {
+                    self.goal = goal;
                     open = self.create(shared);
                 }
                 ui.add_space(gap::L);
@@ -724,9 +740,12 @@ fn tile(ui: &mut Ui, size: Vec2, selected: bool) -> (egui::Rect, egui::Response)
     (rect, resp)
 }
 
+/// Height of the button for a new video.
+const BEGIN_HEIGHT: f32 = 96.0;
+
 /// The big button of the phone layout.
-fn begin_button(ui: &mut Ui) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 96.0), Sense::click());
+fn begin_button(ui: &mut Ui, width: f32) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, BEGIN_HEIGHT), Sense::click());
     let fill = if resp.is_pointer_button_down_on() || resp.hovered() { ACCENT.gamma_multiply(0.88) } else { ACCENT };
     let p = ui.painter();
     p.rect_filled(rect, 20, fill);
@@ -734,8 +753,49 @@ fn begin_button(ui: &mut Ui) -> egui::Response {
     p.circle_filled(c, 24.0, Color32::from_black_alpha(36));
     Icon::Plus.paint_sized(p, c, ON_ACCENT, 1.3);
     p.text(pos2(c.x + 40.0, rect.center().y - 11.0), Align2::LEFT_CENTER, t("New video"), strong(20.0), ON_ACCENT);
-    p.text(pos2(c.x + 40.0, rect.center().y + 14.0), Align2::LEFT_CENTER, t("Pick videos or photos to start"), FontId::proportional(13.5), ON_ACCENT);
+    let more = widgets::fitting(p, t("Pick videos or photos to start"), FontId::proportional(13.5), ON_ACCENT, rect.right() - c.x - 40.0 - gap::M);
+    p.galley(pos2(c.x + 40.0, rect.center().y + 14.0 - more.size().y / 2.0), more, ON_ACCENT);
     resp
+}
+
+/// What a new video can be started for: a video is picked, and then the
+/// editor opens at the right tool.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Goal {
+    Montage,
+    Captions,
+    Background,
+    Steady,
+}
+
+/// The goals side by side. Returns the one that was tapped.
+fn goal_tiles(ui: &mut Ui, width: f32, height: f32) -> Option<Goal> {
+    let all = [
+        (Goal::Montage, Icon::Magic, "Auto edit"),
+        (Goal::Captions, Icon::Captions, "Captions"),
+        (Goal::Background, Icon::Cutout, "Background"),
+        (Goal::Steady, Icon::Steady, "Stabilise"),
+    ];
+    let mut tapped = None;
+    let width = (width - gap::S * 3.0) / 4.0;
+    // One size for all names, which the longest one fits in.
+    let room = width - gap::XS;
+    let longest = all.iter().map(|a| ui.painter().layout_no_wrap(t(a.2).to_owned(), FontId::proportional(12.5), TEXT).size().x).fold(1.0, f32::max);
+    let size = (12.5 * room / longest).clamp(10.0, 12.5);
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = gap::S;
+        for (goal, icon, label) in all {
+            let (rect, resp) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+            let p = ui.painter();
+            p.rect_filled(rect, 16, if resp.is_pointer_button_down_on() || resp.hovered() { RAISED } else { PANEL });
+            icon.paint_sized(p, rect.center() - vec2(0.0, 10.0), ACCENT, 1.15);
+            widgets::caption(p, rect.center() + vec2(0.0, 22.0), label, size, TEXT, room);
+            if resp.clicked() {
+                tapped = Some(goal);
+            }
+        }
+    });
+    tapped
 }
 
 fn resolution_tile(ui: &mut Ui, width: f32, label: &str, pixels: &str, selected: bool) -> egui::Response {

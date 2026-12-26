@@ -53,6 +53,7 @@ pub(crate) use stickers::{emoji_picture, is_sticker, paint_sticker};
 use crate::lang::{t, tf, tn};
 use crate::browser::{Browser, BrowserEvent, Pick};
 use crate::platform;
+use crate::home::Goal;
 use crate::looks::{Looks, Previews};
 use crate::player::Player;
 use crate::prefs::Prefs;
@@ -248,6 +249,8 @@ pub struct Editor {
     follow: follow_ui::Follow,
     reading: read_ui::ReadPage,
     montage: montage_ui::MontagePage,
+    /// What the video was started for, until there is something in it.
+    goal: Option<Goal>,
     effect_tiles: effects_ui::EffectTiles,
     /// The app's own sound effects.
     sounds: sounds_ui::Sounds,
@@ -359,6 +362,7 @@ impl Editor {
             follow: Default::default(),
             reading: Default::default(),
             montage: Default::default(),
+            goal: None,
             effect_tiles: Default::default(),
             sounds: Default::default(),
             effect_tab: None,
@@ -374,9 +378,11 @@ impl Editor {
 
     /// Starts a project just made: asks for its first videos at once (on
     /// phones). Leaving without any deletes it again.
+    /// Once there are any, the tool for its `goal` opens.
     /// With `adapt` the video takes the shape of what goes in first.
-    pub fn begin(&mut self, shared: &Shared, pick: bool, adapt: bool) {
+    pub fn begin(&mut self, shared: &Shared, pick: bool, adapt: bool, goal: Option<Goal>) {
         self.fresh = true;
+        self.goal = goal;
         self.adapt = adapt;
         if pick {
             self.open_browser(Pick::Media, shared);
@@ -1022,6 +1028,9 @@ impl Editor {
             self.fresh = false;
             // The picture shows that it worked.
             if first && problem.is_none() {
+                if let Some(goal) = self.goal.take() {
+                    self.reach(ctx, goal);
+                }
                 return;
             }
         }
@@ -1035,6 +1044,25 @@ impl Editor {
             },
         };
         self.say(ctx, message);
+    }
+
+    /// Opens the tool a new video was started for.
+    fn reach(&mut self, ctx: &egui::Context, goal: Goal) {
+        let Some((id, kind)) = self.project.clips.first().map(|c| (c.id, c.kind)) else { return };
+        let sheet = match goal {
+            Goal::Montage if self.project.clips.len() < 2 => {
+                return self.say(ctx, "Auto edit needs two or more videos or photos. Add some with the plus.");
+            }
+            Goal::Steady if kind != ClipKind::Video => return self.say(ctx, "Only videos can be stabilised"),
+            Goal::Montage => Sheet::Montage,
+            Goal::Captions => return self.open_captions(Sheet::Listen),
+            Goal::Background => Sheet::Cutout,
+            Goal::Steady => Sheet::Steady,
+        };
+        if goal != Goal::Montage {
+            self.select(Selection::Clip(id));
+        }
+        self.sheet = sheet;
     }
 
     /// Adds files given from outside the app (dropped onto the window):
