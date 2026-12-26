@@ -82,6 +82,11 @@ pub fn languages() -> Vec<String> {
     ask_text("languages").unwrap_or_default().split(',').filter(|l| !l.is_empty()).map(str::to_owned).collect()
 }
 
+/// How much larger than usual the phone's settings ask texts to be.
+pub fn text_scale() -> f32 {
+    with_env(|env, activity| Ok(java!(env, env.call_method(activity, "textScale", "()F", &[])).f()?)).unwrap_or(1.0)
+}
+
 /// Tells the system's side of the app which language was chosen, for its
 /// notifications.
 pub fn tell_language(code: &str) {

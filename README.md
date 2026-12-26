@@ -204,6 +204,8 @@ inspector for wide ones).
 - **Nine languages**: English, German, Spanish, French, Indonesian, Portuguese,
   Turkish, Uzbek and Russian, chosen by the device or in the app. The words are
   in `crates/app/assets/languages`, and a test finds every one that is missing
+- **Large texts**: everything grows with the size of texts set on the phone, as
+  far as the screen has room. All pages are tested down to 320 points wide
 - **Undo / redo**, projects saved automatically
 - **Export settings**: the file's name; video (MP4, H.264 + AAC), a GIF, the
   picture at the playhead (JPG) or sound only (M4A or WAV); resolution 720p, 1080p, 2K or 4K; 24, 25, 30, 50 or 60

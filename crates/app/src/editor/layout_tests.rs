@@ -158,12 +158,12 @@ fn every_panel_fits_its_space() {
     // Window sizes in points: laptops and monitors (also at 125% and 150%
     // scaling), phones, a tablet held upright, and what phones show for a
     // moment while they are turned, or beside another app.
-    let sizes = [(1024.0, 640.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0), (360.0, 740.0), (412.0, 915.0), (800.0, 1280.0), (780.0, 360.0), (320.0, 300.0)];
+    let sizes = [(1024.0, 640.0), (1280.0, 720.0), (1536.0, 864.0), (1920.0, 1080.0), (2560.0, 1440.0), (360.0, 740.0), (412.0, 915.0), (800.0, 1280.0), (780.0, 360.0), (320.0, 600.0), (320.0, 300.0)];
     let mut problems = Vec::new();
     let mut checked = 0;
     let plans = [Orientation::Portrait, Orientation::Landscape].map(|o| (o, "en", &sizes[..]));
     // Other languages have longer words: the tightest layouts in all of them.
-    let tight = [(1024.0, 640.0), (360.0, 740.0), (780.0, 360.0)];
+    let tight = [(1024.0, 640.0), (360.0, 740.0), (780.0, 360.0), (320.0, 600.0)];
     let others = crate::lang::LANGUAGES[1..].iter().map(|l| (Orientation::Portrait, l.code, &tight[..]));
     for (orientation, language, sizes) in plans.into_iter().chain(others) {
         crate::lang::choose(Some(language), []);
@@ -235,7 +235,7 @@ fn fingers_can_hit_everything() {
     std::fs::write(&path, project(Orientation::Portrait).to_json()).unwrap();
     let mut targets = Targets { checked: 0, small: BTreeMap::new() };
     // Small and common phones, and a tablet both ways.
-    for size in [(360.0, 640.0), (412.0, 860.0), (800.0, 1280.0), (1280.0, 800.0)] {
+    for size in [(320.0, 600.0), (360.0, 640.0), (412.0, 860.0), (800.0, 1280.0), (1280.0, 800.0)] {
         let ctx = egui::Context::default();
         widgets::apply_theme(&ctx);
         ctx.data_mut(|d| d.insert_temp(egui::Id::NULL.with("touch screen"), true));

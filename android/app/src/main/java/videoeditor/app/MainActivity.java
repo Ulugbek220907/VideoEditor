@@ -353,6 +353,11 @@ public final class MainActivity extends NativeActivity {
         return getResources().getConfiguration().getLocales().toLanguageTags();
     }
 
+    /** The size of texts chosen in the phone's settings; 1 is the usual. */
+    public float textScale() {
+        return getResources().getConfiguration().fontScale;
+    }
+
     /** The phone's voices, as Voices.list() tells them. Waits. */
     public String voices() throws InterruptedException {
         return Voices.list(this);

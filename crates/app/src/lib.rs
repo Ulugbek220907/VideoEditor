@@ -51,6 +51,23 @@ pub struct EditorApp {
     languages: Vec<String>,
 }
 
+/// How much larger everything gets on a phone set to large texts, `short`
+/// points along its shorter side. The pages are made for 320 and more.
+#[cfg(any(target_os = "android", test))]
+fn zoom_for(text_scale: f32, short: f32) -> f32 {
+    text_scale.clamp(1.0, (short / 320.0).clamp(1.0, 1.35))
+}
+
+#[test]
+fn large_texts_fit_the_screen() {
+    assert_eq!(zoom_for(1.0, 412.0), 1.0);
+    assert_eq!(zoom_for(0.85, 412.0), 1.0);
+    assert_eq!(zoom_for(1.15, 412.0), 1.15);
+    assert_eq!(zoom_for(2.0, 360.0), 1.125);
+    assert_eq!(zoom_for(2.0, 800.0), 1.35);
+    assert_eq!(zoom_for(1.3, 300.0), 1.0);
+}
+
 impl EditorApp {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         widgets::apply_theme(&cc.egui_ctx);
@@ -92,6 +109,18 @@ impl eframe::App for EditorApp {
             self.languages = languages;
             let chosen = prefs::Prefs::load(&self.shared.dirs.data.join("prefs.json")).language;
             lang::choose(chosen.as_deref(), self.languages.iter().cloned());
+        }
+        // Large texts, when the phone is set to them. Everything grows, as far
+        // as the pages are made for.
+        #[cfg(target_os = "android")]
+        {
+            let ctx = ui.ctx();
+            let short = ctx.content_rect().size().min_elem() * ctx.zoom_factor();
+            let zoom = zoom_for(platform::text_scale(), short);
+            if (ctx.zoom_factor() - zoom).abs() > 0.005 {
+                log::info!("size of texts: {zoom:.2}");
+                ctx.set_zoom_factor(zoom);
+            }
         }
         // Keep clear of the status bar, the navigation bar and the camera.
         let full = ui.max_rect();

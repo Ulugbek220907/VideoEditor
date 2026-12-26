@@ -1160,7 +1160,7 @@ impl Editor {
         }
         Slide::new("Rotate", -180.0..=180.0, &degrees).neutral(0.0).ui(ui, &mut s.rotation);
         Slide::new("Opacity", 0.0..=1.0, &pct).neutral(1.0).ui(ui, &mut s.opacity);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if let Some((col, row)) = widgets::align_pad(ui) {
                 let q = editor_core::compose::shape_quad(&editor_core::ShapeItem { x: 0.5, y: 0.5, ..s.clone() }, out_w as f32, out_h as f32);
                 let span = |k: usize, size: f32| {

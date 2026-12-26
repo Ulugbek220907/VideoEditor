@@ -422,6 +422,14 @@ if [ "$sdk" -ge 33 ]; then
   adb shell cmd locale set-app-locales "$id" --user current --locales ""
 fi
 
+echo "--- large texts, chosen in the system's settings"
+adb shell settings put system font_scale 1.3
+sleep 4
+[ -n "$(in_log "size of texts: 1.1")" ] || fail "the texts do not grow"
+alive "large texts"
+shot 24-large-texts
+adb shell settings put system font_scale 1.0
+
 adb logcat -d > "$out/logcat.txt"
 if grep -E "panicked|FATAL EXCEPTION|Fatal signal" "$out/logcat.txt"; then
   fail "the log has a crash in it"
